@@ -1,6 +1,5 @@
 """Small, deterministic manifests shared by source, packaging and signing tests."""
 
-import hashlib
 from typing import Final
 
 from ci import build
@@ -10,23 +9,19 @@ from ci.plan import plan
 from ci.source import SIGNERS
 from ci.validation import check_config
 
-BBR3: Final[BBR] = {"name": "bbr3", "file": "tcp_bbr3.c", "sha256": "3" * 64}
+BBR3: Final[BBR] = {"name": "bbr3", "file": "tcp_bbr3.c"}
 PLAN: Final[BuildPlan] = {
     **plan("7.3.10", {"v3": "0" * 40}, "recipe", None, 1797700000),
     "commit": "d" * 64,
     "object_format": "sha256",
     "llvm": {"version": "23.1.8", "package": "1:23.1.8-1"},
 }
-EMPTY_SHA256: Final[str] = hashlib.sha256(b"").hexdigest()
 SOURCE: Final[SourceManifest] = {
     **PLAN,
     "bbr": BBR3,
     "google_tip": PLAN["google"]["v3"],
     "google_base": "1" * 40,
     "linux_signer": next(iter(SIGNERS)),
-    "linux_signature_sha256": EMPTY_SHA256,
-    "linux_sha256": EMPTY_SHA256,
-    "patch_sha256": EMPTY_SHA256,
     "port": None,
 }
 LLVM_VERSION: Final[str] = PLAN["llvm"]["version"]
@@ -67,7 +62,6 @@ def build_result(arch: Arch, fmt: PackageFormat) -> BuildResult:
         "format": fmt,
         "identity": PLAN["identity"],
         "abi": kernel_abi(PLAN, fmt),
-        "config_sha256": EMPTY_SHA256,
         "unsigned_sha256": {},
         "toolchain": check_config(config, arch, fmt, BBR3, LLVM_VERSION),
         "boot_memory_kib": MEMORY,

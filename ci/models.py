@@ -37,16 +37,12 @@ class BuildPlan(Plan, Checkout):
 class BBR(TypedDict):
     name: str
     file: str
-    sha256: str
 
 
 class SourceManifest(BuildPlan):
     linux_signer: str
-    linux_sha256: str
-    linux_signature_sha256: str
     google_tip: str
     google_base: str
-    patch_sha256: str
     port: str | None
     bbr: BBR
 
@@ -71,7 +67,6 @@ class BuildResult(TypedDict):
     identity: str
     abi: str
     unsigned_sha256: dict[str, str]
-    config_sha256: str
     toolchain: Toolchain
     ram_mib: int
     boot_memory_kib: dict[str, int]

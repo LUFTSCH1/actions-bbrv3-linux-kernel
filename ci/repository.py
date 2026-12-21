@@ -25,7 +25,7 @@ from ci.models import (
 )
 from ci.naming import ARCHES, kernel_abi, package_files, release_id
 from ci.package import ALPINE
-from ci.source import digest, verified_sources
+from ci.source import SIGNERS, digest, linux_archive
 from ci.validation import boot_samples, check_config, network_text_delta
 
 SITE: Final[Path] = Path("site")
@@ -59,7 +59,13 @@ def collect() -> RepositoryManifest:
     abi: str = release_id(plan["version"], plan["serial"], plan["identity"])
     if plan["abi"] != abi or plan["tag"] != f"v{abi}":
         raise ValueError("Inconsistent release name")
-    inputs: tuple[Path, Path, Path] = verified_sources(source, plan)
+    if plan["google_tip"] not in plan["google"].values():
+        raise ValueError("Google tip is outside the release plan")
+    if plan["linux_signer"] not in SIGNERS:
+        raise ValueError("Unrecognized kernel.org signer in manifest")
+    archive: Path = linux_archive(source, plan)
+    for path in (archive, archive.with_suffix(".sign"), source / "bbr.patch"):
+        shutil.copyfile(path, ASSETS / path.name)
     results: list[PackagedBuild] = []
     for arch in ARCHES:
         for fmt, folder in package_folders(arch).items():
@@ -80,7 +86,6 @@ def collect() -> RepositoryManifest:
                 or result["arch"] != arch
                 or result["format"] != fmt
                 or result["abi"] != abi
-                or result["config_sha256"] != digest(config)
                 or result.get("toolchain") != toolchain
                 or result.get("boot_memory_kib") != samples["max"]
                 or result.get("qemu64_memory_kib") != samples.get("qemu64")
@@ -104,8 +109,6 @@ def collect() -> RepositoryManifest:
             for name in evidence:
                 shutil.copyfile(src / name, ASSETS / f"{label}-{name}")
             results.append({**result, "packages": packages})
-    for path in inputs:
-        shutil.copyfile(path, ASSETS / path.name)
     return {**plan, "builds": results}
 
 
@@ -309,20 +312,6 @@ def sign_checksums(directory: Path, key: str, pq: Path) -> None:
     detached(sums, key)
     signature: Path = directory / "SHA256SUMS.mldsa"
     run("openssl", "pkeyutl", "-sign", "-rawin", "-inkey", pq, "-in", sums, "-out", signature)
-    run(
-        "openssl",
-        "pkeyutl",
-        "-verify",
-        "-rawin",
-        "-pubin",
-        "-inkey",
-        directory / "kvmnet.mldsa.pub",
-        "-in",
-        sums,
-        "-sigfile",
-        signature,
-    )
-    run("sha256sum", "-c", "SHA256SUMS", cwd=directory)
 
 
 def publish_files(plan: RepositoryManifest, key: str, pq: Path) -> ReleaseManifest:

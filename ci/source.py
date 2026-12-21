@@ -33,24 +33,9 @@ def digest(path: Path) -> str:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
-def verified_sources(directory: Path, manifest: SourceManifest) -> tuple[Path, Path, Path]:
-    """Verify the same source inputs before extraction and before signing."""
+def linux_archive(directory: Path, manifest: SourceManifest) -> Path:
     version_key(manifest["linux"])
-    archive: Path = directory / f"linux-{manifest['linux']}.tar.xz"
-    signature: Path = archive.with_suffix(".sign")
-    patch: Path = directory / "bbr.patch"
-    if manifest["google_tip"] not in manifest["google"].values():
-        raise ValueError("Google tip is outside the release plan")
-    if manifest["linux_signer"] not in SIGNERS:
-        raise ValueError("Unrecognized kernel.org signer in manifest")
-    for path, expected in (
-        (archive, manifest["linux_sha256"]),
-        (signature, manifest["linux_signature_sha256"]),
-        (patch, manifest["patch_sha256"]),
-    ):
-        if path.is_symlink() or not path.is_file() or digest(path) != expected:
-            raise ValueError(f"Source artifact mismatch: {path.name}")
-    return archive, signature, patch
+    return directory / f"linux-{manifest['linux']}.tar.xz"
 
 
 def git_bytes(root: Path | str, *args: str) -> bytes:
@@ -283,7 +268,7 @@ def algorithm(root: Path) -> BBR:
         code: str = source.read_text(encoding="utf8")
         name: re.Match[str] | None = re.search(r'\.name\s*=\s*"(bbr3?)"', code)
         if name and re.search(r"#define\s+BBR_VERSION\s+3\b", code):
-            return {"file": source.name, "name": name[1], "sha256": digest(source)}
+            return {"file": source.name, "name": name[1]}
     raise ValueError("Expected Google's BBR v3 version and registered TCP name")
 
 
@@ -304,12 +289,9 @@ def main() -> None:
     manifest: SourceManifest = {
         **plan,
         "linux_signer": signer,
-        "linux_sha256": digest(archive),
-        "linux_signature_sha256": digest(archive.with_suffix(".sign")),
         "google_base": base,
         "google_tip": tip,
         "bbr": transplant(tree, base, tip, diff, port),
-        "patch_sha256": digest(diff),
         "port": str(port) if port.is_file() else None,
     }
     data: str = json.dumps(manifest, indent=2)

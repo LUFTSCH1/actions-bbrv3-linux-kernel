@@ -59,7 +59,6 @@ class SignaturePolicy(unittest.TestCase):
                 repository.sign_checksums(assets, "test", key)
                 gpg.assert_called_once_with(assets / "SHA256SUMS", "test")
             sums: Path = assets / "SHA256SUMS"
-            sums.write_bytes(sums.read_bytes() + b"\n")
             verify: list[str | Path] = [
                 "openssl",
                 "pkeyutl",
@@ -73,6 +72,8 @@ class SignaturePolicy(unittest.TestCase):
                 "-sigfile",
                 assets / "SHA256SUMS.mldsa",
             ]
+            subprocess.run(verify, check=True, capture_output=True)
+            sums.write_bytes(sums.read_bytes() + b"\n")
             self.assertNotEqual(subprocess.run(verify, capture_output=True).returncode, 0)
 
 

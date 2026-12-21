@@ -80,7 +80,7 @@ gh variable set ENABLE_RELEASES --repo "$REPO" --body true
 - 仅在确定要构建时[解析 LLVM](../ci/llvm.py)。以 [LLVM 最新正式发布](https://github.com/llvm/llvm-project/releases/latest)为准，自动跟进新主版本，排除草稿、RC 和开发快照。在 [LLVM 官方源](https://apt.llvm.org/)中，选择 Ubuntu 24.04 的 amd64 与 arm64 均提供 Clang、LLD 和 LLVM 的最新共同修订号。六个任务按清单安装。若软件源未同步或构建中途撤下该版本，本次停止，下次调度重新检查。LLVM 更新本身不触发构建。
 - [准备源码](../ci/source.py) 按 [kernel.org 签名说明](https://www.kernel.org/signature.html) 验证解压后的 tar，校验签名者完整主密钥指纹。通过 HTTPS 获取 Google 仓库，按完整提交 ID 固定版本，并验证[补丁基线](#补丁基线)可从目标 Linux 标签追溯。Google 提交不强制验证 GPG 签名。
 - 提取网络栈相关差异后做三方合并。若上游单独提供 `TCP_CONG_BBR3`，分别检查 Kconfig 的默认选项和算法名映射，按需补齐。实际使用的完整差异保存在 `bbr.patch`，含本项目的兼容调整。内核算法代码、最终配置、验证记录和源包可交叉核对。
-- [编译](../ci/build.py) 和 [打包](../ci/package.py) 无发布密钥。签名任务复核源码包、上游签名文件和补丁的 SHA-256，核对 Google 提交和构建矩阵，并用 `kernel.config` 与启动日志复核[工具链与内存记录](kernel.md#编译器与内存)后才读取私钥。只有部署任务持有 Pages 写权限，只有最后归档任务持有 Release 写权限。并发发布串行执行。
+- [编译](../ci/build.py) 和 [打包](../ci/package.py) 无发布密钥。[download-artifact v8](https://github.com/actions/download-artifact/releases/tag/v8.0.0) 在传输摘要不符时终止任务。签名任务核对原始计划、Google 提交、签名者、构建矩阵和签名前的包摘要，再用 `kernel.config` 与启动日志复核[工具链与内存记录](kernel.md#编译器与内存)。只有部署任务持有 Pages 写权限，只有最后归档任务持有 Release 写权限。并发发布串行执行。
 - Alpine 构建任务交付未签名的 APK。签名任务核对构建清单和包的 SHA-256 后，仅在 `apk adbsign` 首次签名时允许读取未签名输入。随后用仓库公钥验包，再生成签名索引。遇到 `UNTRUSTED signature` 时，按日志中的步骤区分签名、验包和索引错误。客户端必须保持验签。
 - 成功标记记录在最新 Release 正文的 HTML 注释中。请保留该注释，不要在同一仓库混发无关的 latest Release。Pages 上线与 Release 创建是两次操作。如果后者失败，站点可能已更新。检查草稿和现有标签，优先重跑失败的归档任务。下一次调度也会重新检查未归档的更新。
 
@@ -135,7 +135,7 @@ Google 可能从 Linux 网络开发分支的普通提交开始维护补丁。准
 
 ## Python 检查
 
-运行脚本使用 Python 3.11 及以上版本的标准库。[清单类型](../ci/models.py)描述任务间的 JSON 字段。新增字段时同步修改生成端、消费端和[测试样本](../tests/fixtures.py)。静态类型无法校验外部数据，保留版本、摘要、签名和启动证据检查。
+运行脚本使用 Python 3.11 及以上版本的标准库。[清单类型](../ci/models.py)描述任务间的 JSON 字段。新增字段时同步修改生成端、消费端和[测试样本](../tests/fixtures.py)。
 
 在项目根目录运行与 [Checks](../.github/workflows/check.yml) 相同的检查。开发工具由 pipx 隔离安装。
 
@@ -161,7 +161,7 @@ python3 -m ci.build deb
 
 预检会在隔离的根目录内检查 iproute2 与 nftables，再以暂停状态创建 QEMU 设备。测试直接加载内核和 initramfs，VirtIO 网卡关闭 PXE ROM。正式启动测试失败时，先查看日志中首个错误和 `KVMNET-FAIL` 的阶段名。已生成的配置和串口日志会保存为 `diagnostics-<格式>-<架构>`，保留一天。
 
-最后一个参数可选 `deb`、`rpm`、`apk`。如需重放某次发布，用该版源包、`bbr.patch` 和 `manifest.json` 填充 `out/source/`，检出清单中的项目提交，使用 `--manifest out/source/manifest.json` 安装原版工具链后运行构建命令。旧软件包可能已经从 LLVM 软件源移除。
+最后一个参数可选 `deb`、`rpm`、`apk`。重放已发布版本时，先按[验签说明](signing.md)核对源包、`bbr.patch` 和 `manifest.json`，再用这三个文件填充 `out/source/`，检出清单中的项目提交，使用 `--manifest out/source/manifest.json` 安装原版工具链后运行构建命令。旧软件包可能已经从 LLVM 软件源移除。
 
 遇到移植冲突时检查 `work/linux` 的未合并索引和实际变更。只处理相应 Linux 系列与 Google 提交的冲突，使用目标原版源码生成完整、可干净应用的 Git 差异，放入 `patches/<主版本.次版本>/<Google完整SHA>.patch`。这个文件替换自动差异，必须覆盖整套 v3 变更。下次 Google 提交变更即失效。遇到新基线、路径、算法注册方式或 Kconfig 改名时，应先确认上游演进，更新检查和测试后重新试跑。不要忽略冲突或取消启动检查。
 

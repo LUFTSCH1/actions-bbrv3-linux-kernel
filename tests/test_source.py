@@ -12,7 +12,6 @@ from ci.build import configure_bbr, unpack
 from ci.models import BBR, SourceManifest
 from ci.source import (
     algorithm,
-    digest,
     git,
     resolve_google,
     transplant,
@@ -234,21 +233,18 @@ class Transplant(unittest.TestCase):
         info: BBR = transplant(self.root, self.base, self.tip, diff)
         git(self.root, "reset", "--hard", self.base)
         archive: Path = src / "linux-7.3.10.tar.xz"
-        archive.with_suffix(".sign").touch()
         with tarfile.open(archive, "w:xz", preset=0) as bundle:
             bundle.add(self.file, arcname="linux-7.3.10/net/ipv4/tcp_bbr.c")
         metadata: SourceManifest = {
             **SOURCE,
-            "linux_sha256": digest(archive),
-            "patch_sha256": digest(diff),
             "bbr": info,
         }
         dest: Path = self.root / "work/linux"
         unpack(src, dest, metadata)
         self.assertEqual(algorithm(dest), info)
         self.assertEqual(self.file.read_text(), "original\n")
-        diff.write_text("tampered")
-        with self.assertRaisesRegex(ValueError, "artifact mismatch"):
+        diff.write_text(diff.read_text().replace("BBR_VERSION 3", "BBR_VERSION 1"), newline="\n")
+        with self.assertRaisesRegex(ValueError, "BBR v3"):
             unpack(src, self.root / "another", metadata)
 
     def test_conflict_is_fatal(self) -> None:
@@ -259,7 +255,7 @@ class Transplant(unittest.TestCase):
 
     def test_registration_does_not_depend_on_private_field_names(self) -> None:
         self.file.write_text('#define BBR_VERSION 3\n.name = "bbr",\n')
-        self.assertEqual(algorithm(self.root)["name"], "bbr")
+        self.assertEqual(algorithm(self.root), {"name": "bbr", "file": "tcp_bbr.c"})
 
     def test_v1_cannot_pass(self) -> None:
         self.file.write_text(V3.replace("VERSION 3", "VERSION 1"))

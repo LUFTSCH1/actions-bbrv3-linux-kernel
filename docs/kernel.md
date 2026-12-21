@@ -68,7 +68,7 @@ tc qdisc show
 ss -tin
 ```
 
-默认拥塞控制名称按 Google 源码注册值选择，可能为 `bbr` 或 `bbr3`。发布清单的 `bbr.name`、`bbr.file`、`bbr.sha256` 与 `google_tip` 可用于核对。内置实现不会依赖 `modprobe tcp_bbr`。机器上的 sysctl 文件、应用的套接字选项及网卡已有队列都可能改变实效。遇到多队列网卡先查各子队列，根队列显示 `mq` 很正常。
+默认拥塞控制名称按 Google 源码注册值选择，可能为 `bbr` 或 `bbr3`。发布清单的 `bbr.name`、`bbr.file` 与 `google_tip` 标识实际实现。校验补丁和源包时使用已签名的 `SHA256SUMS`。内置实现不会依赖 `modprobe tcp_bbr`。机器上的 sysctl 文件、应用的套接字选项及网卡已有队列都可能改变实效。遇到多队列网卡先查各子队列，根队列显示 `mq` 很正常。
 
 **只有本机作为 TCP 发送端时，BBR 才直接控制发送速率。** 纯 DNAT 或 SNAT 节点不终止 TCP 连接。用户态 QUIC 也由其自身控制拥塞。转发节点应另测 PPS、软中断、丢包和 conntrack。flowtable 可能跳过后续转发钩子，部署计量探针时要核对统计位置。
 

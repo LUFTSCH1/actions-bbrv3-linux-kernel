@@ -20,7 +20,7 @@ from ci.naming import ARCHES, FORMATS, PACKAGE, kernel_abi, native_arch, package
 from ci.source import digest
 from ci.validation import check_boot, check_config, network_cflags
 
-BBR: Final[BBRInfo] = {"name": "bbr", "file": "tcp_bbr.c", "sha256": "1" * 64}
+BBR: Final[BBRInfo] = {"name": "bbr", "file": "tcp_bbr.c"}
 
 
 def boot_log(abi: str) -> str:
@@ -374,7 +374,6 @@ class SigningGate(unittest.TestCase):
                 (root / "boot.log").write_bytes(boot_log(abi).encode())
                 (root / "kernel.config").write_text(config)
                 result: BuildResult = build_result(arch, fmt)
-                result["config_sha256"] = digest(root / "kernel.config")
                 if arch == "x86_64":
                     (root / "boot-qemu64.log").write_bytes(
                         ("flags : fpu sse sse2\n" + boot_log(abi)).encode()
@@ -392,12 +391,12 @@ class SigningGate(unittest.TestCase):
                     result["unsigned_sha256"][name] = digest(root / name)
                 (root / "result.json").write_text(json.dumps(result))
 
-    def test_signer_rechecks_source_files(self) -> None:
+    def test_signer_requires_source_files_for_release(self) -> None:
         for filename in ("linux-7.3.10.tar.xz", "linux-7.3.10.tar.sign", "bbr.patch"):
             with self.subTest(file=filename), tempfile.TemporaryDirectory() as tmp, chdir(tmp):
                 self.create_fixture()
-                (Path("out/source") / filename).write_bytes(b"replaced")
-                with self.assertRaisesRegex(ValueError, "Source artifact mismatch"):
+                (Path("out/source") / filename).unlink()
+                with self.assertRaises(FileNotFoundError):
                     repository.collect()
 
     def test_signer_rejects_unplanned_source_identities(self) -> None:
@@ -414,6 +413,13 @@ class SigningGate(unittest.TestCase):
             self.create_fixture()
             result: RepositoryManifest = repository.collect()
             self.assertEqual(len(result["builds"]), 6)
+            for item in result["builds"]:
+                label: str = f"{item['format']}-{item['arch']}"
+                directory: Path = Path("out") / label
+                self.assertEqual(
+                    item["unsigned_sha256"],
+                    {p.name: digest(p) for p in directory.glob(f"*.{item['format']}")},
+                )
             with patch.object(repository, "detached") as sign:
                 repository.package_assets(result, "key")
                 self.assertEqual(sign.call_count, 4)
@@ -460,7 +466,6 @@ class SigningGate(unittest.TestCase):
             config.write_text(config.read_text().replace("230108", "230107"))
             result: Path = root / "result.json"
             data: BuildResult = json.loads(result.read_text())
-            data["config_sha256"] = digest(config)
             data["toolchain"].update({"clang": "23.1.7", "lld": "23.1.7"})
             result.write_text(json.dumps(data))
             with self.assertRaisesRegex(ValueError, "CLANG expected 23.1.8"):

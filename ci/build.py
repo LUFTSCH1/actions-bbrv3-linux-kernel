@@ -14,7 +14,7 @@ from typing import Final
 from ci import llvm
 from ci.models import BBR, Arch, BuildResult, NetworkSizes, PackageFormat, SourceManifest, Toolchain
 from ci.naming import BRAND, FORMATS, kernel_abi, native_arch, package_files
-from ci.source import algorithm, digest, verified_sources
+from ci.source import algorithm, digest, linux_archive
 from ci.validation import boot_samples, check_config, network_text_delta
 
 ARCH: Final[dict[Arch, tuple[str, str]]] = {
@@ -45,7 +45,8 @@ def configure_bbr(tree: Path, bbr: BBR) -> str:
 
 
 def unpack(src: Path, tree: Path, plan: SourceManifest) -> None:
-    archive, _, patch = verified_sources(src, plan)
+    archive: Path = linux_archive(src, plan)
+    patch: Path = src / "bbr.patch"
     tree.mkdir(parents=True)
     subprocess.run(["tar", "-xJf", archive, "--strip-components=1", "-C", tree], check=True)
     # Avoid Git discovering the outer checkout and silently skipping paths.
@@ -224,7 +225,6 @@ def main() -> None:
         "ram_mib": ram,
         "payload_bytes": size,
         "image_bytes": image.stat().st_size,
-        "config_sha256": digest(dest / "kernel.config"),
     }
     if comparison:
         result["network_text_bytes"] = comparison
