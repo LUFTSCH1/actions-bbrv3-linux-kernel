@@ -164,6 +164,8 @@ python3 -m ci.build deb
 
 编译前，amd64 预检用 `qemu-x86_64` 在备用 CPU 模型上运行 BusyBox，解析 `/init`。两种架构都在 `chroot` 中检查 `tc`、`nft` 和 `insmod`，再以暂停状态创建 QEMU 设备。编译后，QEMU 直接加载内核和 initramfs，VirtIO 网卡关闭 PXE ROM。
 
+APK 的 `.ko.gz` 在打包所用的 Alpine 容器环境中用 `kmod` 生成依赖索引，并用 `modprobe --show-depends` 验证解析。构建机和测试来宾的 `kmod` 可能未启用 zlib。来宾会先在内存中解压测试模块，再用 `insmod` 加载。
+
 启动失败时，先查看串口日志中的首个错误和 `KVMNET-FAIL` 的阶段名。已生成的配置和串口日志会保存为 `diagnostics-<格式>-<架构>`，保留一天。
 
 最后一个参数可选 `deb`、`rpm`、`apk`。重放已发布版本时，先按[验签说明](signing.md)核对源包、`bbr.patch` 和 `manifest.json`，再用这三个文件填充 `out/source/`，检出清单中的项目提交，在 `llvm.ubuntu` 对应版本的 Ubuntu 上用 `--manifest out/source/manifest.json` 安装原版工具链后运行构建命令。旧软件包可能已经从 LLVM 软件源移除。

@@ -2,6 +2,8 @@
 
 适用于 Alpine 3.23 起、使用 apk-tools 3 的 x86_64 与 aarch64 磁盘安装系统。支持 Extlinux 或 GRUB 2。使用 OpenRC 与 crond。首选 `linux-virt` 作为备用，也支持 `linux-lts`。保留其中一个作为初始内核即可。
 
+每台机器最多 8 个逻辑 CPU。模块用 gzip 压缩。两种架构都保留[内核加密加速](kernel.md#网络与加密)，CPU 特性由宿主机决定。依赖硬件 RAID 或数据中心网卡的机器请先核对[驱动范围](kernel.md#独立服务器)。
+
 ## 安装前
 
 - 可用根文件系统包括 ext4 和 XFS。小内存配置去掉了 Btrfs、软件 RAID 与 SquashFS。diskless、USB 根盘及依赖外部模块的系统不适用。

@@ -9,16 +9,16 @@ Name: @PACKAGE@
 Version: @VERSION@
 Release: @SERIAL@
 License: GPL-2.0-only
-Summary: Linux with Google TCP BBR v3 for KVM guests
+Summary: Linux with Google TCP BBR v3 for cloud servers
 Requires: kvmnet-image-%{abi} = %{version}-%{release}
 Requires: grubby, systemd
 AutoReqProv: no
 
 %description
-Kernel tracking package and boot policy for KVM network servers.
+Kernel tracking package and boot policy for cloud servers.
 
 %package -n kvmnet-image-%{abi}
-Summary: KVM guest kernel image and modules
+Summary: Cloud kernel image and modules
 Requires: kmod, dracut, grubby
 Requires(post): kmod, dracut, grubby
 Requires(preun): grubby

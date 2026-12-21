@@ -49,6 +49,8 @@ class ConfigTests(unittest.TestCase):
                         "BPF_JIT",
                         "IPV6",
                         "PARAVIRT_TIME_ACCOUNTING",
+                        "BLK_DEV_DM",
+                        "VMGENID",
                         "CRYPTO_LIB_AES_ARCH",
                         "NO_HZ_IDLE",
                     ):
@@ -91,46 +93,106 @@ class ConfigTests(unittest.TestCase):
                     config.replace(f"{key}=y", f"{key}=n"), "aarch64", "rpm", BBR3, LLVM_VERSION
                 )
 
-    def test_per_file_optimization_and_effective_kbuild_flags(self) -> None:
-        for bbr in (BBR, BBR3):
+    def test_cloud_driver_and_network_contract(self) -> None:
+        for arch in build.ARCH:
             for fmt in FORMATS:
-                self.assertEqual(network_cflags("aarch64", fmt, bbr["file"]), {})
-                with self.subTest(fmt=fmt, bbr=bbr), tempfile.TemporaryDirectory() as tmp:
-                    tree: Path = Path(tmp)
-                    flags: dict[str, str] = network_cflags("x86_64", fmt, bbr["file"])
-                    level: str = "-O2" if fmt == "apk" else "-O3"
-                    self.assertEqual(
-                        flags,
-                        {
-                            f"net/ipv4/{bbr['file']}": level,
-                            "net/netfilter/nf_flow_table_ip.c": level,
-                            "drivers/net/virtio_net.c": level,
-                        },
-                    )
-                    for source in flags:
-                        path: Path = tree / source
-                        path.parent.mkdir(parents=True)
-                        path.touch()
-                        (path.parent / "Makefile").write_text("ccflags-y += -Wall\n")
-                    default: str = "-Os" if fmt == "apk" else "-O2"
-                    build.tune_network(tree, flags, default)
-                    for source in flags:
-                        path = tree / source
-                        self.assertEqual(
-                            (path.parent / "Makefile").read_text(),
-                            f"ccflags-y += -Wall\n\nCFLAGS_REMOVE_{path.stem}.o += {default}\n"
-                            f"CFLAGS_{path.stem}.o += {level}\n",
+                config: str = generated_config(arch, fmt)
+                keys: list[str] = ["TLS", "CRYPTO_GCM", "IP_SET", "IP_VS", "IGB", "VIRTIO_MEM"]
+                if fmt == "apk":
+                    keys.extend(["MODULE_COMPRESS_GZIP", "MODULE_DECOMPRESS"])
+                    self.assertNotIn("CONFIG_ICE=m", config)
+                else:
+                    keys.extend(["NUMA", "MLX5_EN_TLS", "ICE", "SCSI_MPT3SAS"])
+                for key in keys:
+                    with (
+                        self.subTest(arch=arch, fmt=fmt, key=key),
+                        self.assertRaisesRegex(ValueError, key),
+                    ):
+                        check_config(
+                            config.replace(f"CONFIG_{key}=", "# absent "),
+                            arch,
+                            fmt,
+                            BBR3,
+                            LLVM_VERSION,
                         )
-                        record: Path = path.with_name(f".{path.stem}.o.cmd")
-                        command: str = f"savedcmd_{path.stem}.o := clang -march=x86-64 {level}"
-                        record.write_text(f"{command} -c {source}; objtool --link\n")
-                    build.check_network_commands(tree, flags)
-                    for bad in (command + " -Os", command.replace("x86-64", "native")):
-                        record.write_text(bad)
-                        with self.assertRaisesRegex(ValueError, "Kbuild flags"):
-                            build.check_network_commands(tree, flags)
+
+    def test_network_optimization_profiles(self) -> None:
+        for bbr in (BBR, BBR3):
+            for arch in build.ARCH:
+                for fmt in FORMATS:
+                    flags: dict[str, str] = network_cflags(arch, fmt, bbr["file"])
+                    if arch == "aarch64" and fmt != "apk":
+                        self.assertEqual(flags, {})
+                        continue
+                    self.assertIn(f"net/ipv4/{bbr['file']}", flags)
+                    self.assertIn("net/netfilter/nf_flow_table_ip.c", flags)
+                    self.assertIn("drivers/net/virtio_net.c", flags)
+                    self.assertEqual(set(flags.values()), {"-O2" if fmt == "apk" else "-O3"})
+                    if fmt == "apk":
+                        self.assertIn("net/tls/tls_sw.c", flags)
+                        self.assertIn("lib/crypto/chacha20poly1305.c", flags)
+                        self.assertIn("drivers/net/wireguard/receive.c", flags)
+                        self.assertEqual(
+                            "arch/arm64/crypto/ghash-ce-glue.c" in flags, arch == "aarch64"
+                        )
+                        self.assertEqual(
+                            "arch/x86/crypto/aesni-intel_glue.c" in flags, arch == "x86_64"
+                        )
         with self.assertRaisesRegex(ValueError, "BBR"):
             network_cflags("x86_64", "deb", "../other.c")
+
+    def test_effective_kbuild_flags_and_upstream_file_moves(self) -> None:
+        for arch in build.ARCH:
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as tmp:
+                tree: Path = Path(tmp)
+                directory: Path = tree / "net/ipv4"
+                directory.mkdir(parents=True)
+                makefile: Path = directory / "Makefile"
+                makefile.write_text("ccflags-y += -Wall\n")
+                with self.assertRaisesRegex(ValueError, "Missing BBR"):
+                    build.network_sources(tree, arch, "apk", BBR3)
+                (directory / "tcp_bbr3.c").touch()
+                (directory / "tcp_input.c").touch()
+                sources: set[str] = build.network_sources(tree, arch, "apk", BBR3)
+                flags: dict[str, str] = network_cflags(arch, "apk", BBR3["file"], sources)
+                self.assertEqual(
+                    flags, {"net/ipv4/tcp_bbr3.c": "-O2", "net/ipv4/tcp_input.c": "-O2"}
+                )
+                build.tune_network(tree, flags, "-Os")
+                self.assertTrue(makefile.read_text().startswith("ccflags-y += -Wall\n"))
+                target: str = "-march=x86-64" if arch == "x86_64" else "-Wa,-march=armv8.5-a"
+                for source in flags:
+                    stem: str = Path(source).stem
+                    self.assertIn(f"CFLAGS_REMOVE_{stem}.o += -Os\n", makefile.read_text())
+                    self.assertIn(f"CFLAGS_{stem}.o += -O2\n", makefile.read_text())
+                    record: Path = directory / f".{stem}.o.cmd"
+                    command: str = f"savedcmd_{stem}.o := clang {target} -O2"
+                    record.write_text(f"{command} -c {source}; objtool --link\n")
+                build.check_network_commands(tree, arch, flags)
+                for bad in ("-Os", "-march=native", "-mcpu=native", "-march=x86-64-v3"):
+                    record.write_text(f"{command} {bad}")
+                    with self.assertRaisesRegex(ValueError, "Kbuild flags"):
+                        build.check_network_commands(tree, arch, flags)
+
+    def test_module_index_uses_the_target_compression_support(self) -> None:
+        root: Path = Path("root")
+        symbols: Path = Path("linux/System.map")
+        abi: str = "7.4.0-test"
+        with patch("ci.build.subprocess.run") as run:
+            for fmt in FORMATS:
+                with self.subTest(fmt=fmt):
+                    build.index_modules(root, symbols, abi, fmt)
+                    args: list[str | Path] = run.call_args.args[0]
+                    if fmt == "apk":
+                        self.assertEqual(args[:2], ["docker", "run"])
+                        self.assertIn(package.ALPINE, args)
+                        self.assertIn(f"{symbols.resolve()}:/System.map:ro", args)
+                        self.assertIn(
+                            f"{(root / 'lib/modules' / abi).resolve()}:/lib/modules/{abi}", args
+                        )
+                        self.assertIn("--show-depends", str(args[-3]))
+                    else:
+                        self.assertEqual(args, ["depmod", "-b", root, "-F", symbols, abi])
 
     def test_wrong_compiler_or_lto_is_rejected(self) -> None:
         for fmt in FORMATS:
@@ -213,6 +275,7 @@ class ConfigTests(unittest.TestCase):
                     extra: list[str] = []
                     if arch == "x86_64":
                         base.extend(["-march=x86-64", "-mno-sse", "-mno-red-zone"])
+                    if info["network_cflags"]:
                         extra = [info["network_cflags"]["net/ipv4/tcp_bbr3.c"]]
                     variants: tuple[list[str], ...] = (
                         ([], extra) if extra and fmt == "apk" else (extra,)
@@ -401,13 +464,13 @@ class SigningGate(unittest.TestCase):
                         ("flags : fpu sse sse2\n" + boot_log(abi)).encode()
                     )
                     result["qemu64_memory_kib"] = MEMORY
-                    if fmt == "apk":
-                        files: dict[str, str] = result["toolchain"]["network_cflags"]
-                        result["network_text_bytes"] = {
-                            "-Os": dict.fromkeys(files, 100),
-                            "-O2": dict.fromkeys(files, 105),
-                            "delta": 15,
-                        }
+                if fmt == "apk":
+                    files: dict[str, str] = result["toolchain"]["network_cflags"]
+                    result["network_text_bytes"] = {
+                        "-Os": dict.fromkeys(files, 100),
+                        "-O2": dict.fromkeys(files, 105),
+                        "delta": 5 * len(files),
+                    }
                 for name in package_files(PLAN, fmt, arch):
                     (root / name).write_bytes(arch.encode())
                     result["unsigned_sha256"][name] = digest(root / name)
@@ -521,15 +584,33 @@ class SigningGate(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "fallback CPU"):
                     repository.collect()
 
+    def test_signer_accepts_moved_sources_but_rejects_unknown_overrides(self) -> None:
+        for valid in (True, False):
+            with self.subTest(valid=valid), tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+                self.create_fixture()
+                path: Path = Path("out/deb-x86_64/result.json")
+                report: BuildResult = json.loads(path.read_text())
+                flags: dict[str, str] = report["toolchain"]["network_cflags"]
+                del flags["drivers/net/virtio_net.c"]
+                if not valid:
+                    flags["kernel/sched/core.c"] = "-O3"
+                path.write_text(json.dumps(report))
+                if valid:
+                    repository.collect()
+                else:
+                    with self.assertRaisesRegex(ValueError, "artifact"):
+                        repository.collect()
+
     def test_signer_checks_alpine_code_size_comparison(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
-            self.create_fixture()
-            path: Path = Path("out/apk-x86_64/result.json")
-            report: BuildResult = json.loads(path.read_text())
-            report["network_text_bytes"]["delta"] = 0
-            path.write_text(json.dumps(report))
-            with self.assertRaisesRegex(ValueError, "size comparison"):
-                repository.collect()
+        for arch in build.ARCH:
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+                self.create_fixture()
+                path: Path = Path(f"out/apk-{arch}/result.json")
+                report: BuildResult = json.loads(path.read_text())
+                report["network_text_bytes"]["delta"] = 0
+                path.write_text(json.dumps(report))
+                with self.assertRaisesRegex(ValueError, "size comparison"):
+                    repository.collect()
 
     def test_package_replaced_after_build(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, chdir(tmp):

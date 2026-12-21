@@ -77,7 +77,12 @@ def collect() -> RepositoryManifest:
             samples: dict[str, dict[str, int]] = boot_samples(src, arch, abi, plan["bbr"]["name"])
             config: Path = src / "kernel.config"
             toolchain: Toolchain = check_config(
-                config.read_text(), arch, fmt, plan["bbr"], plan["llvm"]["version"]
+                config.read_text(),
+                arch,
+                fmt,
+                plan["bbr"],
+                plan["llvm"]["version"],
+                sources=result["toolchain"].get("network_cflags"),
             )
             if (
                 {p.name for p in src.glob(f"*.{fmt}")} != set(files)
@@ -92,7 +97,7 @@ def collect() -> RepositoryManifest:
                 or result["ram_mib"] != (192 if fmt == "apk" else 512)
             ):
                 raise ValueError(f"Incomplete or inconsistent artifact: {label}")
-            if arch == "x86_64" and fmt == "apk":
+            if fmt == "apk":
                 sizes: NetworkSizes | None = result.get("network_text_bytes")
                 if sizes is None or sizes["delta"] != network_text_delta(
                     sizes["-Os"], sizes["-O2"], toolchain["network_cflags"]

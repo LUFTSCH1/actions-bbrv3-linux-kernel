@@ -2,12 +2,48 @@
 #define _DEFAULT_SOURCE
 #include <arpa/inet.h>
 #include <netinet/tcp.h>
+#ifdef TEST_KTLS
+#include <linux/tls.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
 #define CHECK(expr) do { if ((expr) < 0) { perror(#expr); exit(1); } } while (0)
+
+static void exchange(int peer, int client)
+{
+    char sent[4096], received[4096];
+    memset(sent, 0x5a, sizeof(sent));
+    if (send(peer, sent, sizeof(sent), 0) != (ssize_t)sizeof(sent) ||
+        recv(client, received, sizeof(received), MSG_WAITALL) != (ssize_t)sizeof(received) ||
+        memcmp(sent, received, sizeof(sent)) != 0) {
+        fprintf(stderr, "Loopback transfer failed\n");
+        exit(1);
+    }
+}
+
+#ifdef TEST_KTLS
+/* Exercise the kernel record layer on a private loopback pair. No TLS handshake. */
+static void enable_ktls(int peer, int client)
+{
+    struct tls12_crypto_info_aes_gcm_128 crypto = {
+        .info = { .version = TLS_1_2_VERSION, .cipher_type = TLS_CIPHER_AES_GCM_128 },
+    };
+    /* A fresh key for each connection. The VM has no external peer. */
+    FILE *random = fopen("/dev/urandom", "rb");
+    if (!random || fread(crypto.key, 1, sizeof(crypto.key), random) != sizeof(crypto.key)) {
+        perror("read test key");
+        exit(1);
+    }
+    fclose(random);
+    CHECK(setsockopt(peer, IPPROTO_TCP, TCP_ULP, "tls", sizeof("tls")));
+    CHECK(setsockopt(client, IPPROTO_TCP, TCP_ULP, "tls", sizeof("tls")));
+    CHECK(setsockopt(peer, SOL_TLS, TLS_TX, &crypto, sizeof(crypto)));
+    CHECK(setsockopt(client, SOL_TLS, TLS_RX, &crypto, sizeof(crypto)));
+}
+#endif
 
 static void transfer(int family, const char *expected)
 {
@@ -42,16 +78,13 @@ static void transfer(int family, const char *expected)
         exit(1);
     }
 
-    char sent[4096], received[4096];
-    memset(sent, 0x5a, sizeof(sent));
-    if (send(peer, sent, sizeof(sent), 0) != (ssize_t)sizeof(sent) ||
-        recv(client, received, sizeof(received), MSG_WAITALL) != (ssize_t)sizeof(received) ||
-        memcmp(sent, received, sizeof(sent)) != 0) {
-        fprintf(stderr, "Loopback transfer failed\n");
-        exit(1);
-    }
-    printf("IPv%d TCP %s: %zu bytes verified\n", family == AF_INET ? 4 : 6,
-           algorithm, sizeof(received));
+    exchange(peer, client);
+    printf("IPv%d TCP %s verified\n", family == AF_INET ? 4 : 6, algorithm);
+#ifdef TEST_KTLS
+    enable_ktls(peer, client);
+    exchange(peer, client);
+    printf("IPv%d kTLS AES-128-GCM verified\n", family == AF_INET ? 4 : 6);
+#endif
     close(peer);
     close(client);
     close(server);

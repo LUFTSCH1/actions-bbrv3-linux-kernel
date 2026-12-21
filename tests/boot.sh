@@ -46,8 +46,8 @@ fi
 
 image=$1 ram=$3 abi=$4 cc=$5 modules=$7
 # Exercise installed modules after stripping and Kbuild signing, in dependency order.
-for driver in sch_pie sch_fq_pie; do
-    cp "$modules/kernel/net/sched/$driver.ko" "$root/"
+for module in tls/tls sched/sch_pie sched/sch_fq_pie; do
+    cp "$modules/kernel/net/$module.ko"* "$root/"
 done
 printf '%s\n' "$abi" > "$root/abi"
 printf '%s\n' "$cc" > "$root/cc"

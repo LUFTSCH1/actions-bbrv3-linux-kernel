@@ -32,16 +32,30 @@ if [ "$(uname -m)" = x86_64 ]; then
     grep -m 1 '^flags' /proc/cpuinfo
 fi
 stage=virtio
-for delay in 1 2 3 4 5; do
+for _ in 1 2 3 4 5; do
     if [ -b /dev/vda ] && [ -d /sys/class/net/eth0 ]; then break; fi
     sleep 1
 done
 test -b /dev/vda
 test -d /sys/class/net/eth0
 test -c /dev/net/tun
+# Debian's kmod can be built without zlib. Unpack the Alpine copy in RAM.
+load_module() {
+    if [ -f "/$1.ko.gz" ]; then busybox gunzip "/$1.ko.gz"; fi
+    /bin/insmod "/$1.ko"
+    taint=$(cat "/sys/module/$1/taint")
+    case "$taint" in *E*) echo "Unverified signature on $1" >&2; exit 1 ;; esac
+}
+
 stage=tcp
 ip link set lo up
+load_module tls
 test-tcp "$(cat /cc)"
+# Show registered implementations without depending on driver names or priorities.
+busybox awk '
+    $1 == "name" { gcm = ($3 == "gcm(aes)") }
+    gcm && $1 == "driver" { print "AES-GCM driver:", $3 }
+' /proc/crypto
 stage=fq
 ip link set eth0 up
 ip -6 addr add 2001:db8::1/64 dev eth0
@@ -74,11 +88,8 @@ stage=memory
 grep -E '^(MemTotal|MemAvailable|Slab|SUnreclaim|KernelStack|PageTables|Percpu):' /proc/meminfo
 # Keep the default fq memory sample independent of optional schedulers.
 stage=modules
-for driver in sch_pie sch_fq_pie; do
-    /bin/insmod "/$driver.ko"
-    taint=$(cat "/sys/module/$driver/taint")
-    case "$taint" in *E*) echo "Unverified signature on $driver" >&2; exit 1 ;; esac
-done
+load_module sch_pie
+load_module sch_fq_pie
 "$tc" qdisc replace dev eth0 root fq_pie
 "$tc" qdisc show dev eth0
 trap - EXIT

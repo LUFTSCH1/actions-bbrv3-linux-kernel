@@ -50,7 +50,7 @@ def generated_config(arch: Arch, fmt: PackageFormat, name: str = "bbr3") -> str:
         "NFT_REJECT_INET",
     ]
     if arch == "x86_64":
-        selected.append("PARAVIRT_CLOCK")
+        selected.extend(["PARAVIRT_CLOCK", "RANDOMIZE_BASE"])
     for algo in ("AES", "GF128HASH", "SHA256", "SHA512", "CHACHA", "POLY1305"):
         selected.append(f"CRYPTO_LIB_{algo}_ARCH")
     implicit: str = "".join(f"CONFIG_{symbol}=y\n" for symbol in selected)

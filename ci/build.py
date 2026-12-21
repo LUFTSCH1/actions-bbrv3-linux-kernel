@@ -14,8 +14,9 @@ from typing import Final
 from ci import llvm
 from ci.models import BBR, Arch, BuildResult, NetworkSizes, PackageFormat, SourceManifest, Toolchain
 from ci.naming import BRAND, FORMATS, kernel_abi, native_arch, package_files
+from ci.package import ALPINE, kernel_notices, package
 from ci.source import algorithm, digest, linux_archive
-from ci.validation import boot_samples, check_config, network_text_delta
+from ci.validation import boot_samples, check_config, network_cflags, network_text_delta
 
 ARCH: Final[dict[Arch, tuple[str, str]]] = {
     "x86_64": ("x86_64", "arch/x86/boot/bzImage"),
@@ -24,7 +25,7 @@ ARCH: Final[dict[Arch, tuple[str, str]]] = {
 
 
 def config_inputs(arch: Arch, fmt: PackageFormat) -> str:
-    parts: list[str] = ["guest", "network", arch]
+    parts: list[str] = ["guest", "network", "netfilter", arch]
     if fmt != "apk":
         parts.append("host")
     parts.append(fmt)
@@ -60,20 +61,31 @@ def unpack(src: Path, tree: Path, plan: SourceManifest) -> None:
         raise ValueError("The applied TCP implementation differs from the prepared tree")
 
 
+def network_sources(tree: Path, arch: Arch, fmt: PackageFormat, bbr: BBR) -> set[str]:
+    sources: set[str] = set()
+    for name in network_cflags(arch, fmt, bbr["file"]):
+        path: Path = tree / name
+        if path.is_file() and (path.parent / "Makefile").is_file():
+            sources.add(name)
+        elif path.name == bbr["file"]:
+            raise ValueError(f"Missing BBR build target: {name}")
+        else:
+            print(f"Skipping unavailable optimization target: {name}", flush=True)
+    return sources
+
+
 def tune_network(tree: Path, flags: Mapping[str, str], default_level: str) -> None:
     # Append to upstream per-object flags in the disposable tree. Never override
     # architecture flags, sanitizer exclusions or the global Kbuild optimization.
     for source, level in flags.items():
         path: Path = tree / source
         makefile: Path = path.parent / "Makefile"
-        if not path.is_file() or not makefile.is_file():
-            raise ValueError(f"Network build target changed: {source}")
         with makefile.open("a", encoding="utf-8", newline="\n") as stream:
             stream.write(f"\nCFLAGS_REMOVE_{path.stem}.o += {default_level}\n")
             stream.write(f"CFLAGS_{path.stem}.o += {level}\n")
 
 
-def check_network_commands(tree: Path, flags: Mapping[str, str]) -> None:
+def check_network_commands(tree: Path, arch: Arch, flags: Mapping[str, str]) -> None:
     for source, expected in flags.items():
         path: Path = tree / source
         record: Path = path.with_name(f".{path.stem}.o.cmd")
@@ -81,9 +93,17 @@ def check_network_commands(tree: Path, flags: Mapping[str, str]) -> None:
             command: list[str] = stream.readline().partition(";")[0].split()
         levels: list[str] = [arg for arg in command if re.fullmatch(r"-O[0-3gsz]|-Ofast", arg)]
         targets: list[str] = [arg for arg in command if arg.startswith("-march=")]
-        if not levels or levels[-1] != expected or targets != ["-march=x86-64"]:
+        # arm64 Kbuild normally uses the compiler baseline and sets -Wa,-march
+        # separately for the assembler. Never infer ISA features from the runner.
+        baseline: str = "-march=x86-64" if arch == "x86_64" else "-march=armv8-a"
+        if (
+            not levels
+            or levels[-1] != expected
+            or any(target != baseline for target in targets)
+            or "-mcpu=native" in command
+        ):
             raise ValueError(f"Unexpected Kbuild flags for {source}: {targets} {levels}")
-        print(f"{source}: {targets[0]} {levels[-1]}", flush=True)
+        print(f"{source}: {arch} {levels[-1]}", flush=True)
 
 
 def network_text_sizes(tree: Path, tools: Path, flags: Iterable[str]) -> dict[str, int]:
@@ -97,6 +117,36 @@ def network_text_sizes(tree: Path, tools: Path, flags: Iterable[str]) -> dict[st
         if sizes[source] <= 0:
             raise ValueError(f"No native text in {obj}")
     return sizes
+
+
+def index_modules(root: Path, symbols: Path, abi: str, fmt: PackageFormat) -> None:
+    if fmt != "apk":
+        subprocess.run(["depmod", "-b", root, "-F", symbols, abi], check=True)
+        return
+
+    # Ubuntu's kmod can lack zlib. Index the gzip modules with Alpine's own
+    # tools and resolve a dependency chain without loading anything on the host.
+    modules: Path = root / "lib/modules" / abi
+    subprocess.run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "-v",
+            f"{modules.resolve()}:/lib/modules/{abi}",
+            "-v",
+            f"{symbols.resolve()}:/System.map:ro",
+            ALPINE,
+            "sh",
+            "-ec",
+            "apk add --no-cache kmod\n"
+            '/sbin/depmod -a -F /System.map "$1"\n'
+            '/sbin/modprobe -S "$1" --show-depends sch_fq_pie',
+            "index-modules",
+            abi,
+        ],
+        check=True,
+    )
 
 
 def build(
@@ -131,7 +181,14 @@ def build(
     # optional symbol a release blocker. Check the resolved guest ABI below.
     make("KCONFIG_WARN_UNKNOWN_SYMBOLS=1", "KCONFIG_WARN_CHANGED_INPUT=1", "alldefconfig")
     config: Path = tree / ".config"
-    toolchain: Toolchain = check_config(config.read_text(), arch, fmt, plan["bbr"], version)
+    toolchain: Toolchain = check_config(
+        config.read_text(),
+        arch,
+        fmt,
+        plan["bbr"],
+        version,
+        sources=network_sources(tree, arch, fmt, plan["bbr"]),
+    )
     print("Kernel toolchain:", toolchain, flush=True)
     jobs: str = f"-j{len(os.sched_getaffinity(0))}"
     flags: dict[str, str] = toolchain["network_cflags"]
@@ -140,11 +197,11 @@ def build(
     if flags and fmt == "apk":
         # Alpine uses native ELF objects. ThinLTO builds have bitcode at this stage.
         make(jobs, *(str(Path(src).with_suffix(".o")) for src in flags))
-        check_network_commands(tree, dict.fromkeys(flags, "-Os"))
+        check_network_commands(tree, arch, dict.fromkeys(flags, "-Os"))
         baseline = network_text_sizes(tree, tools, flags)
     tune_network(tree, flags, toolchain["optimization"])
     make(jobs, Path(filename).name, "modules")
-    check_network_commands(tree, flags)
+    check_network_commands(tree, arch, flags)
     if baseline is not None:
         optimized: dict[str, int] = network_text_sizes(tree, tools, flags)
         comparison = {
@@ -155,13 +212,19 @@ def build(
         print("Network object text bytes:", comparison, flush=True)
     if (tree / "include/config/kernel.release").read_text().strip() != abi:
         raise ValueError("Unexpected kernel ABI")
-    make("modules_install", "INSTALL_MOD_STRIP=1", f"INSTALL_MOD_PATH={root.resolve()}")
+    # Kbuild normally runs the host depmod. Index once with a compatible kmod.
+    make(
+        "modules_install",
+        "DEPMOD=true",
+        "INSTALL_MOD_STRIP=1",
+        f"INSTALL_MOD_PATH={root.resolve()}",
+    )
     mods: Path = root / "lib/modules" / abi
     for name in ("source", "build"):
         (mods / name).unlink(missing_ok=True)
     if any(path.is_symlink() for path in root.rglob("*")):
         raise ValueError("Unexpected symlink in the module tree")
-    subprocess.run(["depmod", "-b", root, "-F", tree / "System.map", abi], check=True)
+    index_modules(root, tree / "System.map", abi, fmt)
     boot: Path = root / "boot"
     boot.mkdir()
     suffix: str = "kvmnet" if fmt == "apk" else abi
@@ -185,8 +248,6 @@ def section_sizes(tree: Path, tools: Path) -> dict[str, int]:
 
 
 def main() -> None:
-    from ci.package import kernel_notices, package
-
     parser: argparse.ArgumentParser = argparse.ArgumentParser()
     parser.add_argument("format", choices=FORMATS)
     fmt: PackageFormat = parser.parse_args().format

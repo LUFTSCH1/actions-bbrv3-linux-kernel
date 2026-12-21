@@ -18,4 +18,4 @@ for prog in nft tc insmod; do
     done < libs
 done
 install -m 755 init.sh "$root/init"
-cc -std=c11 -Os -Wall -Wextra -Werror -static -s -o "$root/bin/test-tcp" tcp.c
+cc -std=c11 -DTEST_KTLS -Os -Wall -Wextra -Werror -static -s -o "$root/bin/test-tcp" tcp.c

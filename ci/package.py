@@ -62,7 +62,7 @@ Priority: optional
 Maintainer: {PACKAGE} <{owner}@users.noreply.github.com>
 Depends: {depends}
 Installed-Size: {size}
-Description: Linux with Google TCP BBR v3 for KVM guests
+Description: Linux with Google TCP BBR v3 for cloud servers
  Signed repository build for small network servers.
 """
         (scripts / "control").write_text(control)

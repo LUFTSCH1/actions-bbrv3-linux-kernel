@@ -1,7 +1,7 @@
 """Validate the same Kconfig and guest evidence before packaging and signing."""
 
 import re
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Final
 
@@ -11,39 +11,77 @@ BUILTIN: Final[list[str]] = """
 CC_IS_CLANG LD_IS_LLD 64BIT SMP EFI EFI_STUB EFI_PARTITION PCI PCI_MSI ACPI DEVTMPFS BLK_DEV_INITRD
 RD_GZIP RD_XZ RD_ZSTD VIRTIO_PCI VIRTIO_BLK VIRTIO_NET VIRTIO_CONSOLE
 VIRTIO_BALLOON HW_RANDOM_VIRTIO SCSI_VIRTIO BLK_DEV_SD BLK_DEV_NVME SATA_AHCI
-RPS XPS BQL PARAVIRT_TIME_ACCOUNTING NO_HZ_IDLE HIGH_RES_TIMERS PREEMPT_LAZY
-CRYPTO_LIB_AES_ARCH CRYPTO_LIB_GF128HASH_ARCH CRYPTO_LIB_SHA256_ARCH
+RPS XPS BQL RFS_ACCEL PARAVIRT_TIME_ACCOUNTING NO_HZ_IDLE HIGH_RES_TIMERS PREEMPT_LAZY
+CRYPTO_AES CRYPTO_CTR CRYPTO_GCM CRYPTO_LIB_AES_ARCH CRYPTO_LIB_GF128HASH_ARCH CRYPTO_LIB_SHA256_ARCH
 CRYPTO_LIB_SHA512_ARCH CRYPTO_LIB_CHACHA_ARCH CRYPTO_LIB_POLY1305_ARCH
 EXT4_FS XFS_FS VFAT_FS TMPFS TMPFS_POSIX_ACL BLK_DEV_DM SWAP
 CGROUPS MEMCG CGROUP_PIDS USER_NS PID_NS NET_NS SECCOMP SECCOMP_FILTER
 INOTIFY_USER FHANDLE AUTOFS_FS SECURITY SECURITYFS BPF_SYSCALL BPF_JIT BPF_EVENTS
 DEBUG_INFO_BTF CGROUP_BPF NET_CLS_BPF NET_ACT_BPF NET_SCH_INGRESS XDP_SOCKETS
-INET IPV6 IP_MULTIPLE_TABLES IPV6_MULTIPLE_TABLES SYN_COOKIES INET_TCP_DIAG
+INET IPV6 IP_MULTICAST IP_MULTIPLE_TABLES IPV6_MULTIPLE_TABLES SYN_COOKIES INET_TCP_DIAG
 TUN NET_SCH_FQ NET_SCH_FQ_CODEL TCP_CONG_CUBIC NF_TABLES NF_TABLES_INET
 NF_TABLES_NETDEV NF_CONNTRACK NF_NAT NFT_NAT NFT_CT NFT_MASQ NFT_REDIR
 NFT_SOCKET NFT_TPROXY NETFILTER_INGRESS NF_FLOW_TABLE NF_FLOW_TABLE_INET
-NFT_FLOW_OFFLOAD NFT_LIMIT NFT_REJECT_INET
+NFT_FLOW_OFFLOAD NFT_LIMIT NFT_REJECT_INET TLS_DEVICE
+VMGENID HOTPLUG_PCI_PCIE PCI_IOV LRU_GEN LRU_GEN_ENABLED RANDOMIZE_BASE
 """.split()
-AVAILABLE: Final[list[str]] = (
-    "WIREGUARD VETH VLAN_8021Q BRIDGE OVERLAY_FS ZRAM NET_SCH_CAKE DM_CRYPT".split()
-)
+AVAILABLE: Final[list[str]] = """
+WIREGUARD VETH VLAN_8021Q BRIDGE OVERLAY_FS ZRAM NET_SCH_CAKE DM_CRYPT
+CRYPTO_CHACHA20POLY1305 NET_VRF BONDING VIRTIO_VSOCKETS VIRTIO_MEM 9P_FS
+IP_SET IP_VS IP_NF_IPTABLES_LEGACY IP6_NF_IPTABLES_LEGACY NETFILTER_XT_MATCH_SOCKET
+IGB IGC IXGBE I40EVF R8169 USB_HID
+""".split()
 EXCLUDE: Final[list[str]] = (
-    "X86_NATIVE_CPU KVM WLAN BT USB_SUPPORT DRM SOUND MEDIA_SUPPORT HIBERNATION KASAN".split()
+    "X86_NATIVE_CPU KVM WLAN BT DRM SOUND MEDIA_SUPPORT HIBERNATION KASAN".split()
 )
 
 
-def network_cflags(arch: Arch, fmt: PackageFormat, bbr_file: str) -> dict[str, str]:
-    if arch != "x86_64":
-        return {}
+# Kbuild controls ISA selection and assembly. Only tune C translation units.
+NETWORK_CORE: Final[tuple[str, ...]] = (
+    "drivers/net/virtio_net.c",
+    "net/netfilter/nf_flow_table_ip.c",
+)
+APK_HOT_PATHS: Final[tuple[str, ...]] = (
+    "net/core/dev.c",
+    "net/core/gro.c",
+    "net/core/skbuff.c",
+    "net/ipv4/tcp_input.c",
+    "net/ipv4/tcp_output.c",
+    "net/sched/sch_fq.c",
+    "net/tls/tls_sw.c",
+    "crypto/gcm.c",
+    "lib/crypto/aes.c",
+    "lib/crypto/gf128hash.c",
+    "lib/crypto/chacha.c",
+    "lib/crypto/poly1305.c",
+    "lib/crypto/chacha20poly1305.c",
+    "drivers/net/wireguard/send.c",
+    "drivers/net/wireguard/receive.c",
+)
+AES_GCM_GLUE: Final[dict[Arch, str]] = {
+    "x86_64": "arch/x86/crypto/aesni-intel_glue.c",
+    "aarch64": "arch/arm64/crypto/ghash-ce-glue.c",
+}
+
+
+def network_cflags(
+    arch: Arch, fmt: PackageFormat, bbr_file: str, sources: Collection[str] | None = None
+) -> dict[str, str]:
     if bbr_file not in ("tcp_bbr.c", "tcp_bbr3.c"):
         raise ValueError("Unrecognized BBR translation unit")
-    # Keep generic x86-64. Only these files get a higher optimization level.
-    sources: tuple[str, ...] = (
-        "drivers/net/virtio_net.c",
-        "net/netfilter/nf_flow_table_ip.c",
-        f"net/ipv4/{bbr_file}",
-    )
-    return dict.fromkeys(sources, "-O2" if fmt == "apk" else "-O3")
+    if arch == "aarch64" and fmt != "apk":
+        return {}
+    level: str = "-O2" if fmt == "apk" else "-O3"
+    candidates: tuple[str, ...] = NETWORK_CORE
+    if fmt == "apk":
+        candidates += (*APK_HOT_PATHS, AES_GCM_GLUE[arch])
+    # The BBR file is identified from the applied patch. Other paths are hints:
+    # an upstream rename must not prevent an otherwise valid kernel from booting.
+    flags: dict[str, str] = {f"net/ipv4/{bbr_file}": level}
+    for name in candidates:
+        if sources is None or name in sources:
+            flags[name] = level
+    return flags
 
 
 def network_text_delta(
@@ -58,13 +96,25 @@ def network_text_delta(
 
 
 def check_config(
-    text: str, arch: Arch, fmt: PackageFormat, bbr: BBR, llvm_version: str
+    text: str,
+    arch: Arch,
+    fmt: PackageFormat,
+    bbr: BBR,
+    llvm_version: str,
+    *,
+    sources: Collection[str] | None = None,
 ) -> Toolchain:
     name: str = bbr["name"]
     cfg: dict[str, str] = dict(re.findall(r"^CONFIG_(\w+)=(.*)$", text, re.MULTILINE))
     required: dict[str, str] = dict.fromkeys(BUILTIN, "y")
     required.update(
-        DEFAULT_TCP_CONG=f'"{name}"', DEFAULT_NET_SCH='"fq"', NR_CPUS="8" if fmt == "apk" else "32"
+        DEFAULT_TCP_CONG=f'"{name}"',
+        DEFAULT_NET_SCH='"fq"',
+        NR_CPUS="8" if fmt == "apk" else "64",
+        # The boot test loads these from the installed module tree.
+        TLS="m",
+        NET_SCH_PIE="m",
+        NET_SCH_FQ_PIE="m",
     )
     extra: dict[str, list[str]] = {
         # The crypto library selects these arch backends internally. Validate the
@@ -85,7 +135,7 @@ def check_config(
         ],
         "deb": ["SECURITY_APPARMOR", "BTRFS_FS"],
         "rpm": ["SECURITY_SELINUX", "BTRFS_FS"],
-        "apk": ["CC_OPTIMIZE_FOR_SIZE"],
+        "apk": ["CC_OPTIMIZE_FOR_SIZE", "MODULE_COMPRESS_GZIP", "MODULE_DECOMPRESS"],
     }
     if fmt == "apk":
         required["LTO_NONE"] = "y"
@@ -95,6 +145,9 @@ def check_config(
             LTO_CLANG_THIN="y",
             MODULE_SIG_ALL="y",
             MODULE_SIG_KEY_TYPE_ECDSA="y",
+            NUMA="y",
+            MLX5_CORE_EN="y",
+            MLX5_EN_TLS="y",
         )
     required.update(dict.fromkeys(extra[arch] + extra[fmt], "y"))
     problems: list[str] = [
@@ -102,7 +155,10 @@ def check_config(
         for key, value in required.items()
         if cfg.get(key) != value
     ]
-    problems.extend(f"missing {k}" for k in AVAILABLE if cfg.get(k) not in ("m", "y"))
+    available: list[str] = AVAILABLE.copy()
+    if fmt != "apk":
+        available.extend(["I40E", "ICE", "MLX5_CORE", "BNXT", "SCSI_MPT3SAS", "MEGARAID_SAS"])
+    problems.extend(f"missing {k}" for k in available if cfg.get(k) not in ("m", "y"))
     problems.extend(f"unwanted {k}" for k in EXCLUDE if cfg.get(k) in ("m", "y"))
     # Kconfig encodes tool versions as major * 10000 + minor * 100 + patch.
     for tool in ("CLANG", "LLD"):
@@ -117,7 +173,7 @@ def check_config(
         "lld": llvm_version,
         "optimization": "-Os" if fmt == "apk" else "-O2",
         "lto": "none" if fmt == "apk" else "thin",
-        "network_cflags": network_cflags(arch, fmt, bbr["file"]),
+        "network_cflags": network_cflags(arch, fmt, bbr["file"], sources),
     }
 
 

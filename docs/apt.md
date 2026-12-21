@@ -1,6 +1,6 @@
 # Debian 与 Ubuntu
 
-适用范围为 amd64、arm64 的 64 位 KVM，使用 GRUB 2 和 initramfs-tools。CI 用 Debian 13、Ubuntu 24.04 检查仓库。根文件系统可用 ext4、XFS 或 Btrfs。需要 systemd 和可用的发行版内核。
+适用于 amd64、arm64 的 KVM 及[硬件匹配的独立服务器](kernel.md#独立服务器)，使用 GRUB 2 和 initramfs-tools。CI 用 Debian 13、Ubuntu 24.04 检查仓库。根文件系统可用 ext4、XFS 或 Btrfs。需要 systemd 和可用的发行版内核。
 
 ## 安装
 
