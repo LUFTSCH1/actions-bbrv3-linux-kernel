@@ -97,9 +97,10 @@ load_modules qdisc
 "$tc" qdisc replace dev eth0 root fq_pie
 "$tc" qdisc show dev eth0
 
-stage=containers
+stage=userns
+busybox unshare -Ur /bin/busybox true
+stage=container-modules
 load_modules container
-busybox unshare -Ur true
 stage=cgroup
 mount -t cgroup2 none /sys/fs/cgroup
 echo "+cpu +cpuset +memory +io +pids" > /sys/fs/cgroup/cgroup.subtree_control

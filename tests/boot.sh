@@ -67,7 +67,13 @@ stage_modules qdisc sch_pie sch_fq_pie
 stage_modules container overlay veth bridge br_netfilter
 printf '%s\n' "$abi" > "$root/abi"
 printf '%s\n' "$cc" > "$root/cc"
-(cd "$root" && find . -print0 | cpio --null -o -H newc --quiet) > "$tmp/initrd"
+# BuildKit can export a runner-owned 0700 directory. In the guest this
+# becomes /, which must remain traversable after unshare(CLONE_NEWUSER).
+(
+    cd "$root"
+    chmod 0755 .
+    find . -print0 | cpio --null -o -H newc --owner=0:0 --quiet
+) > "$tmp/initrd"
 for model in $models; do
     log=$6
     if [ "$model" = qemu64 ]; then log=${6%.log}-qemu64.log; fi
