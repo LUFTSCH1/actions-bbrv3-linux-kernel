@@ -67,7 +67,9 @@ sha256sum archive.asc kvmnet.ec.pub kvmnet.mldsa.pub
 gh variable set ENABLE_RELEASES --repo "$REPO" --body true
 ```
 
-默认分支每天在 UTC 00:23、06:23、12:23、18:23 轮询。调度可能延迟或被跳过，公开仓库连续 60 天无活动时，GitHub 会[停用定时工作流](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows)。检查最近一次 `schedule` 运行中 `plan` 的实际执行状态。将仓库变量 `ENABLE_RELEASES` 改为 `false` 可暂停自动发布，不影响手动发布。
+启用后，默认分支每小时第 23 和第 53 分钟检查 Linux 与 Google BBR v3，每天计划检查 48 次。构建输入与最新正式发布相同时，流程在 `plan` 结束。需要构建时，`source` 先运行测试，再下载内核源码。
+
+调度可能延迟或被跳过。公开仓库连续 60 天无活动时，GitHub 会[停用定时工作流](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows)。检查最近一次 `schedule` 运行中 `plan` 的实际执行状态。将仓库变量 `ENABLE_RELEASES` 改为 `false` 可暂停自动发布，不影响手动发布。
 
 ## 更新规则
 

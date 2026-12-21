@@ -2,7 +2,7 @@ name: Kernel release
 
 on:
   schedule:
-    - cron: '23 */6 * * *'
+    - cron: '23,53 * * * *'
   workflow_dispatch:
     inputs:
       publish:
@@ -41,7 +41,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: sh tests/check.sh
       - id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
@@ -63,6 +62,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Run pre-build checks
+        run: sh tests/check.sh
       - name: Verify kernel and generate patch
         env:
           PLAN: ${{ needs.plan.outputs.plan }}
