@@ -1,0 +1,14 @@
+[tool.mypy]
+python_version = "3.11"
+platform = "linux"
+files = ["ci", "tests"]
+strict = true
+cache_dir = "work/mypy"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+cache-dir = "work/ruff"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "ANN"]

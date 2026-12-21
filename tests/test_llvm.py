@@ -1,0 +1,145 @@
+import gzip
+import io
+import json
+import os
+import shutil
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from typing import Final
+from unittest.mock import patch
+
+from ci import llvm, plan
+from ci.models import LLVM, BuildPlan, Plan
+from ci.plan import PreviousRelease
+
+RELEASE: Final[dict[str, object]] = {
+    "tag_name": "llvmorg-24.1.0",
+    "draft": False,
+    "prerelease": False,
+}
+PACKAGE: Final[str] = "1:24.1.0~++20270301012345+abc123def456-1~exp1~20270301.1"
+PIN: Final[LLVM] = {"version": "24.1.0", "package": PACKAGE}
+
+
+def index(
+    arch: str, package: str = PACKAGE, tools: tuple[str, ...] = ("clang", "lld", "llvm")
+) -> str:
+    return "\n\n".join(
+        f"Package: {tool}-24\nVersion: {package}\nArchitecture: {arch}\nDescription: compiler tools"
+        for tool in tools
+    )
+
+
+class Toolchain(unittest.TestCase):
+    def test_only_official_stable_releases(self) -> None:
+        self.assertEqual(llvm.stable_version(RELEASE), "24.1.0")
+        for invalid in (
+            {"draft": True},
+            {"prerelease": True},
+            {"tag_name": "llvmorg-24.1.0-rc1"},
+            {"tag_name": "llvmorg-25-init"},
+            {"tag_name": "24.1.0"},
+            {"tag_name": "llvmorg-24.1.0\nmore"},
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                llvm.stable_version(RELEASE | invalid)
+
+    def test_both_architectures_require_the_same_stable_revision(self) -> None:
+        for arm, valid in (
+            (index("arm64"), True),
+            (index("amd64"), False),
+            (index("arm64", tools=("clang", "llvm")), False),
+            (index("arm64", PACKAGE + ".2"), False),
+        ):
+            with self.subTest(arm=arm), patch("ci.llvm.urlopen") as fetch:
+                fetch.side_effect = [
+                    io.BytesIO(json.dumps(RELEASE).encode()),
+                    io.BytesIO(gzip.compress(index("amd64").encode())),
+                    io.BytesIO(gzip.compress(arm.encode())),
+                ]
+                if valid:
+                    self.assertEqual(llvm.resolve(), PIN)
+                else:
+                    with self.assertRaisesRegex(ValueError, "24.1.0"):
+                        llvm.resolve()
+                self.assertEqual(fetch.call_args_list[0].args[0].full_url, llvm.LATEST)
+                for call, arch in zip(fetch.call_args_list[1:], ("amd64", "arm64"), strict=True):
+                    self.assertIn(f"llvm-toolchain-noble-24/main/binary-{arch}/", call.args[0])
+
+    def test_reject_other_versions_even_if_both_indexes_agree(self) -> None:
+        for package in ("1:24.1.0~rc1-1", "1:24.1.0~git123-1", "1:24.1.1-1", "1:24.1.00-1"):
+            with self.subTest(package=package):
+                self.assertFalse(llvm.package_versions(index("amd64", package), "amd64", "24.1.0"))
+
+    @unittest.skipUnless(shutil.which("dpkg"), "requires Debian version comparison")
+    def test_latest_common_debian_revision(self) -> None:
+        versions: list[str] = ["1:24.1.0-9", "1:24.1.0-10", "1:24.1.0-10~exp1"]
+        self.assertEqual(llvm.newest_package(versions), "1:24.1.0-10")
+
+    def test_standalone_checks_use_the_latest_release(self) -> None:
+        with (
+            patch("sys.argv", ["ci.llvm", "--latest"]),
+            patch("ci.llvm.resolve", return_value=PIN) as resolve,
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            llvm.main()
+        resolve.assert_called_once_with()
+        self.assertEqual(output.getvalue().strip(), PACKAGE)
+
+    def test_native_install_reads_only_the_frozen_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch("ci.llvm.resolve") as resolve:
+            path: Path = Path(tmp) / "manifest.json"
+            path.write_text(json.dumps({"llvm": PIN}))
+            args: list[str] = ["ci.llvm", "--manifest", str(path)]
+            with patch("sys.argv", args), redirect_stdout(io.StringIO()) as output:
+                llvm.main()
+            self.assertEqual(output.getvalue().strip(), PACKAGE)
+            resolve.assert_not_called()
+            path.write_text(json.dumps({"llvm": PIN | {"version": "25.1.0"}}))
+            with patch("sys.argv", args), self.assertRaises(ValueError):
+                llvm.main()
+
+    def test_only_a_requested_build_resolves_llvm(self) -> None:
+        tip: str = "a" * 40
+        old: Plan = plan.plan("7.3.10", {"v3": tip}, "recipe", None, 100)
+        previous: PreviousRelease = old["version"], old["serial"], old["identity"]
+        for linux, head, force, build in (
+            ("7.3.10", tip, False, False),
+            ("7.3.11", tip, False, True),
+            ("7.3.10", "b" * 40, False, True),
+            ("7.3.10", tip, True, True),
+        ):
+            feed: dict[str, object] = {"releases": [{"moniker": "stable", "version": linux}]}
+            args: list[str] = ["ci.plan", "--publish"] + (["--force"] if force else [])
+            with (
+                self.subTest(linux=linux, head=head, force=force),
+                tempfile.TemporaryDirectory() as tmp,
+                patch.dict(
+                    os.environ, GITHUB_OUTPUT=str(Path(tmp) / "output"), GITHUB_REPOSITORY="a/b"
+                ),
+                patch("sys.argv", args),
+                patch(
+                    "ci.plan.checkout", return_value={"commit": "1" * 64, "object_format": "sha256"}
+                ),
+                patch("ci.plan.read_json", return_value=feed),
+                patch("ci.plan.recipe", return_value="recipe"),
+                patch("ci.plan.subprocess.check_output", return_value=f"{head}\trefs/heads/v3"),
+                patch("ci.plan.last_release", return_value=previous),
+                patch("ci.llvm.resolve", return_value=PIN) as resolve,
+                redirect_stdout(io.StringIO()),
+            ):
+                plan.main()
+                lines: list[str] = (Path(tmp) / "output").read_text().splitlines()
+                self.assertEqual(lines[0], "build=true" if build else "build=false")
+                result: BuildPlan | None = json.loads(lines[1].removeprefix("plan="))
+                if build:
+                    resolve.assert_called_once_with()
+                    assert result is not None
+                    self.assertEqual(result["llvm"], PIN)
+                    if force:
+                        self.assertEqual(result["identity"], old["identity"])
+                else:
+                    resolve.assert_not_called()
+                    self.assertIsNone(result)

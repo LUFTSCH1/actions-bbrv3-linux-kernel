@@ -1,0 +1,63 @@
+"""Names shared by the planner, native package builders and signing job."""
+
+import platform
+import re
+from typing import Final
+
+from ci.models import Arch, PackageFormat, Plan
+
+BRAND: Final[str] = "luft-cloud-bbrv3"
+PACKAGE: Final[str] = f"linux-{BRAND}"
+FORMATS: Final[tuple[PackageFormat, ...]] = ("deb", "rpm", "apk")
+ARCHES: Final[dict[Arch, str]] = {"x86_64": "amd64", "aarch64": "arm64"}
+TAG: Final[re.Pattern[str]] = re.compile(
+    rf"v([0-9]+\.[0-9]+\.[0-9]+)-([0-9]+)-{BRAND}-([0-9a-f]{{12}})"
+)
+
+
+def native_arch() -> Arch:
+    arch: str = platform.machine()
+    for supported in ARCHES:
+        if arch == supported:
+            return supported
+    raise ValueError(f"Unsupported build architecture: {arch}")
+
+
+def release_id(version: str, serial: int, identity: str) -> str:
+    abi: str = f"{version}-{serial}-{BRAND}-{identity[:12]}"
+    if not TAG.fullmatch("v" + abi) or len(abi + "-kvmnet") > 64:
+        raise ValueError(f"Invalid kernel release: {abi}")
+    return abi
+
+
+def kernel_abi(plan: Plan, fmt: PackageFormat) -> str:
+    # mkinitfs uses the last dash-separated field for /boot/initramfs-<flavour>.
+    return plan["abi"] + ("-kvmnet" if fmt == "apk" else "")
+
+
+def package_version(plan: Plan, fmt: PackageFormat) -> str:
+    # Keep hashes out of version ordering. RPM and Debian use a separate revision.
+    version, serial = plan["version"], plan["serial"]
+    if fmt == "apk":
+        return f"{version}.{serial}-r0"
+    return f"{version}-{serial}"
+
+
+def package_files(plan: Plan, fmt: PackageFormat, arch: Arch) -> dict[str, str]:
+    """Map native filenames to unambiguous, signed Release attachment names."""
+    abi: str = plan["abi"]
+    version: str = package_version(plan, fmt)
+    deb_arch: str = ARCHES[arch]
+    if fmt == "deb":
+        return {
+            f"linux-image-{abi}_{version}_{deb_arch}.deb": f"linux-image-{deb_arch}-{abi}.deb",
+            f"{PACKAGE}_{version}_{deb_arch}.deb": f"linux-meta-{deb_arch}-{abi}.deb",
+        }
+    if fmt == "rpm":
+        return {
+            f"kvmnet-image-{abi}-{version}.{arch}.rpm": f"linux-image-{arch}-{abi}.rpm",
+            f"{PACKAGE}-{version}.{arch}.rpm": f"linux-meta-{arch}-{abi}.rpm",
+        }
+    if fmt == "apk":
+        return {f"{PACKAGE}-{version}.apk": f"linux-image-{arch}-{abi}.apk"}
+    raise ValueError(f"Unsupported package format: {fmt}")

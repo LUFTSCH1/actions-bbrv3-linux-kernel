@@ -1,0 +1,14 @@
+/work/
+/out/
+/site/
+/assets/
+__pycache__/
+*.py[cod]
+*.key
+*.pem
+*.secret
+*.rsa
+*.ec
+*.mldsa
+*.gpg
+.env
