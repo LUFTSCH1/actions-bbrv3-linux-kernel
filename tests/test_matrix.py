@@ -1,0 +1,536 @@
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+from contextlib import chdir
+from pathlib import Path
+from typing import Final
+from unittest.mock import patch
+
+from fixtures import BBR3, LLVM_VERSION, MEMORY, PLAN, SOURCE, build_result, generated_config
+
+from ci import build, llvm, package, repository
+from ci.models import BBR as BBRInfo
+from ci.models import Arch, BuildResult, RepositoryManifest, Toolchain
+from ci.naming import ARCHES, FORMATS, PACKAGE, kernel_abi, native_arch, package_files
+from ci.source import digest
+from ci.validation import check_boot, check_config, network_cflags
+
+BBR: Final[BBRInfo] = {"name": "bbr", "file": "tcp_bbr.c", "sha256": "1" * 64}
+
+
+def boot_log(abi: str) -> str:
+    return (
+        "".join(f"{key}:    {value} kB\r\n" for key, value in MEMORY.items())
+        + f"KVMNET-OK {abi} bbr3\r\n"
+    )
+
+
+class ConfigTests(unittest.TestCase):
+    def test_config_layers_are_disjoint(self) -> None:
+        for arch in build.ARCH:
+            for fmt in FORMATS:
+                with self.subTest(arch=arch, fmt=fmt):
+                    text: str = build.config_inputs(arch, fmt)
+                    pairs: list[tuple[str, str]] = re.findall("^CONFIG_(\\w+)=(.*)$", text, re.M)
+                    self.assertEqual(len(pairs), len(dict(pairs)))
+                    base: str = generated_config(arch, fmt, "bbr")
+                    info: Toolchain = check_config(base, arch, fmt, BBR, LLVM_VERSION)
+                    self.assertEqual(info["clang"], LLVM_VERSION)
+                    self.assertEqual(info["optimization"], "-Os" if fmt == "apk" else "-O2")
+                    self.assertEqual(info["lto"], "none" if fmt == "apk" else "thin")
+                    for key in ("NFT_FLOW_OFFLOAD", "VIRTIO_BLK", "BPF_JIT", "IPV6"):
+                        broken: str = base.replace(f"CONFIG_{key}=y", f"CONFIG_{key}=n")
+                        with self.assertRaisesRegex(ValueError, key):
+                            check_config(broken, arch, fmt, BBR, LLVM_VERSION)
+                    with self.assertRaisesRegex(ValueError, "DEFAULT_TCP_CONG"):
+                        check_config(base, arch, fmt, BBR3, LLVM_VERSION)
+                    with self.assertRaisesRegex(ValueError, "unwanted DRM"):
+                        check_config(base + "CONFIG_DRM=y\n", arch, fmt, BBR, LLVM_VERSION)
+
+    def test_x86_runtime_acceleration_and_guest_scheduling(self) -> None:
+        config: str = generated_config("x86_64", "apk")
+        for key in (
+            "PARAVIRT_CLOCK",
+            "PARAVIRT_SPINLOCKS",
+            "PARAVIRT_TIME_ACCOUNTING",
+            "CRYPTO_AES_NI_INTEL",
+            "CRYPTO_LIB_GF128HASH_ARCH",
+            "CRYPTO_LIB_CHACHA_ARCH",
+        ):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
+                check_config(
+                    config.replace(f"{key}=y", f"{key}=n"), "x86_64", "apk", BBR3, LLVM_VERSION
+                )
+        with self.assertRaisesRegex(ValueError, "X86_NATIVE_CPU"):
+            check_config(
+                config.replace("NATIVE_CPU=n", "NATIVE_CPU=y"), "x86_64", "apk", BBR3, LLVM_VERSION
+            )
+
+    def test_per_file_optimization_and_effective_kbuild_flags(self) -> None:
+        for bbr in (BBR, BBR3):
+            for fmt in FORMATS:
+                self.assertEqual(network_cflags("aarch64", fmt, bbr["file"]), {})
+                with self.subTest(fmt=fmt, bbr=bbr), tempfile.TemporaryDirectory() as tmp:
+                    tree: Path = Path(tmp)
+                    flags: dict[str, str] = network_cflags("x86_64", fmt, bbr["file"])
+                    level: str = "-O2" if fmt == "apk" else "-O3"
+                    self.assertEqual(
+                        flags,
+                        {
+                            f"net/ipv4/{bbr['file']}": level,
+                            "net/netfilter/nf_flow_table_ip.c": level,
+                            "drivers/net/virtio_net.c": level,
+                        },
+                    )
+                    for source in flags:
+                        path: Path = tree / source
+                        path.parent.mkdir(parents=True)
+                        path.touch()
+                        (path.parent / "Makefile").write_text("ccflags-y += -Wall\n")
+                    build.tune_network(tree, flags)
+                    for source in flags:
+                        path = tree / source
+                        self.assertEqual(
+                            (path.parent / "Makefile").read_text(),
+                            f"ccflags-y += -Wall\n\nCFLAGS_{path.stem}.o += {level}\n",
+                        )
+                        record: Path = path.with_name(f".{path.stem}.o.cmd")
+                        command: str = f"savedcmd_{path.stem}.o := clang -march=x86-64 -Os {level}"
+                        record.write_text(f"{command} -c {source}; objtool --link\n")
+                    build.check_network_commands(tree, flags)
+                    for bad in (command + " -Os", command.replace("x86-64", "native")):
+                        record.write_text(bad)
+                        with self.assertRaisesRegex(ValueError, "Kbuild flags"):
+                            build.check_network_commands(tree, flags)
+        with self.assertRaisesRegex(ValueError, "BBR"):
+            network_cflags("x86_64", "deb", "../other.c")
+
+    def test_wrong_compiler_or_lto_is_rejected(self) -> None:
+        for fmt in FORMATS:
+            raw: str = generated_config("aarch64", fmt)
+            lto: str = "LTO_NONE" if fmt == "apk" else "LTO_CLANG_THIN"
+            for key in ("CLANG_VERSION", "LLD_VERSION", "CC_IS_CLANG", "LD_IS_LLD", lto):
+                with (
+                    self.subTest(fmt=fmt, key=key),
+                    self.assertRaisesRegex(ValueError, key.removesuffix("_VERSION")),
+                ):
+                    broken: str = raw.replace(f"CONFIG_{key}=", "# absent ")
+                    check_config(broken, "aarch64", fmt, BBR3, LLVM_VERSION)
+
+    def test_wrong_llvm_patch_is_rejected(self) -> None:
+        raw: str = generated_config("aarch64", "apk")
+        for tool in ("CLANG", "LLD"):
+            with self.subTest(tool=tool), self.assertRaisesRegex(ValueError, tool):
+                broken: str = raw.replace(f"{tool}_VERSION=230108", f"{tool}_VERSION=230107")
+                check_config(broken, "aarch64", "apk", BBR3, LLVM_VERSION)
+
+    def test_boot_requires_real_sample_and_clean_exit(self) -> None:
+        log: str = boot_log("kernel")
+        self.assertEqual(check_boot(log, "kernel", "bbr3"), MEMORY)
+        for bad in (
+            log.replace("MemAvailable", "Other"),
+            log.replace("bbr3", "bbr3-old"),
+            log + "Kernel panic - not syncing",
+            "KVMNET-FAIL stage=fq status=1\n" + log,
+        ):
+            with self.assertRaises(ValueError):
+                check_boot(bad, "kernel", "bbr3")
+
+    def test_elf_section_sizes_ignore_build_debug_info(self) -> None:
+        output: str = (
+            "vmlinux  :\nsection     size        addr\n.text  1048576 0\n"
+            ".debug_info 9876543 10\n.BTF 512 20\n.data 256 30\n.bss 16 40\n"
+        )
+        with patch("ci.build.subprocess.check_output", return_value=output):
+            self.assertEqual(
+                build.section_sizes(Path("kernel"), llvm.bin_dir(LLVM_VERSION)),
+                {".text": 1048576, ".BTF": 512, ".data": 256, ".bss": 16},
+            )
+
+    def test_llvm_linux_targets(self) -> None:
+        # Use the actual linker and size utility without building a kernel or sysroot.
+        if os.environ.get("KVMNET_TEST_NATIVE") == "1":
+            tools: Path = llvm.bin_dir(os.environ["KVMNET_LLVM_VERSION"])
+        else:
+            # Local checkouts can use a complete LLVM installation on PATH.
+            executable: str | None = shutil.which("clang")
+            if not executable:
+                self.skipTest("requires Clang")
+            tools = Path(executable).parent
+            for name in ("ld.lld", "llvm-size", "llvm-strip"):
+                if not shutil.which(name, path=str(tools)):
+                    self.skipTest(f"missing {name} alongside Clang")
+        clang: Path = tools / "clang"
+        machines: dict[Arch, int] = {"x86_64": 62, "aarch64": 183}
+        for arch, machine in machines.items():
+            for fmt in FORMATS:
+                with self.subTest(arch=arch, fmt=fmt), tempfile.TemporaryDirectory() as tmp:
+                    tree: Path = Path(tmp)
+                    (tree / "main.c").write_text(
+                        "extern int f(int); int start(void) {return f(1);}\n"
+                    )
+                    (tree / "other.c").write_text("int f(int n) {return n * 2;}\n")
+                    info: Toolchain = check_config(
+                        generated_config(arch, fmt), arch, fmt, BBR3, LLVM_VERSION
+                    )
+                    flags: list[str] = [info["optimization"]]
+                    if info["lto"] == "thin":
+                        flags.append("-flto=thin")
+                    base: list[str | Path] = [
+                        clang,
+                        f"--target={arch}-linux-gnu",
+                        *flags,
+                        "-g",
+                        "-ffreestanding",
+                    ]
+                    extra: list[str] = []
+                    if arch == "x86_64":
+                        base.extend(["-march=x86-64", "-mno-sse", "-mno-red-zone"])
+                        extra = [info["network_cflags"]["net/ipv4/tcp_bbr3.c"]]
+                    variants: tuple[list[str], ...] = (
+                        ([], extra) if extra and fmt == "apk" else (extra,)
+                    )
+                    for override in variants:
+                        subprocess.run(
+                            [*base, *override, "-c", "other.c", "-o", "other.o"],
+                            cwd=tree,
+                            check=True,
+                        )
+                        if fmt == "apk":
+                            sizes: dict[str, int] = build.network_text_sizes(
+                                tree, tools, ["other.c"]
+                            )
+                            self.assertGreater(sizes["other.c"], 0)
+                    subprocess.run(
+                        [
+                            *base,
+                            "-static",
+                            "-nostdlib",
+                            "-fuse-ld=lld",
+                            "-Wl,-e,start",
+                            "main.c",
+                            "other.o",
+                            "-o",
+                            "vmlinux",
+                        ],
+                        cwd=tree,
+                        check=True,
+                    )
+                    header: bytes = (tree / "vmlinux").read_bytes()[:20]
+                    self.assertEqual(header[:6], b"\x7fELF\x02\x01")
+                    self.assertEqual(int.from_bytes(header[18:20], "little"), machine)
+                    self.assertGreater(build.section_sizes(tree, tools)[".text"], 0)
+                    subprocess.run([tools / "llvm-strip", "-g", "vmlinux"], cwd=tree, check=True)
+
+    def test_package_templates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ):
+            for fmt in FORMATS:
+                root: Path = Path(tmp) / fmt
+                root.mkdir()
+                abi: str = kernel_abi(PLAN, fmt)
+                package.tools(root, fmt, abi)
+                self.assertEqual((root / "usr/lib/kvmnet/abi").read_text().strip(), abi)
+                self.assertTrue((root / "usr/lib/kvmnet/menu.awk").is_file())
+            spec: Path = Path(tmp) / "kernel.spec"
+            package.template(
+                "packaging/rpm/kvmnet.spec.in",
+                spec,
+                ABI=PLAN["abi"],
+                VERSION=PLAN["version"],
+                SERIAL=PLAN["serial"],
+                PACKAGE=PACKAGE,
+                ROOT="r",
+                META="m",
+            )
+            self.assertNotRegex(spec.read_text(), "@[A-Z]+@")
+            self.assertIn("kvmnet-image-%{abi}", spec.read_text())
+            for stage in ("preinst", "postinst", "prerm", "postrm"):
+                hook: Path = Path(tmp) / stage
+                package.template("packaging/deb/hook", hook, ABI=PLAN["abi"], STAGE=stage)
+                self.assertIn(f"stage='{stage}'", hook.read_text())
+                self.assertIn(PLAN["abi"], hook.read_text())
+
+
+@unittest.skipUnless(
+    platform.system() == "Linux" and shutil.which("dpkg-deb") and platform.machine() in build.ARCH,
+    "requires native dpkg-deb",
+)
+class DebianPackageTests(unittest.TestCase):
+    def test_image_and_tracking_package(self) -> None:
+        # Build and unpack a tiny fixture without registering it or running its hooks.
+        with tempfile.TemporaryDirectory() as tmp:
+            base: Path = Path(tmp)
+            arch: str = ARCHES[native_arch()]
+            abi: str = PLAN["abi"]
+            image: str = f"linux-image-{abi}"
+            root, meta = base / "root", base / "meta"
+            (root / "boot").mkdir(parents=True)
+            (root / "boot" / f"vmlinuz-{abi}").write_bytes(b"test fixture")
+            package.tools(meta, "deb", abi)
+            package.debian(root, meta, base, PLAN, arch)
+            self.assertEqual(
+                {file.name for file in base.glob("*.deb")},
+                set(package_files(PLAN, "deb", native_arch())),
+            )
+            pkg: Path = next(base.glob(f"{PACKAGE}_*_{arch}.deb"))
+            deps: str = subprocess.check_output(["dpkg-deb", "-f", pkg, "Depends"], text=True)
+            self.assertIn(f"{image} (= {PLAN['version']}-{PLAN['serial']})", deps)
+            tree: Path = base / "unpacked"
+            subprocess.run(["dpkg-deb", "-x", pkg, tree], check=True)
+            self.assertEqual((tree / "usr/lib/kvmnet/abi").read_text().strip(), abi)
+            self.assertTrue(os.access(tree / "usr/sbin/kvmnet", os.X_OK))
+            kernel: Path = next(base.glob(f"{image}_*_{arch}.deb"))
+            control: Path = base / "control"
+            subprocess.run(["dpkg-deb", "-e", kernel, control], check=True)
+            for stage in ("preinst", "postinst", "prerm", "postrm"):
+                hook: Path = control / stage
+                self.assertTrue(os.access(hook, os.X_OK))
+                self.assertIn(abi, hook.read_text())
+                subprocess.run(["sh", "-n", hook], check=True)
+
+
+@unittest.skipUnless(os.environ.get("KVMNET_TEST_NATIVE") == "1", "requires CI package tools")
+class NativePackageTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp: str = self.enterContext(tempfile.TemporaryDirectory())
+        for directory in ("setup", "packaging"):
+            shutil.copytree(directory, Path(tmp) / directory)
+        self.client: Path = Path("tests/apk-repository.sh").resolve()
+        self.enterContext(chdir(tmp))
+        self.root: Path = Path("root")
+        (self.root / "boot").mkdir(parents=True)
+        Path("work").mkdir()
+        Path("out").mkdir()
+
+    def test_rpm_filenames(self) -> None:
+        abi: str = kernel_abi(PLAN, "rpm")
+        for name in ("vmlinuz", "config", "System.map"):
+            (self.root / "boot" / f"{name}-{abi}").write_bytes(b"fixture")
+        for name in (f"lib/modules/{abi}", f"share/licenses/kvmnet-image-{abi}"):
+            directory: Path = self.root / "usr" / name
+            directory.mkdir(parents=True)
+            (directory / "fixture").touch()
+        meta, dest = Path("meta"), Path("out")
+        package.tools(meta, "rpm", abi)
+        package.rpm(self.root, meta, dest, PLAN, native_arch())
+        self.assertEqual(
+            {p.name for p in dest.iterdir()}, set(package_files(PLAN, "rpm", native_arch()))
+        )
+
+    def test_signed_apk_repositories(self) -> None:
+        # Follow the unsigned build -> isolated signer -> fresh client path with tiny packages.
+        package.tools(self.root, "apk", kernel_abi(PLAN, "apk"))
+        for arch in ARCHES:
+            (self.root / "boot/vmlinuz-kvmnet").write_text(arch)
+            dest: Path = Path("out") / arch
+            dest.mkdir()
+            package.alpine(self.root, dest, PLAN, arch)
+            self.assertEqual(
+                {p.name for p in dest.iterdir()}, set(package_files(PLAN, "apk", arch))
+            )
+            shutil.copytree(dest, repository.SITE / "apk" / arch, copy_function=shutil.copyfile)
+
+        ec: Path = Path("work/test.ec")
+        public: Path = repository.SITE / "keys/kvmnet.ec.pub"
+        public.parent.mkdir()
+        subprocess.run(
+            [
+                "openssl",
+                "genpkey",
+                "-algorithm",
+                "EC",
+                "-pkeyopt",
+                "ec_paramgen_curve:P-384",
+                "-out",
+                ec,
+            ],
+            check=True,
+        )
+        subprocess.run(["openssl", "pkey", "-in", ec, "-pubout", "-out", public], check=True)
+        repository.apk(ec)
+        subprocess.run(["sh", self.client], check=True)
+
+
+class SigningGate(unittest.TestCase):
+    def create_fixture(self) -> None:
+        source: Path = Path("out/source")
+        source.mkdir(parents=True)
+        (source / "manifest.json").write_text(json.dumps(SOURCE))
+        for file in ("linux-7.3.10.tar.xz", "linux-7.3.10.tar.sign", "bbr.patch"):
+            (source / file).touch()
+        repository.SITE.mkdir()
+        repository.ASSETS.mkdir()
+        for fmt in FORMATS:
+            for arch in build.ARCH:
+                root: Path = Path("out") / f"{fmt}-{arch}"
+                root.mkdir()
+                abi: str = kernel_abi(PLAN, fmt)
+                config: str = generated_config(arch, fmt)
+                (root / "boot.log").write_bytes(boot_log(abi).encode())
+                (root / "kernel.config").write_text(config)
+                result: BuildResult = build_result(arch, fmt)
+                result["config_sha256"] = digest(root / "kernel.config")
+                if arch == "x86_64":
+                    (root / "boot-qemu64.log").write_bytes(
+                        ("flags : fpu sse sse2\n" + boot_log(abi)).encode()
+                    )
+                    result["qemu64_memory_kib"] = MEMORY
+                    if fmt == "apk":
+                        files: dict[str, str] = result["toolchain"]["network_cflags"]
+                        result["network_text_bytes"] = {
+                            "-Os": dict.fromkeys(files, 100),
+                            "-O2": dict.fromkeys(files, 105),
+                            "delta": 15,
+                        }
+                for name in package_files(PLAN, fmt, arch):
+                    (root / name).write_bytes(arch.encode())
+                    result["unsigned_sha256"][name] = digest(root / name)
+                (root / "result.json").write_text(json.dumps(result))
+
+    def test_signer_rechecks_source_files(self) -> None:
+        for filename in ("linux-7.3.10.tar.xz", "linux-7.3.10.tar.sign", "bbr.patch"):
+            with self.subTest(file=filename), tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+                self.create_fixture()
+                (Path("out/source") / filename).write_bytes(b"replaced")
+                with self.assertRaisesRegex(ValueError, "Source artifact mismatch"):
+                    repository.collect()
+
+    def test_signer_rejects_unplanned_source_identities(self) -> None:
+        for field in ("google_tip", "linux_signer"):
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+                self.create_fixture()
+                manifest: Path = Path("out/source/manifest.json")
+                manifest.write_text(json.dumps({**SOURCE, field: "e" * 40}))
+                with self.assertRaisesRegex(ValueError, "Google tip|kernel.org signer"):
+                    repository.collect()
+
+    def test_full_matrix(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            self.create_fixture()
+            result: RepositoryManifest = repository.collect()
+            self.assertEqual(len(result["builds"]), 6)
+            with patch.object(repository, "detached") as sign:
+                repository.package_assets(result, "key")
+                self.assertEqual(sign.call_count, 4)
+            for fmt in FORMATS:
+                files: list[Path] = list(repository.ASSETS.glob(f"*.{fmt}"))
+                self.assertEqual(len(files), 2 if fmt == "apk" else 4)
+                for path in files:
+                    self.assertTrue(
+                        path.stem.endswith("-luft-cloud-bbrv3-" + PLAN["identity"][:12])
+                    )
+                    arch: str = path.read_bytes().decode()
+                    expected_arch: str = (
+                        {"x86_64": "amd64", "aarch64": "arm64"}[arch] if fmt == "deb" else arch
+                    )
+                    self.assertIn(expected_arch, path.name)
+            apk: list[Path] = list(repository.ASSETS.glob("*.apk"))
+            self.assertEqual({p.read_bytes() for p in apk}, {b"x86_64", b"aarch64"})
+
+    def test_old_package_or_wrong_architecture_is_rejected(self) -> None:
+        for fmt in FORMATS:
+            with self.subTest(fmt=fmt), tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+                self.create_fixture()
+                path: Path = next(Path(f"out/{fmt}-aarch64").glob(f"*.{fmt}"))
+                path.rename(path.with_name("stale." + fmt))
+                with self.assertRaisesRegex(ValueError, "artifact"):
+                    repository.collect()
+
+    def test_signer_rechecks_compiler_and_memory_against_artifacts(self) -> None:
+        for field in ("toolchain", "boot_memory_kib"):
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+                self.create_fixture()
+                result: Path = Path("out/deb-x86_64/result.json")
+                data: dict[str, object] = json.loads(result.read_text())
+                data[field] = {}
+                result.write_text(json.dumps(data))
+                with self.assertRaisesRegex(ValueError, "artifact"):
+                    repository.collect()
+
+    def test_consistent_artifact_with_wrong_llvm_patch_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            self.create_fixture()
+            root: Path = Path("out/apk-aarch64")
+            config: Path = root / "kernel.config"
+            config.write_text(config.read_text().replace("230108", "230107"))
+            result: Path = root / "result.json"
+            data: BuildResult = json.loads(result.read_text())
+            data["config_sha256"] = digest(config)
+            data["toolchain"].update({"clang": "23.1.7", "lld": "23.1.7"})
+            result.write_text(json.dumps(data))
+            with self.assertRaisesRegex(ValueError, "CLANG expected 23.1.8"):
+                repository.collect()
+
+    def test_signer_reads_fallback_flags_after_seabios_reset(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            self.create_fixture()
+            raw: bytes = (
+                b"Booting from ROM...\r\n\x1bc\x1b[?7l\x1b[2Jflags\t\t: fpu sse sse2 syscall nx lm\r\n"
+                + boot_log(kernel_abi(PLAN, "apk")).encode()
+            )
+            Path("out/apk-x86_64/boot-qemu64.log").write_bytes(raw)
+            repository.collect()
+            self.assertEqual((repository.ASSETS / "apk-x86_64-boot-qemu64.log").read_bytes(), raw)
+
+    def test_signer_requires_a_clean_fallback_boot_without_aes_or_avx(self) -> None:
+        for prefix in (
+            "",
+            "diagnostic: flags : fpu sse2\n",
+            "flags : fpu sse\n",
+            "flags : fpu sse2 aes\n",
+            "flags : fpu sse2 avx\n",
+            "\x1bc\x1b[?7l\x1b[2Jflags : fpu sse2 avx2\n",
+            "flags : fpu sse2\nflags : fpu sse2 avx\n",
+        ):
+            with self.subTest(prefix=prefix), tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+                self.create_fixture()
+                log: Path = Path("out/apk-x86_64/boot-qemu64.log")
+                log.write_bytes((prefix + boot_log(kernel_abi(PLAN, "apk"))).encode())
+                with self.assertRaisesRegex(ValueError, "fallback CPU"):
+                    repository.collect()
+
+    def test_signer_checks_alpine_code_size_comparison(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            self.create_fixture()
+            path: Path = Path("out/apk-x86_64/result.json")
+            report: BuildResult = json.loads(path.read_text())
+            report["network_text_bytes"]["delta"] = 0
+            path.write_text(json.dumps(report))
+            with self.assertRaisesRegex(ValueError, "size comparison"):
+                repository.collect()
+
+    def test_package_replaced_after_build(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            self.create_fixture()
+            next(Path("out/rpm-x86_64").glob("*.rpm")).write_bytes(b"wrong payload")
+            with self.assertRaisesRegex(ValueError, "artifact"):
+                repository.collect()
+
+    def test_manifest_bound_to_original_job(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            self.create_fixture()
+            with patch.dict(os.environ, EXPECTED_PLAN=json.dumps(dict(PLAN, commit="other"))):
+                with self.assertRaisesRegex(ValueError, "original release plan"):
+                    repository.collect()
+
+    def test_mixed_or_partial_builds_fail_before_key_import(self) -> None:
+        apk: str = next(iter(package_files(PLAN, "apk", "aarch64")))
+        for name in ("kernel.config", "boot.log", apk, "result.json"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+                self.create_fixture()
+                path: Path = Path("out/apk-aarch64") / name
+                if name.endswith(".apk"):
+                    path.unlink()
+                elif name == "result.json":
+                    obj: dict[str, object] = json.loads(path.read_text())
+                    obj["identity"] = "other"
+                    path.write_text(json.dumps(obj))
+                else:
+                    path.write_text("different")
+                with self.assertRaises(ValueError):
+                    repository.collect()

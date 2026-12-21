@@ -1,0 +1,170 @@
+"""Exercise both object formats offline, including a nested Google checkout."""
+
+import json
+import os
+import tempfile
+import unittest
+from contextlib import chdir
+from pathlib import Path
+from unittest.mock import patch
+
+from ci import release
+from ci.models import Checkout
+from ci.plan import PreviousRelease, checkout, google_refs, last_release, plan, recipe
+from ci.source import digest, git, resolve_google
+
+
+def fixture(path: Path, fmt: str, branch: str) -> str:
+    path.mkdir()
+    git(path, "init", "-q", "--object-format=" + fmt, "-b", branch)
+    git(
+        path,
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--allow-empty",
+        "-qm",
+        "fixture",
+    )
+    return git(path, "rev-parse", "HEAD").strip()
+
+
+class GitFormats(unittest.TestCase):
+    def test_sha256_project_and_independent_upstream(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root: Path = Path(tmp)
+            project: Path = root / "project"
+            commit: str = fixture(project, "sha256", "main")
+            with chdir(project), patch.dict(os.environ, GITHUB_SHA=commit):
+                self.assertEqual(checkout(), {"commit": commit, "object_format": "sha256"})
+                self.assertEqual(len(commit), 64)
+                with patch.dict(os.environ, GITHUB_SHA=commit[:40]):
+                    with self.assertRaisesRegex(ValueError, "commits differ"):
+                        checkout()
+
+            for fmt in ("sha1", "sha256"):
+                with self.subTest(fmt=fmt):
+                    source: Path = root / fmt
+                    tip: str = fixture(source, fmt, "v3")
+                    bundle: Path = source.with_suffix(".bundle")
+                    git(source, "bundle", "create", str(bundle), "--all")
+                    refs: dict[str, str] = google_refs(
+                        git(project, "ls-remote", str(bundle), "refs/heads/v3")
+                    )
+                    work: Path = project / fmt
+                    work.mkdir()
+                    with (
+                        patch("ci.source.GOOGLE", str(bundle)),
+                        patch.dict(os.environ, GIT_DEFAULT_HASH="sha256"),
+                    ):
+                        self.assertEqual(resolve_google(work, refs), tip)
+                    self.assertEqual(git(work, "rev-parse", "--show-object-format").strip(), fmt)
+                    self.assertEqual(git(project, "rev-parse", "HEAD").strip(), commit)
+
+    def test_recipe_tracks_build_inputs_but_ignores_documentation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            project: Path = Path(tmp) / "project"
+            fixture(project, "sha256", "main")
+            with chdir(project):
+                previous: str = recipe()
+                for name in ("README.md", "docs/release.md", "tests/test_plan.py"):
+                    path: Path = Path(name)
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text("fixture")
+                    git(project, "add", name)
+                    self.assertEqual(recipe(), previous)
+                for name in (
+                    "ci/build.py",
+                    "config/network.config",
+                    "packaging/apk/install",
+                    "patches/7.4/fix.patch",
+                    "setup/kvmnet",
+                    ".github/workflows/release.yml",
+                ):
+                    path = Path(name)
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text("fixture")
+                    git(project, "add", name)
+                    current: str = recipe()
+                    self.assertNotEqual(current, previous, name)
+                    previous = current
+
+    def test_google_descendant_wins_over_newer_parent_timestamp(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            source: Path = Path(tmp) / "upstream"
+            parent: str = fixture(source, "sha1", "v3")
+            git(source, "switch", "-qc", "bbr-v3-2026-10-01-01")
+            with patch.dict(os.environ, GIT_COMMITTER_DATE="2001-01-01T00:00:00Z"):
+                git(
+                    source,
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "--allow-empty",
+                    "-qm",
+                    "child",
+                )
+            child: str = git(source, "rev-parse", "HEAD").strip()
+            bundle: Path = source.with_suffix(".bundle")
+            git(source, "bundle", "create", str(bundle), "--all")
+            refs: dict[str, str] = google_refs(git(source, "ls-remote", str(bundle)))
+            self.assertEqual(refs["v3"], parent)
+            work: Path = Path(tmp) / "checkout"
+            work.mkdir()
+            with patch("ci.source.GOOGLE", str(bundle)):
+                self.assertEqual(resolve_google(work, refs), child)
+
+    def test_release_uses_the_full_project_commit(self) -> None:
+        project: Checkout = {"commit": "d" * 64, "object_format": "sha256"}
+        tip: str = "e" * 40
+        manifest: dict[str, object] = {
+            **plan("7.3.10", {"v3": tip}, "recipe", None, 100),
+            **project,
+            "google_tip": tip,
+            "fingerprint": "test",
+            "llvm": {"version": "23.1.8", "package": "1:23.1.8-1"},
+            "keys": {"archive.asc": "gpg", "kvmnet.ec.pub": "apk", "kvmnet.mldsa.pub": "pq"},
+        }
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            chdir(tmp),
+            patch("ci.release.checkout", return_value=project),
+            patch("ci.release.subprocess.run") as run,
+        ):
+            path: Path = Path("assets/manifest.json")
+            path.parent.mkdir()
+            path.write_text(json.dumps(manifest))
+            (path.parent / "SHA256SUMS").write_text(f"{digest(path)}  manifest.json\n")
+            for suffix in ("asc", "mldsa"):
+                (path.parent / f"SHA256SUMS.{suffix}").touch()
+            release.main()
+            args: list[str] = run.call_args.args[0]
+            self.assertEqual(args[args.index("--target") + 1], project["commit"])
+            data: dict[str, str] = {"tag_name": args[3], "body": args[args.index("--notes") + 1]}
+            self.assertIn("LLVM/Clang `23.1.8`", data["body"])
+            self.assertIn("kvmnet.mldsa.pub", data["body"])
+            with (
+                patch("ci.plan.read_json", return_value=data),
+                patch.dict(os.environ, GH_TOKEN="test"),
+            ):
+                previous: PreviousRelease | None = last_release("owner/repo")
+            self.assertEqual(previous, ("7.3.10", 100, manifest["identity"]))
+            (path.parent / "unlisted.deb").touch()
+            with self.assertRaisesRegex(ValueError, "signed checksum list"):
+                release.main()
+            path.write_text(json.dumps(dict(manifest, commit=project["commit"][:40])))
+            with self.assertRaisesRegex(ValueError, "Release target"):
+                release.main()
+            run.assert_called_once()
+
+    def test_mixed_object_ids_rejected_before_fetch(self) -> None:
+        with self.assertRaisesRegex(ValueError, "mixed"):
+            resolve_google(Path("unused"), {"v3": "c" * 40, "other": "e" * 64})
