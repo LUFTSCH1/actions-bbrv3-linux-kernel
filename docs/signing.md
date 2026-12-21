@@ -26,7 +26,7 @@ sh "$VERIFY" "$ARCHIVE_PIN" "$PQ_PIN" manifest.json
 | 客户端 | 原生验证 | 兼容范围 |
 | --- | --- | --- |
 | Debian 13、Ubuntu 24.04 | OpenPGP Ed25519 验证 APT 发布文件，索引逐级校验包 | [APT 信任链](https://manpages.debian.org/stable/apt/apt-secure.8.en.html)和 [Ubuntu 公钥要求](https://discourse.ubuntu.com/t/ubuntu-24-04-lts-noble-numbat-release-notes/39890/1) |
-| Fedora 44、Rocky Linux 9 | OpenPGP Ed25519 验证 RPM v4 和 `repomd.xml` | [RPM v4 签名算法](https://rpm.org/docs/6.0.x/man/rpmsign.1)。[RHEL 9.7 的后量子验证](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/security_hardening/verifying-rpm-packages-with-post-quantum-signatures_security-hardening)需要额外的 DNF 插件和密钥策略 |
+| Fedora 44、Rocky Linux 9 和 10 | OpenPGP Ed25519 验证 RPM v4 和 `repomd.xml` | [RPM v4 签名算法](https://rpm.org/docs/6.0.x/man/rpmsign.1)。[RHEL 9.7 的后量子验证](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/security_hardening/verifying-rpm-packages-with-post-quantum-signatures_security-hardening)需要额外的 DNF 插件和密钥策略 |
 | Alpine 3.23 起 | ECDSA P-384 验证 APK v3 和 `Packages.adb` | 使用 [apk-tools 的 PEM 公钥](https://man.archlinux.org/man/extra/apk-tools/apk-keys.5.en)，通过[原生客户端](../tests/apk-repository.sh)检查两个架构 |
 
 三套私钥在同一个受保护的签名任务中使用。双签名无法防御签名环境整体失陷。生成、部署与轮换见[构建与发布](release.md)。发行版策略若禁止 Ed25519，例如部分 FIPS 环境，请保留发行版内核并检查策略。

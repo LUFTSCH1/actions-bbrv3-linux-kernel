@@ -28,6 +28,8 @@ def config_inputs(arch: Arch, fmt: PackageFormat) -> str:
     parts: list[str] = ["guest", "network", "netfilter", arch]
     if fmt != "apk":
         parts.append("host")
+    if arch == "x86_64":
+        parts.append("apk-x86_64" if fmt == "apk" else "host-x86_64")
     parts.append(fmt)
     return "\n".join(Path(f"config/{name}.config").read_text() for name in parts)
 
@@ -276,7 +278,7 @@ def main() -> None:
             abi,
             plan["bbr"]["name"],
             dest / "boot.log",
-            root / "lib/modules" / abi,
+            root,
         ],
         check=True,
     )

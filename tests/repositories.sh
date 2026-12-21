@@ -16,7 +16,7 @@ for image in debian:13 ubuntu:24.04; do
         done
     '
 done
-for image in fedora:44 rockylinux/rockylinux:9; do
+for image in fedora:44 rockylinux/rockylinux:9 rockylinux/rockylinux:10; do
     docker run --rm --network=none -v "$site:/srv:ro" "$image" sh -ec '
         rpmkeys --import /srv/keys/archive.asc
         mkdir -p /tmp/repos

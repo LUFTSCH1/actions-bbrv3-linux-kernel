@@ -1,6 +1,6 @@
 # Fedora 与 Rocky Linux
 
-面向 x86_64、aarch64 的 KVM 及[硬件匹配的独立服务器](kernel.md#独立服务器)，使用 DNF、dracut、GRUB 2、BLS 和 grubby。CI 用 Fedora 44、Rocky Linux 9 读取仓库。内核保留 SELinux 与 Btrfs。原子桌面、rpm-ostree、UKI 和厂商托管引导不在此流程内。
+面向 x86_64、aarch64 的 KVM 及[硬件匹配的独立服务器](kernel.md#独立服务器)，使用 DNF、dracut、GRUB 2、BLS 和 grubby。CI 用 Fedora 44、Rocky Linux 9 和 10 读取仓库。内核保留 SELinux 与 Btrfs。原子桌面、rpm-ostree、UKI 和厂商托管引导不在此流程内。
 
 ## 安装
 

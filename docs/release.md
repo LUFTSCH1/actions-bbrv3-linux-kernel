@@ -18,7 +18,7 @@ git rev-parse --show-object-format
 
 ## 首发前的安装验证
 
-QEMU 直接加载内核和测试用 initramfs。五个发行版的容器检查签名、索引和软件包。两者都没有运行目标系统的完整安装钩子，也没有经过实际引导菜单。
+QEMU 直接加载内核和测试用 initramfs，在来宾里运行最小 OCI 容器。[仓库测试](../tests/repositories.sh)在 Debian 13、Ubuntu 24.04、Fedora 44、Rocky Linux 9 和 10、Alpine 3.23 和 3.24 中检查签名、索引和软件包。实际引导菜单、安装钩子和[容器引擎](kernel.md#docker-与-podman)仍需在目标系统上验证。
 
 1. 在 `main` 上手动试跑，关闭 `publish`，开启 `trial_repository`。下载同一次运行的 `trial-repository` 和 `trial-report`。完整测试源只保留一天，默认不上传。
 2. 按[试跑验签说明](signing.md)核对报告。将 `trial-repository` 解压到隔离的 HTTPS 站点，根目录应直接包含 `apt/`、`rpm/`、`apk/` 和 `keys/`。测试机使用该站点作为 `BASE`，从已核对的报告取得 `archive.asc` 或 `kvmnet.ec.pub` 的 SHA-256 作为 `PIN`。每次试跑都会生成新密钥，禁止将测试公钥用作生产信任根。
@@ -162,9 +162,9 @@ python3 -m ci.build deb
 
 [测试用 initramfs](../tests/initramfs.Dockerfile) 在原生架构的 Debian 13 容器内组装。BusyBox、网络工具、动态库和 TCP 测试程序都来自同一构建环境。Ubuntu 构建机可能已安装 [`amd64v3` 软件包](https://ubuntu.com/project/docs/how-ubuntu-is-made/concepts/supported-architectures/)，直接复制到来宾会让缺少 AVX 的 `qemu64` 在执行 `/init` 时触发非法指令。
 
-编译前，amd64 预检用 `qemu-x86_64` 在备用 CPU 模型上运行 BusyBox，解析 `/init`。两种架构都在 `chroot` 中检查 `tc`、`nft` 和 `insmod`，再以暂停状态创建 QEMU 设备。编译后，QEMU 直接加载内核和 initramfs，VirtIO 网卡关闭 PXE ROM。
+编译前，amd64 预检用 `qemu-x86_64` 在备用 CPU 模型上运行 BusyBox，解析 `/init`。两种架构都在 `chroot` 中检查 `ip`、`tc`、`nft`、`runc` 和 `insmod`，再以暂停状态创建 QEMU 设备。编译后，QEMU 直接加载内核和 initramfs，VirtIO 网卡关闭 PXE ROM。
 
-APK 的 `.ko.gz` 在打包所用的 Alpine 容器环境中用 `kmod` 生成依赖索引，并用 `modprobe --show-depends` 验证解析。构建机和测试来宾的 `kmod` 可能未启用 zlib。来宾会先在内存中解压测试模块，再用 `insmod` 加载。
+APK 的 `.ko.gz` 在打包所用的 Alpine 容器环境中用 `kmod` 生成依赖索引，并用 `modprobe --show-depends` 验证解析。构建机和测试来宾的 `kmod` 可能未启用 zlib。启动脚本按目标内核的依赖索引收集模块。来宾先在内存中解压 APK 模块，再按依赖顺序用 `insmod` 加载。
 
 启动失败时，先查看串口日志中的首个错误和 `KVMNET-FAIL` 的阶段名。已生成的配置和串口日志会保存为 `diagnostics-<格式>-<架构>`，保留一天。
 

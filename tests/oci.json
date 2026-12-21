@@ -1,0 +1,36 @@
+{
+  "ociVersion": "1.1.0",
+  "root": { "path": "rootfs" },
+  "process": {
+    "user": { "uid": 0, "gid": 0 },
+    "cwd": "/",
+    "args": [
+      "/bin/busybox", "sh", "-ec",
+      "test $$ -eq 1; test -f /probe; echo written > /probe; /bin/busybox grep '^Seccomp:[[:space:]]*2$' /proc/self/status"
+    ],
+    "noNewPrivileges": true
+  },
+  "mounts": [
+    { "destination": "/proc", "type": "proc", "source": "proc" },
+    { "destination": "/dev", "type": "tmpfs", "source": "tmpfs" }
+  ],
+  "linux": {
+    "namespaces": [
+      { "type": "mount" },
+      { "type": "pid" },
+      { "type": "network" },
+      { "type": "ipc" },
+      { "type": "uts" },
+      { "type": "cgroup" }
+    ],
+    "resources": {
+      "cpu": { "quota": 50000, "period": 100000 },
+      "memory": { "limit": 16777216 },
+      "pids": { "limit": 8 }
+    },
+    "seccomp": {
+      "defaultAction": "SCMP_ACT_ALLOW",
+      "syscalls": [{ "names": ["reboot"], "action": "SCMP_ACT_ERRNO" }]
+    }
+  }
+}

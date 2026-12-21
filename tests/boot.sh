@@ -44,11 +44,27 @@ if [ "$1" = --preflight ]; then
     exit 0
 fi
 
-image=$1 ram=$3 abi=$4 cc=$5 modules=$7
-# Exercise installed modules after stripping and Kbuild signing, in dependency order.
-for module in tls/tls sched/sch_pie sched/sch_fq_pie; do
-    cp "$modules/kernel/net/$module.ko"* "$root/"
-done
+image=$1 ram=$3 abi=$4 cc=$5 payload=$7
+# Resolve the installed kernel's dependencies. Ignore the runner's modprobe rules.
+mkdir "$tmp/kmod.d"
+stage_modules() {
+    group=$1
+    shift
+    for module do
+        modprobe -C "$tmp/kmod.d" -d "$payload" -S "$abi" --show-depends "$module"
+    done > "$tmp/dependencies"
+    awk '$1 == "insmod" { print $2 }' "$tmp/dependencies" > "$tmp/paths"
+    while read -r path; do
+        file=${path##*/}
+        # A dependency shared by two groups is loaded with the first one.
+        if [ -f "$root/$file" ]; then continue; fi
+        cp "$path" "$root/"
+        printf '%s\n' "${file%%.ko*}"
+    done < "$tmp/paths" > "$root/$group.modules"
+}
+stage_modules tls tls
+stage_modules qdisc sch_pie sch_fq_pie
+stage_modules container overlay veth bridge br_netfilter
 printf '%s\n' "$abi" > "$root/abi"
 printf '%s\n' "$cc" > "$root/cc"
 (cd "$root" && find . -print0 | cpio --null -o -H newc --quiet) > "$tmp/initrd"

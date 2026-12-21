@@ -7,6 +7,8 @@ tc=/bin/tc
 if [ "${1-}" = --check-tools ]; then
     version=$("$tc" -V 2>&1)
     echo "$version" | grep -F iproute2
+    /bin/ip -V | grep -F iproute2
+    /bin/runc --version
     /bin/nft --version
     /bin/insmod --help >/dev/null
     exit 0
@@ -40,16 +42,19 @@ test -b /dev/vda
 test -d /sys/class/net/eth0
 test -c /dev/net/tun
 # Debian's kmod can be built without zlib. Unpack the Alpine copy in RAM.
-load_module() {
-    if [ -f "/$1.ko.gz" ]; then busybox gunzip "/$1.ko.gz"; fi
-    /bin/insmod "/$1.ko"
-    taint=$(cat "/sys/module/$1/taint")
-    case "$taint" in *E*) echo "Unverified signature on $1" >&2; exit 1 ;; esac
+load_modules() {
+    while read -r mod; do
+        if [ -f "/$mod.ko.gz" ]; then busybox gunzip "/$mod.ko.gz"; fi
+        /bin/insmod "/$mod.ko"
+        name=$(printf '%s' "$mod" | busybox tr - _)
+        taint=$(cat "/sys/module/$name/taint")
+        case "$taint" in *E*) echo "Unverified signature on $mod" >&2; exit 1 ;; esac
+    done < "/$1.modules"
 }
 
 stage=tcp
 ip link set lo up
-load_module tls
+load_modules tls
 test-tcp "$(cat /cc)"
 # Show registered implementations without depending on driver names or priorities.
 busybox awk '
@@ -88,10 +93,53 @@ stage=memory
 grep -E '^(MemTotal|MemAvailable|Slab|SUnreclaim|KernelStack|PageTables|Percpu):' /proc/meminfo
 # Keep the default fq memory sample independent of optional schedulers.
 stage=modules
-load_module sch_pie
-load_module sch_fq_pie
+load_modules qdisc
 "$tc" qdisc replace dev eth0 root fq_pie
 "$tc" qdisc show dev eth0
+
+stage=containers
+load_modules container
+busybox unshare -Ur true
+stage=cgroup
+mount -t cgroup2 none /sys/fs/cgroup
+echo "+cpu +cpuset +memory +io +pids" > /sys/fs/cgroup/cgroup.subtree_control
+# Some controllers expose limits only on child cgroups.
+controls=/sys/fs/cgroup/controls
+busybox mkdir "$controls"
+test -f "$controls/memory.swap.max"
+test -f "$controls/io.prio.class"
+echo 200 > "$controls/io.weight"
+grep -qx 'default 200' "$controls/io.weight"
+busybox rmdir "$controls"
+
+stage=overlay
+# Keep the writable layer and the lower tree on the same tmpfs.
+mount -t tmpfs tmpfs /tmp
+cd /tmp
+busybox mkdir -p lower/bin upper work rootfs
+busybox cp /bin/busybox lower/bin/
+echo original > lower/probe
+mount -t overlay overlay -o lowerdir=lower,upperdir=upper,workdir=work rootfs
+ln -s /oci.json config.json
+stage=oci
+/bin/runc --root /run/runc run probe
+test "$(cat upper/probe)" = written
+test "$(cat lower/probe)" = original
+
+stage=bridge
+/bin/ip link add br0 type bridge
+/bin/ip link add parent type veth peer name peer0
+/bin/ip link set parent master br0
+/bin/ip link set br0 up
+/bin/ip link set parent up
+/bin/ip addr add 192.0.2.1/24 dev br0
+/bin/ip netns add probe
+/bin/ip link set peer0 netns probe
+/bin/ip -n probe addr add 192.0.2.2/24 dev peer0
+/bin/ip -n probe link set peer0 up
+/bin/ip netns exec probe busybox ping -c 1 -W 5 192.0.2.1
+echo "OCI, OverlayFS, cgroup v2 and bridge verified"
+
 trap - EXIT
 echo "KVMNET-OK $(uname -r) $(cat /cc)"
 poweroff -f

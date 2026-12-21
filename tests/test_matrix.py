@@ -116,6 +116,34 @@ class ConfigTests(unittest.TestCase):
                             LLVM_VERSION,
                         )
 
+    def test_container_host_requirements(self) -> None:
+        for fmt in FORMATS:
+            config: str = generated_config("x86_64", fmt)
+            required: list[str] = [
+                "BLK_CGROUP_IOCOST",
+                "BLK_CGROUP_IOPRIO",
+                "CFS_BANDWIDTH",
+                "CPUSETS",
+                "IPC_NS",
+                "TMPFS_XATTR",
+                "OVERLAY_FS",
+                "FUSE_FS",
+                "BRIDGE_NETFILTER",
+                "NETFILTER_XT_MATCH_ADDRTYPE",
+                "IP6_NF_TARGET_MASQUERADE",
+            ]
+            if fmt != "apk":
+                required.extend(["CHECKPOINT_RESTORE", "USERFAULTFD", "UCLAMP_TASK_GROUP"])
+            for key in required:
+                with self.subTest(fmt=fmt, key=key), self.assertRaisesRegex(ValueError, key):
+                    check_config(
+                        config.replace(f"CONFIG_{key}=", "# absent "),
+                        "x86_64",
+                        fmt,
+                        BBR3,
+                        LLVM_VERSION,
+                    )
+
     def test_network_optimization_profiles(self) -> None:
         for bbr in (BBR, BBR3):
             for arch in build.ARCH:
