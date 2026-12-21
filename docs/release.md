@@ -1,0 +1,160 @@
+# 构建与发布
+
+[发布工作流](../.github/workflows/release.yml) 使用一个 GitHub 仓库、一个 Pages 站点和每版一份 GitHub Release。Pages 提供最新软件源，Release 保存二进制包、对应源码和验证记录。仓库不包含生产密钥。
+
+## 首次试跑
+
+本项目使用 [SHA-256 仓库](https://docs.github.com/en/repositories/creating-and-managing-repositories/about-repositories#about-sha-256-repositories)。已有本地副本时，在项目根目录运行 `git remote -v` 确认远端地址，跳过克隆步骤。
+
+```sh
+git clone https://github.com/LUFTSCH1/actions-bbrv3-linux-kernel.git
+cd actions-bbrv3-linux-kernel
+git rev-parse --show-object-format
+```
+
+1. 默认分支使用 `main`。内核构建使用 GitHub 托管的 `ubuntu-24.04` 和 `ubuntu-24.04-arm`，签名测试、签名和归档使用 `ubuntu-latest`。等待 **Checks** 通过。该工作流用小样本检查两种架构的 LLVM 编译与链接、QEMU 设备、宿主架构的 initramfs 工具及 DEB、RPM、APK 打包。独立的签名检查用临时密钥签署两种架构的小样本，在五个发行版中验包，并检查漏签、篡改和错误的公钥哈希都会导致失败。整个过程无需编译内核。
+2. 打开 **Actions → Kernel release → Run workflow**，选择 `main`，关闭 `publish` 和 `force`。测试修复时需新建运行，**Re-run jobs** 会沿用原提交。试跑会验签源码、移植补丁、完成六组原生编译和 QEMU 启动检查，再用临时密钥签名并测试五个发行版的软件源。无需配置生产密钥和 Pages，也不会创建 Release。
+3. 在 Actions 制品中查看各组的 `boot.log`、`kernel.config` 和 `result.json`。amd64 另有 `boot-qemu64.log`。`trial-report` 提供临时公钥、签名清单和校验和。六个构建任务上传的是签名前的包，签名后的 RPM 和 APK 校验值会变化。可用 `builds[].unsigned_sha256` 核对签名前的制品。制品保留 1 天。请勿在服务器上信任试跑密钥。
+
+## 首发前的安装验证
+
+QEMU 直接加载内核和测试用 initramfs。五个发行版的容器检查签名、索引和软件包。两者都没有运行目标系统的完整安装钩子，也没有经过实际引导菜单。
+
+1. 在 `main` 上手动试跑，关闭 `publish`，开启 `trial_repository`。下载同一次运行的 `trial-repository` 和 `trial-report`。完整测试源只保留一天，默认不上传。
+2. 按[试跑验签说明](signing.md)核对报告。将 `trial-repository` 解压到隔离的 HTTPS 站点，根目录应直接包含 `apt/`、`rpm/`、`apk/` 和 `keys/`。测试机使用该站点作为 `BASE`，从已核对的报告取得 `archive.asc` 或 `kvmnet.ec.pub` 的 SHA-256 作为 `PIN`。每次试跑都会生成新密钥，禁止将测试公钥用作生产信任根。
+3. 在有快照和控制台的 KVM 客户机上，按 [APT](apt.md)、[DNF](dnf.md)、[APK](apk.md) 的说明安装。覆盖两种架构及实际使用的引导器。按目标内存测试，Alpine 为 192 MiB，其余为 512 MiB。记录安装和生成 initramfs 时的可用空间及内存，检查有无 OOM。
+4. 首次重启后核对 `uname -r`、`kvmnet status`、[网络设置](kernel.md)和远程连通性。再通过控制台实际启动发行版备用内核，确认[恢复步骤](recovery.md)可用。
+5. 首次正式发布先保持调度关闭。用同一套正式密钥验证下一版升级，核对包管理器的版本排序、重启前后的保留策略和回退能力。试跑密钥每次不同，重新导入测试公钥无法验证持续信任。
+
+## 发布配置
+
+自行托管时，将下文的 `REPO` 和安装说明中的 `BASE` 分别换成自己的仓库与 Pages 根地址。上传密钥前确认目标仓库和环境。
+
+在 **Settings → Pages** 把 Source 设置为 **GitHub Actions**。在 **Settings → Environments** 创建 `signing` 和 `github-pages`，部署分支限制为默认分支。只向 `signing` 写入签名凭据。`test-signing` 供试跑使用，保持无密钥。需要无人值守发布时，环境不要设置每次人工批准。保护默认分支，重点审核工作流、`ci/`、包脚本和安装脚本的变更。
+
+在配有 Git、GnuPG 2.4、OpenSSL 3.5 或更高版本的可信 Linux 主机上，从项目目录外调用 [密钥生成脚本](../ci/new-keys.sh)。使用一个全新的目录。
+
+```sh
+sh /path/to/actions-bbrv3-linux-kernel/ci/new-keys.sh kvmnet-signing
+cd kvmnet-signing
+```
+
+脚本生成 Ed25519、ECDSA P-384 和 ML-DSA-65 三套独立密钥。CI 需要无口令私钥。离线加密备份整个目录，限制本地访问，不要提交或打印私钥。OpenPGP 有效期两年，应提前安排续期。以下命令使用已经认证的 GitHub CLI 和 GNU coreutils。
+
+```sh
+REPO=LUFTSCH1/actions-bbrv3-linux-kernel
+base64 -w0 archive.secret | gh secret set RELEASE_GPG_B64 --env signing --repo "$REPO"
+base64 -w0 kvmnet.ec | gh secret set RELEASE_APK_B64 --env signing --repo "$REPO"
+base64 -w0 kvmnet.mldsa | gh secret set RELEASE_MLDSA_B64 --env signing --repo "$REPO"
+FPR=$(gpg --homedir "$PWD/gnupg" --with-colons --fingerprint | awk -F: '$1=="fpr" {print $10; exit}')
+APK_PIN=$(sha256sum kvmnet.ec.pub | cut -d' ' -f1)
+PQ_PIN=$(sha256sum kvmnet.mldsa.pub | cut -d' ' -f1)
+gh variable set GPG_FINGERPRINT --env signing --repo "$REPO" --body "$FPR"
+gh variable set APK_PUBLIC_SHA256 --env signing --repo "$REPO" --body "$APK_PIN"
+gh variable set MLDSA_PUBLIC_SHA256 --env signing --repo "$REPO" --body "$PQ_PIN"
+sha256sum archive.asc kvmnet.ec.pub kvmnet.mldsa.pub
+```
+
+通过可信渠道向安装者公布三个公钥文件的 SHA-256 与完整 OpenPGP 指纹。只从待验证的同一站点获取公钥和哈希，无法独立确认首次信任。
+
+首次发布前确认默认分支的 Checks 和完整试跑均已通过，并完成安装和回退验证。先不设置 `ENABLE_RELEASES`。
+
+1. 手动运行 `publish=true`、`force=false`。检查 `pages` 和 `release` 均成功。确认站点与 Release 的 `manifest.json` 相同，三份公钥的 SHA-256 与离线结果一致。在测试机上通过正式 HTTPS 地址验证仓库。
+2. 上游和构建配方未变时，以相同参数新建一次运行。应只有 `plan` 执行，输出 `Already published`。`publish=false` 的试跑始终构建，不能验证去重。
+3. 验证同一签名身份下的升级后，开启自动发布。若使用 `force=true` 验证升级，它会实际发布新修订版。
+
+```sh
+gh variable set ENABLE_RELEASES --repo "$REPO" --body true
+```
+
+默认分支每天在 UTC 00:23、06:23、12:23、18:23 轮询。调度可能延迟或被跳过，公开仓库连续 60 天无活动时，GitHub 会[停用定时工作流](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows)。检查最近一次 `schedule` 运行中 `plan` 的实际执行状态。将仓库变量 `ENABLE_RELEASES` 改为 `false` 可暂停自动发布，不影响手动发布。
+
+## 更新规则
+
+- 官方 Actions 跟踪维护者的[主版本标签](https://docs.github.com/en/actions/how-tos/create-and-publish-actions/release-and-maintain-actions)。同一主版本可随标签更新。标签可移动，[安全性与固定提交不同](https://docs.github.com/en/actions/reference/security/secure-use)。依赖主版本升级由 Dependabot 提议，签名凭据只传给正式签名步骤。
+- [检测](../ci/plan.py) 核对 [kernel.org](https://www.kernel.org/releases.json) 的 `latest_stable.version` 与版本明细。数字版 `mainline` 只有被明确列为 `latest_stable` 时才入选。缺少推荐字段时只选最高的 `stable`。排除 RC、EOL 和 `longterm`。推荐与明细不一致或将发生降级时停止。源码版本 `7.4` 对应包版本 `7.4.0`。
+- 跟踪 [Google 的 `v3`](https://github.com/google/bbr/blob/v3/README.md) 与最新的 `bbr-v3-YYYY-MM-DD-NN` 分支或标签。同名分支和标签指向不同提交时两者都参与检测。剥离附注标签后，先在已获取的历史中排除其他候选的祖先，再按提交时间选择。旧日期分支和实验分支不参与检测。
+- 受监测的 Google 引用、Linux 版本或构建配方变化会触发构建。配方覆盖 `ci/`、`config/`、`packaging/`、`patches/`、`setup/` 和发布工作流。版本附加递增秒级修订号，同一个 Linux 版本换补丁也会更新 ABI。`force=true` 可重新构建相同输入。
+- 仅在确定要构建时[解析 LLVM](../ci/llvm.py)。以 [LLVM 最新正式发布](https://github.com/llvm/llvm-project/releases/latest)为准，自动跟进新主版本，排除草稿、RC 和开发快照。在 [LLVM 官方源](https://apt.llvm.org/)中，选择 Ubuntu 24.04 的 amd64 与 arm64 均提供 Clang、LLD 和 LLVM 的最新共同修订号。六个任务按清单安装。若软件源未同步或构建中途撤下该版本，本次停止，下次调度重新检查。LLVM 更新本身不触发构建。
+- [准备源码](../ci/source.py) 按 [kernel.org 签名说明](https://www.kernel.org/signature.html) 验证解压后的 tar，校验签名者完整主密钥指纹。通过 HTTPS 获取 Google 仓库，按完整提交 ID 固定版本，并验证[补丁基线](#补丁基线)可从目标 Linux 标签追溯。Google 提交不强制验证 GPG 签名。
+- 提取网络栈相关差异后做三方合并。若上游单独提供 `TCP_CONG_BBR3`，分别检查 Kconfig 的默认选项和算法名映射，按需补齐。实际使用的完整差异保存在 `bbr.patch`，含本项目的兼容调整。内核算法代码、最终配置、验证记录和源包可交叉核对。
+- [编译](../ci/build.py) 和 [打包](../ci/package.py) 无发布密钥。签名任务复核源码包、上游签名文件和补丁的 SHA-256，核对 Google 提交和构建矩阵，并用 `kernel.config` 与启动日志复核[工具链与内存记录](kernel.md#编译器与内存)后才读取私钥。只有部署任务持有 Pages 写权限，只有最后归档任务持有 Release 写权限。并发发布串行执行。
+- Alpine 构建任务交付未签名的 APK。签名任务核对构建清单和包的 SHA-256 后，仅在 `apk adbsign` 首次签名时允许读取未签名输入。随后用仓库公钥验包，再生成签名索引。遇到 `UNTRUSTED signature` 时，按日志中的步骤区分签名、验包和索引错误。客户端必须保持验签。
+- 成功标记记录在最新 Release 正文的 HTML 注释中。请保留该注释，不要在同一仓库混发无关的 latest Release。Pages 上线与 Release 创建是两次操作。如果后者失败，站点可能已更新。检查草稿和现有标签，优先重跑失败的归档任务。下一次调度也会重新检查未归档的更新。
+
+## 命名与升级
+
+[命名规则](../ci/naming.py)对两个架构和三种格式统一生效。以下文件名使用示例版本和摘要。
+
+```text
+linux-image-amd64-7.3.10-1797700000-luft-cloud-bbrv3-a1b2c3d4e5f6.deb
+linux-meta-x86_64-7.3.10-1797700000-luft-cloud-bbrv3-a1b2c3d4e5f6.rpm
+linux-image-aarch64-7.3.10-1797700000-luft-cloud-bbrv3-a1b2c3d4e5f6.apk
+```
+
+- 末尾 12 位取自 Linux 版本、所跟踪的 Google 引用及其完整对象 ID 和构建配方摘要的 SHA-256。LLVM 版本单独记录，不参与更新判断和短摘要计算。仅修改普通文档不会触发重编。强制重编相同输入时，短摘要不变，数字修订号递增。
+- `manifest.json` 中的 `identity` 是上面的 64 位十六进制摘要，`commit` 是项目提交，`google_tip` 是实际使用的 Google 提交。Google 源码在独立 Git 对象库中处理。验证文件内容使用已签名的 `SHA256SUMS`。
+- Release 标签以 `v` 开头，后接内核版本、修订号、署名和摘要。Debian 与 RPM 的 `uname -r` 使用去掉 `v` 的值。Alpine 在其后追加 `-kvmnet`，[mkinitfs](https://github.com/alpinelinux/mkinitfs/blob/master/mkinitfs.in) 据此识别固定的启动文件名。
+- 软件源遵循各包管理器的文件命名规则。`builds[].packages` 记录从仓库相对路径到 Release 附件名的映射。两个架构的 APK 在软件源中分目录存放，归档时文件名附带架构。附件和对应的仓库包字节相同。
+
+| 发行格式 | 跟踪包 `linux-luft-cloud-bbrv3` 的示例版本 | 安装内容 |
+| --- | --- | --- |
+| [DEB](https://www.debian.org/doc/debian-policy/ch-controlfields.html#version) | `7.3.10-1797700000` | 精确依赖 `linux-image-<ABI>` |
+| [RPM](https://rpm.org/docs/6.0.x/man/rpm-version.7) | `7.3.10-1797700000` | 精确依赖 `kvmnet-image-<ABI>` |
+| [APK](https://man.archlinux.org/man/apk-package.5.en) | `7.3.10.1797700000-r0` | 单包原位升级 |
+
+## 站点布局与验签
+
+| 路径 | 验证方式 |
+| --- | --- |
+| `apt/dists/stable/` | APT 验证 InRelease 或 Release.gpg，再按索引校验两个架构的包。每个 deb 在 Release 另附独立签名 |
+| `rpm/{x86_64,aarch64}/` | rpmsign 签署每个 RPM，单独签署 repodata/repomd.xml |
+| `apk/{x86_64,aarch64}/` | apk-tools 3 对包与 Packages.adb 使用ECDSA P-384 签名 |
+| `keys/` | `archive.asc` 供 APT、RPM 和发布清单使用，`kvmnet.ec.pub` 供 APK 使用，`kvmnet.mldsa.pub` 供发布清单使用 |
+| `manifest.json` 与 `SHA256SUMS` | 前者有 OpenPGP 签名，后者覆盖前者与最终附件，须同时验证 Ed25519 和 ML-DSA-65 |
+
+[验签步骤与兼容范围](signing.md)包括完整发布、单个附件和试跑报告的验证方法。首次正式发布前如已生成 RSA 密钥，按上文重新生成三套密钥并更新 `signing` 环境。工作流会拒绝旧算法或不匹配的公钥。
+
+换钥前先用旧信任链分发新指纹。若站点已切换，客户端应先取得可信的新公钥哈希，再运行安装脚本更新本地信任。禁止临时关闭验签。Pages 仅保留当前快照，客户端使用旧缓存遇到 404 或哈希不匹配时应刷新索引并重试。
+
+## 补丁基线
+
+Google 可能从 Linux 网络开发分支的普通提交开始维护补丁。准备源码时，流水线只拉取目标 Linux 标签的近期提交历史，遍历包含已合并分支的提交图，再沿 Google 分支的第一父提交链向前检查最多 128 个提交，寻找最近的共同提交。找不到基线、遇到未经确认的合并或 Google 版本已全部进入上游时，停止发布。
+
+[2026 年 9 月的 Google 补丁](https://github.com/google/bbr/compare/c1c3d01e3a9038d3e8f497e773e1f7b5d6b8212a...674859761ded9f32690c7bdaf22ef585531452ed)包含 `DEFAULT_BBR3` 选项，但缺少 `DEFAULT_TCP_CONG` 到 `bbr3` 的映射。[Linux 7.3.10 的 `tcp_disconnect()`](https://github.com/gregkh/linux/blob/v7.3.10/net/ipv4/tcp.c) 在同一位置增加了 `rcv_collapse_credit` 清零操作。仅当 Google 对 `tcp.c` 的全部改动恰好为增加 `fast_ack_mode` 清零时，自动保留两项操作。其他变更仍走 Git 三方合并。所有适配都写入 `bbr.patch`。
+
+## Python 检查
+
+运行脚本使用 Python 3.11 及以上版本的标准库。[清单类型](../ci/models.py)描述任务间的 JSON 字段。新增字段时同步修改生成端、消费端和[测试样本](../tests/fixtures.py)。静态类型无法校验外部数据，保留版本、摘要、签名和启动证据检查。
+
+在项目根目录运行与 [Checks](../.github/workflows/check.yml) 相同的检查。开发工具由 pipx 隔离安装。
+
+```sh
+pipx run --spec 'mypy~=2.1.0' mypy
+pipx run --spec 'ruff~=0.15.14' ruff check ci tests
+pipx run --spec 'ruff~=0.15.14' ruff format --check ci tests
+sh tests/check.sh
+```
+
+## 本地复现与冲突处理
+
+在干净的 Ubuntu 24.04 原生 x86_64 或 aarch64 构建机上准备 Git、curl、GnuPG、Python 3.11+、sudo 和 Docker。每次编译使用独立的干净检出目录，避免复用生成树。[构建依赖脚本](../ci/install-build-tools.sh)使用 Ubuntu 软件源和 [LLVM 官方源](https://apt.llvm.org/)，仅在安装时按完整指纹授权 LLVM 签名密钥。
+
+```sh
+python3 -m ci.plan
+sh ci/install-build-tools.sh "$(uname -m)" --manifest work/plan.json
+sh tests/boot.sh --preflight "$(uname -m)"
+sh tests/check.sh
+python3 -m ci.source
+python3 -m ci.build deb
+```
+
+预检会在隔离的根目录内检查 iproute2 与 nftables，再以暂停状态创建 QEMU 设备。测试直接加载内核和 initramfs，VirtIO 网卡关闭 PXE ROM。正式启动测试失败时，先查看日志中首个错误和 `KVMNET-FAIL` 的阶段名。已生成的配置和串口日志会保存为 `diagnostics-<格式>-<架构>`，保留一天。
+
+最后一个参数可选 `deb`、`rpm`、`apk`。如需重放某次发布，用该版源包、`bbr.patch` 和 `manifest.json` 填充 `out/source/`，检出清单中的项目提交，使用 `--manifest out/source/manifest.json` 安装原版工具链后运行构建命令。旧软件包可能已经从 LLVM 软件源移除。
+
+遇到移植冲突时检查 `work/linux` 的未合并索引和实际变更。只处理相应 Linux 系列与 Google 提交的冲突，使用目标原版源码生成完整、可干净应用的 Git 差异，放入 `patches/<主版本.次版本>/<Google完整SHA>.patch`。这个文件替换自动差异，必须覆盖整套 v3 变更。下次 Google 提交变更即失效。遇到新基线、路径、算法注册方式或 Kconfig 改名时，应先确认上游演进，更新检查和测试后重新试跑。不要忽略冲突或取消启动检查。
+
+## 维护依据
+
+[GitHub Pages 工作流](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages) · [调度行为](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule) · [Debian 内核钩子](https://kernel-team.pages.debian.net/kernel-handbook/ch-update-hooks.html) · [APT 仓库签名](https://manpages.debian.org/testing/apt/apt-secure.8.en.html) · [DNF 配置](https://dnf.readthedocs.io/en/latest/conf_ref.html) · [RPM 签名](https://rpm-software-management.github.io/rpm/man/rpmsign.1) · [APK v3 仓库](https://man.archlinux.org/man/apk-repositories.5.en)

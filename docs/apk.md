@@ -1,0 +1,45 @@
+# Alpine Linux
+
+适用于 Alpine 3.23 起、使用 apk-tools 3 的 x86_64 与 aarch64 磁盘安装系统。支持 Extlinux 或 GRUB 2。使用 OpenRC 与 crond。首选 `linux-virt` 作为备用，也支持 `linux-lts`。保留其中一个作为初始内核即可。
+
+## 安装前
+
+- 可用根文件系统包括 ext4 和 XFS。小内存配置去掉了 Btrfs、软件 RAID 与 SquashFS。diskless、USB 根盘及依赖外部模块的系统不适用。
+- 根分区至少留出 64 MiB，`/boot` 至少留出 32 MiB。它们是脚本的最低检查值。另计现有 initramfs、缓存、临时文件和业务数据。尤其需要检查原始 ARM64 Image 大小。
+- 192 MiB 是 QEMU 测试的客户机内存。安装包解压、mkinitfs、守护进程与连接跟踪都会消耗额外内存。首次更新时保留控制台，暂停高耗内存任务，检查 `df -h`、`free -m` 与 `/tmp` 所在文件系统。
+
+## 安装与重启
+
+从可信项目版本取得 [安装脚本](../setup/install.sh)。`BASE` 为 Pages 根地址。`PIN` 取维护者独立公布的 **kvmnet.ec.pub** 文件 SHA-256。APK v3 使用 ECDSA P-384 验证包和索引。自动更新只验证原生签名。下载 Release 附件时可在另一台机器上[同时验证传统签名与后量子签名](signing.md)。
+
+```sh
+apk add --no-cache ca-certificates curl
+apk --version
+uname -r
+BASE=https://luftsch1.github.io/actions-bbrv3-linux-kernel
+PIN=REPLACE_WITH_KVMNET_EC_PUB_SHA256
+sh setup/install.sh "$BASE" "$PIN"
+kvmnet status
+ls -lh /boot/vmlinuz-* /boot/initramfs-*
+```
+
+安装后，公钥位于 `/etc/apk/keys/kvmnet.ec.pub`，带 `@kvmnet` 标签的 v3 源位于 `/etc/apk/repositories.d/kvmnet.list`。标签约束选包，apk 的公钥目录仍是全局信任区。Extlinux 设置 `default=kvmnet`，GRUB 选择实际匹配的启动项。
+
+确认备用项可用后执行 `reboot`。重新登录后检查以下结果。
+
+```sh
+kvmnet status
+apk policy linux-luft-cloud-bbrv3
+rc-service crond status
+cat /etc/periodic/daily/kvmnet
+```
+
+## 更新
+
+`kvmnet maintain` 执行日常维护。手动更新可用 `apk --no-cache add --upgrade linux-luft-cloud-bbrv3@kvmnet`。日常 `apk upgrade` 仍负责系统及原厂内核更新。
+
+`uname -r` 以 `-luft-cloud-bbrv3-<12 位摘要>-kvmnet` 结尾。最后一段让 mkinitfs 在后续更新中继续写入 `initramfs-kvmnet`。
+
+同名包滚动替换 `vmlinuz-kvmnet`、`initramfs-kvmnet` 和模块目录。升级后旧内核可继续运行，尚未加载的旧版模块可能已不可用。应尽快安排重启。引导所需的 VirtIO 和常用根文件系统已编进内核。若同时装有 virt 和 lts，脚本不会自行删除另一种风味。
+
+[配置与网络](kernel.md) · [启动失败或卸载](recovery.md) · [维护自己的仓库](release.md) · [首页](../README.md)

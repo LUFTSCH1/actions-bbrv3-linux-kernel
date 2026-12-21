@@ -1,0 +1,7 @@
+# actions-bbrv3-linux-kernel
+
+`luft-cloud-bbrv3` 为小型 KVM 服务器构建 Linux 稳定版内核，跟踪 Google TCP BBR v3。支持 amd64 和 arm64，提供签名的 APT、DNF 和 APK 仓库。
+
+[Debian 与 Ubuntu](docs/apt.md) · [Fedora 与 Rocky Linux](docs/dnf.md) · [Alpine Linux](docs/apk.md)
+
+[内核配置与验证](docs/kernel.md) · [构建与发布](docs/release.md) · [恢复与卸载](docs/recovery.md)

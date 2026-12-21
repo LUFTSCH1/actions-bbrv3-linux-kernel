@@ -1,0 +1,39 @@
+# Debian 与 Ubuntu
+
+适用范围为 amd64、arm64 的 64 位 KVM，使用 GRUB 2 和 initramfs-tools。CI 用 Debian 13、Ubuntu 24.04 检查仓库。根文件系统可用 ext4、XFS 或 Btrfs。需要 systemd 和可用的发行版内核。
+
+## 安装
+
+1. 确认能从服务商控制台选择备用内核。检查 [硬件与内核限制](kernel.md)，确认 Secure Boot 已关闭，无 DKMS 依赖。
+2. 从可信的项目版本取得 [安装脚本](../setup/install.sh)。`BASE` 为 Pages 根地址，`PIN` 为维护者通过可信渠道发布的 `archive.asc` 文件 SHA-256。这个值有 64 位，和 OpenPGP 指纹不同。
+3. 首次安装前让根分区至少空出 160 MiB，`/boot` 至少空出 64 MiB。若 initramfs 较大，按现有镜像大小增加余量。
+
+```sh
+sudo apt-get update
+sudo apt-get install ca-certificates curl
+BASE=https://luftsch1.github.io/actions-bbrv3-linux-kernel
+PIN=REPLACE_WITH_ARCHIVE_ASC_SHA256
+sudo sh setup/install.sh "$BASE" "$PIN"
+sudo kvmnet status
+```
+
+安装脚本创建 `/etc/apt/sources.list.d/kvmnet.sources`。`Signed-By` 仅指向 `/etc/apt/keyrings/kvmnet.asc`。APT 先验证 InRelease，再按索引校验包。跟踪包 `linux-luft-cloud-bbrv3` 精确依赖配套的 `linux-image-<ABI>`，内核钩子生成 initramfs。GRUB 按实际菜单项选择镜像，同时检查备用项。
+
+APT 使用 Ed25519 验证仓库。自动更新使用原生验签。下载 Release 附件时可在另一台机器上[同时验证传统签名与后量子签名](signing.md)。
+
+## 重启与更新
+
+在控制台准备好后执行 `sudo systemctl reboot`。重新登录后检查以下结果。
+
+```sh
+sudo kvmnet status
+apt-cache policy linux-luft-cloud-bbrv3
+systemctl list-timers kvmnet.timer
+sudo journalctl -u kvmnet.service -n 40
+```
+
+`running` 和 `installed` 应相同，`fallback` 应为发行版内核。核对 [网络设置](kernel.md)。使用 `sudo kvmnet maintain` 立即执行一次维护，使用 `sudo kvmnet prune` 只清理旧版。包名随 ABI 变化，单独使用拒绝安装新依赖的升级模式可能会保留旧版跟踪包。
+
+发行版仍由原有 APT 仓库提供更新。保留原厂跟踪包，例如 `linux-image-cloud-amd64` 或 `linux-generic`。清理只处理首次安装时运行的同类内核。其他风味、独立安装的头文件、被其他包依赖的模块可能继续占用磁盘。
+
+[启动失败或卸载](recovery.md) · [维护自己的仓库](release.md) · [首页](../README.md)

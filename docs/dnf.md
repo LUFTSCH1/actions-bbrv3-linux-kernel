@@ -1,0 +1,43 @@
+# Fedora 与 Rocky Linux
+
+面向 x86_64、aarch64 的常规 RPM 系统，使用 DNF、dracut、GRUB 2、BLS 和 grubby。CI 用 Fedora 44、Rocky Linux 9 读取仓库。内核保留 SELinux 与 Btrfs。原子桌面、rpm-ostree、UKI 和厂商托管引导不在此流程内。
+
+## 安装
+
+先通过服务商控制台确认可以选择原厂启动项。当前系统须从发行版 `kernel-core` 启动。检查 [硬件与内核限制](kernel.md)，尤其是 Secure Boot、第三方 kmod 与内核 ABI。为根分区预留至少 160 MiB，为 `/boot` 预留至少 64 MiB。dracut 及 DNF 缓存可能需要更多空间。
+
+从可信项目版本取得 [安装脚本](../setup/install.sh)。`BASE` 为 Pages 根地址，`PIN` 为维护者独立公布的 `archive.asc` 文件 SHA-256。
+
+```sh
+sudo dnf install -y ca-certificates curl grubby dracut
+sudo grubby --default-kernel
+BASE=https://luftsch1.github.io/actions-bbrv3-linux-kernel
+PIN=REPLACE_WITH_ARCHIVE_ASC_SHA256
+sudo sh setup/install.sh "$BASE" "$PIN"
+sudo grubby --default-kernel
+sudo grubby --info=ALL
+```
+
+`/etc/yum.repos.d/kvmnet.repo` 启用软件包与仓库元数据两级验签，限制包名为 `linux-luft-cloud-bbrv3` 和 `kvmnet-image-*`。公钥放在 `/etc/pki/rpm-gpg/KVMNET`。DNF 可能分别导入元数据和软件包公钥。RPM 数据库中的公钥信任范围是系统级的。
+
+DNF 使用 Ed25519 验证 RPM 包和仓库元数据。自动更新使用原生验签。下载 Release 附件时可在另一台机器上[同时验证传统签名与后量子签名](signing.md)。
+
+## 重启与更新
+
+确认新旧启动项的内核路径和 initramfs 正确后，执行 `sudo systemctl reboot`。重启后检查以下结果。
+
+```sh
+sudo kvmnet status
+getenforce
+rpm -q linux-luft-cloud-bbrv3 kernel-core
+systemctl list-timers kvmnet.timer
+sudo journalctl -u kvmnet.service -n 40
+```
+
+`running` 和 `installed` 应相同。`fallback` 应仍是发行版提供的内核。核对 [网络设置](kernel.md)。
+
+原厂包继续随 DNF 更新。`installonly_limit` 的最小有效正数为 2，脚本保留系统配置。项目定时器在启动确认后使用 `rpm -e --test` 检查同版本的 kernel、kernel-core 和模块包，依赖允许时再精确移除。救援项、其他内核风味和第三方 kmod 不参与清理。
+
+`sudo kvmnet maintain` 可立即执行一次维护。只安装项目更新可用 `sudo dnf upgrade --refresh linux-luft-cloud-bbrv3`。有新内核等待重启时，项目定时器暂停下一次更新。
+
+[启动失败或卸载](recovery.md) · [维护自己的仓库](release.md) · [首页](../README.md)
