@@ -20,7 +20,12 @@ RELEASE: Final[dict[str, object]] = {
     "prerelease": False,
 }
 PACKAGE: Final[str] = "1:24.1.0~++20270301012345+abc123def456-1~exp1~20270301.1"
-PIN: Final[LLVM] = {"version": "24.1.0", "package": PACKAGE}
+UBUNTU: Final[dict[str, str]] = {
+    "ID": "ubuntu",
+    "VERSION_ID": "26.04",
+    "VERSION_CODENAME": "resolute",
+}
+PIN: Final[LLVM] = {"ubuntu": "26.04", "version": "24.1.0", "package": PACKAGE}
 
 
 def index(
@@ -53,7 +58,11 @@ class Toolchain(unittest.TestCase):
             (index("arm64", tools=("clang", "llvm")), False),
             (index("arm64", PACKAGE + ".2"), False),
         ):
-            with self.subTest(arm=arm), patch("ci.llvm.urlopen") as fetch:
+            with (
+                self.subTest(arm=arm),
+                patch("platform.freedesktop_os_release", return_value=UBUNTU),
+                patch("ci.llvm.urlopen") as fetch,
+            ):
                 fetch.side_effect = [
                     io.BytesIO(json.dumps(RELEASE).encode()),
                     io.BytesIO(gzip.compress(index("amd64").encode())),
@@ -66,7 +75,26 @@ class Toolchain(unittest.TestCase):
                         llvm.resolve()
                 self.assertEqual(fetch.call_args_list[0].args[0].full_url, llvm.LATEST)
                 for call, arch in zip(fetch.call_args_list[1:], ("amd64", "arm64"), strict=True):
-                    self.assertIn(f"llvm-toolchain-noble-24/main/binary-{arch}/", call.args[0])
+                    self.assertEqual(
+                        call.args[0],
+                        "https://apt.llvm.org/resolute/dists/llvm-toolchain-resolute-24"
+                        f"/main/binary-{arch}/Packages.gz",
+                    )
+
+    def test_package_index_follows_the_planning_runner(self) -> None:
+        noble: dict[str, str] = {"ID": "ubuntu", "VERSION_ID": "24.04", "VERSION_CODENAME": "noble"}
+        with (
+            patch("platform.freedesktop_os_release", return_value=noble),
+            patch("ci.llvm.urlopen") as fetch,
+        ):
+            fetch.side_effect = [
+                io.BytesIO(json.dumps(RELEASE).encode()),
+                io.BytesIO(gzip.compress(index("amd64").encode())),
+                io.BytesIO(gzip.compress(index("arm64").encode())),
+            ]
+            self.assertEqual(llvm.resolve()["ubuntu"], "24.04")
+            for call in fetch.call_args_list[1:]:
+                self.assertIn("/noble/dists/llvm-toolchain-noble-24/", call.args[0])
 
     def test_reject_other_versions_even_if_both_indexes_agree(self) -> None:
         for package in ("1:24.1.0~rc1-1", "1:24.1.0~git123-1", "1:24.1.1-1", "1:24.1.00-1"):
@@ -89,7 +117,11 @@ class Toolchain(unittest.TestCase):
         self.assertEqual(output.getvalue().strip(), PACKAGE)
 
     def test_native_install_reads_only_the_frozen_manifest(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp, patch("ci.llvm.resolve") as resolve:
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch("platform.freedesktop_os_release", return_value=UBUNTU),
+            patch("ci.llvm.resolve") as resolve,
+        ):
             path: Path = Path(tmp) / "manifest.json"
             path.write_text(json.dumps({"llvm": PIN}))
             args: list[str] = ["ci.llvm", "--manifest", str(path)]
@@ -97,6 +129,9 @@ class Toolchain(unittest.TestCase):
                 llvm.main()
             self.assertEqual(output.getvalue().strip(), PACKAGE)
             resolve.assert_not_called()
+            path.write_text(json.dumps({"llvm": PIN | {"ubuntu": "24.04"}}))
+            with patch("sys.argv", args), self.assertRaisesRegex(ValueError, "Ubuntu 24.04"):
+                llvm.main()
             path.write_text(json.dumps({"llvm": PIN | {"version": "25.1.0"}}))
             with patch("sys.argv", args), self.assertRaises(ValueError):
                 llvm.main()
@@ -135,14 +170,17 @@ class Toolchain(unittest.TestCase):
             ):
                 plan.main()
                 lines: list[str] = (Path(tmp) / "output").read_text().splitlines()
-                self.assertEqual(lines[0], "build=true" if build else "build=false")
-                result: BuildPlan | None = json.loads(lines[1].removeprefix("plan="))
+                outputs: dict[str, str] = dict(line.split("=", 1) for line in lines)
+                self.assertEqual(outputs["build"], "true" if build else "false")
+                result: BuildPlan | None = json.loads(outputs["plan"])
                 if build:
                     resolve.assert_called_once_with()
                     assert result is not None
                     self.assertEqual(result["llvm"], PIN)
+                    self.assertEqual(outputs["ubuntu"], PIN["ubuntu"])
                     if force:
                         self.assertEqual(result["identity"], old["identity"])
                 else:
                     resolve.assert_not_called()
+                    self.assertNotIn("ubuntu", outputs)
                     self.assertIsNone(result)

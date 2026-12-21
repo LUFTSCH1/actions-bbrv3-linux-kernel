@@ -51,7 +51,7 @@ CPU 指令集基线不随构建机变化。ARM64 采用 4 KiB 页。内核保留
 
 ### 如何比较结果
 
-发布清单的 `llvm.version` 和 `llvm.package` 分别记录计划使用的上游版本和 APT 完整版本。`builds[]` 记录各组构建数据。
+发布清单的 `llvm.ubuntu`、`llvm.version` 和 `llvm.package` 分别记录本轮构建使用的 Ubuntu 版本、LLVM 上游版本和 APT 完整版本。`builds[]` 记录各组构建数据。
 
 - `toolchain` 中的版本、全局优化和 LTO 模式取自最终 Kconfig。`network_cflags` 列出逐文件覆盖项。
 - `sections_bytes` 记录 `vmlinux` 的主要 ELF 节。`image_bytes` 是启动镜像大小，`payload_bytes` 是打包前的文件总量。这些值不能直接换算成运行时内存。

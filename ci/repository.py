@@ -234,7 +234,6 @@ def rpm(home: Path, key: str) -> None:
     for arch in ARCHES:
         repo: Path = SITE / "rpm" / arch
         for pkg in repo.glob("*.rpm"):
-            # Sign the RPM v4 packages produced by the Ubuntu 24.04 build job.
             run(
                 "rpmsign",
                 "--define",

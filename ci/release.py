@@ -34,7 +34,7 @@ def main() -> None:
     notes: str = f"""Linux {plan["linux"]} · Google BBR v3 [{plan["google_tip"][:12]}](https://github.com/google/bbr/commit/{plan["google_tip"]})
 
 Kernel release `{plan["abi"]}` · Alpine `{kernel_abi(plan, "apk")}`
-LLVM/Clang `{plan["llvm"]["version"]}` · APT `{plan["llvm"]["package"]}`
+Ubuntu `{plan["llvm"]["ubuntu"]}` · LLVM/Clang `{plan["llvm"]["version"]}` · APT `{plan["llvm"]["package"]}`
 Build inputs `{plan["identity"]}`
 Source `{plan["object_format"]}:{plan["commit"]}`
 

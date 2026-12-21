@@ -12,7 +12,7 @@ cd actions-bbrv3-linux-kernel
 git rev-parse --show-object-format
 ```
 
-1. 默认分支使用 `main`。内核构建使用 GitHub 托管的 `ubuntu-24.04` 和 `ubuntu-24.04-arm`，签名测试、签名和归档使用 `ubuntu-latest`。等待 **Checks** 通过。该工作流用小样本检查两种架构的 LLVM 编译与链接、QEMU 设备、宿主架构的 initramfs 工具及 DEB、RPM、APK 打包。独立的签名检查用临时密钥签署两种架构的小样本，在五个发行版中验包，并检查漏签、篡改和错误的公钥哈希都会导致失败。整个过程无需编译内核。
+1. 默认分支使用 `main`。检查与发布跟随 GitHub 托管的 [`ubuntu-latest`](https://github.com/actions/runner-images#available-images)。等待 **Checks** 通过。该工作流用小样本检查两种架构的 LLVM 编译与链接、QEMU 设备、宿主架构的 initramfs 工具及 DEB、RPM、APK 打包。独立的签名检查用临时密钥签署两种架构的小样本，在五个发行版中验包，并检查漏签、篡改和错误的公钥哈希都会导致失败。整个过程无需编译内核。
 2. 打开 **Actions → Kernel release → Run workflow**，选择 `main`，关闭 `publish` 和 `force`。测试修复时需新建运行，**Re-run jobs** 会沿用原提交。试跑会验签源码、移植补丁、完成六组原生编译和 QEMU 启动检查，再用临时密钥签名并测试五个发行版的软件源。无需配置生产密钥和 Pages，也不会创建 Release。
 3. 在 Actions 制品中查看各组的 `boot.log`、`kernel.config` 和 `result.json`。amd64 另有 `boot-qemu64.log`。`trial-report` 提供临时公钥、签名清单和校验和。六个构建任务上传的是签名前的包，签名后的 RPM 和 APK 校验值会变化。可用 `builds[].unsigned_sha256` 核对签名前的制品。制品保留 1 天。请勿在服务器上信任试跑密钥。
 
@@ -77,7 +77,8 @@ gh variable set ENABLE_RELEASES --repo "$REPO" --body true
 - [检测程序](../ci/plan.py) 只跟踪 [kernel.org](https://www.kernel.org/releases.json) 的 `latest_stable.version`。新发布的正式版即使仍标为 `mainline` 也会入选。LTS 和 RC 的更新不会触发构建。字段缺失、版本无效、明细不符或版本回退时，停止本轮发布，等待下次轮询。源码版本 `7.4` 对应包版本 `7.4.0`。
 - 跟踪 [Google 的 `v3`](https://github.com/google/bbr/blob/v3/README.md) 与最新的日期分支或标签。识别 `bbr-v3-YYYY-MM-DD-NN` 和 `bbrv3-YYYY-MM-DD` 两种命名，同日按序号排序。同名分支和标签指向不同提交时两者都参与检测。剥离附注标签后，先在已获取的历史中排除其他候选的祖先，再按提交时间选择。旧日期分支和实验分支不参与检测。
 - 受监测的 Google 引用、Linux 版本或构建配方变化会触发构建。配方覆盖 `ci/`、`config/`、`packaging/`、`patches/`、`setup/` 和发布工作流。版本附加递增秒级修订号，同一个 Linux 版本换补丁也会更新 ABI。`force=true` 可重新构建相同输入。
-- 仅在确定要构建时[解析 LLVM](../ci/llvm.py)。以 [LLVM 最新正式发布](https://github.com/llvm/llvm-project/releases/latest)为准，自动跟进新主版本，排除草稿、RC 和开发快照。在 [LLVM 官方源](https://apt.llvm.org/)中，选择 Ubuntu 24.04 的 amd64 与 arm64 均提供 Clang、LLD 和 LLVM 的最新共同修订号。六个任务按清单安装。若软件源未同步或构建中途撤下该版本，本次停止，下次调度重新检查。LLVM 更新本身不触发构建。
+- 仅在确定要构建时[解析 LLVM](../ci/llvm.py)。以 [LLVM 最新正式发布](https://github.com/llvm/llvm-project/releases/latest)为准，自动跟进新主版本，排除草稿、RC 和开发快照。按计划任务所在 Ubuntu 的发行代号查询 [LLVM 官方源](https://apt.llvm.org/)，选取 amd64 与 arm64 均提供 Clang、LLD 和 LLVM 的最新共同修订号。若软件源未同步或构建中途撤下该版本，本次停止，下次调度重新检查。LLVM 更新本身不触发构建。
+- `plan` 在 `ubuntu-latest` 上记录本轮 Ubuntu 版本（`llvm.ubuntu`）。六个编译任务按同一版本使用 [GitHub 的原生镜像](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)，amd64 使用 `ubuntu-<版本>`，arm64 使用 `ubuntu-<版本>-arm`。这样即使 `latest` 正在分批切换，也能避免混用不同 Ubuntu 版本的 LLVM 软件包。
 - [准备源码](../ci/source.py) 按 [kernel.org 签名说明](https://www.kernel.org/signature.html) 验证解压后的 tar，校验签名者完整主密钥指纹。通过 HTTPS 获取 Google 仓库，按完整提交 ID 固定版本，并验证[补丁基线](#补丁基线)可从目标 Linux 标签追溯。Google 提交不强制验证 GPG 签名。
 - 提取网络栈相关差异后做三方合并。若上游单独提供 `TCP_CONG_BBR3`，分别检查 Kconfig 的默认选项和算法名映射，按需补齐。实际使用的完整差异保存在 `bbr.patch`，含本项目的兼容调整。内核算法代码、最终配置、验证记录和源包可交叉核对。
 - [编译](../ci/build.py) 和 [打包](../ci/package.py) 无发布密钥。[download-artifact v8](https://github.com/actions/download-artifact/releases/tag/v8.0.0) 在传输摘要不符时终止任务。签名任务核对原始计划、Google 提交、签名者、构建矩阵和签名前的包摘要，再用 `kernel.config` 与启动日志复核[工具链与内存记录](kernel.md#编译器与内存)。只有部署任务持有 Pages 写权限，只有最后归档任务持有 Release 写权限。并发发布串行执行。
@@ -148,7 +149,7 @@ sh tests/check.sh
 
 ## 本地复现与冲突处理
 
-在干净的 Ubuntu 24.04 原生 x86_64 或 aarch64 构建机上准备 Git、curl、GnuPG、Python 3.11+、sudo 和 Docker。每次编译使用独立的干净检出目录，避免复用生成树。[构建依赖脚本](../ci/install-build-tools.sh)使用 Ubuntu 软件源和 [LLVM 官方源](https://apt.llvm.org/)，仅在安装时按完整指纹授权 LLVM 签名密钥。
+在与 `ubuntu-latest` 对应的干净 Ubuntu 原生 x86_64 或 aarch64 构建机上准备 Git、curl、GnuPG、Python 3.11+、sudo 和 Docker。每次编译使用独立的干净检出目录，避免复用生成树。[构建依赖脚本](../ci/install-build-tools.sh)使用 Ubuntu 软件源和 [LLVM 官方源](https://apt.llvm.org/)，仅在安装时按完整指纹授权 LLVM 签名密钥。
 
 ```sh
 python3 -m ci.plan
@@ -161,7 +162,7 @@ python3 -m ci.build deb
 
 预检会在隔离的根目录内检查 iproute2 与 nftables，再以暂停状态创建 QEMU 设备。测试直接加载内核和 initramfs，VirtIO 网卡关闭 PXE ROM。正式启动测试失败时，先查看日志中首个错误和 `KVMNET-FAIL` 的阶段名。已生成的配置和串口日志会保存为 `diagnostics-<格式>-<架构>`，保留一天。
 
-最后一个参数可选 `deb`、`rpm`、`apk`。重放已发布版本时，先按[验签说明](signing.md)核对源包、`bbr.patch` 和 `manifest.json`，再用这三个文件填充 `out/source/`，检出清单中的项目提交，使用 `--manifest out/source/manifest.json` 安装原版工具链后运行构建命令。旧软件包可能已经从 LLVM 软件源移除。
+最后一个参数可选 `deb`、`rpm`、`apk`。重放已发布版本时，先按[验签说明](signing.md)核对源包、`bbr.patch` 和 `manifest.json`，再用这三个文件填充 `out/source/`，检出清单中的项目提交，在 `llvm.ubuntu` 对应版本的 Ubuntu 上用 `--manifest out/source/manifest.json` 安装原版工具链后运行构建命令。旧软件包可能已经从 LLVM 软件源移除。
 
 遇到移植冲突时检查 `work/linux` 的未合并索引和实际变更。只处理相应 Linux 系列与 Google 提交的冲突，使用目标原版源码生成完整、可干净应用的 Git 差异，放入 `patches/<主版本.次版本>/<Google完整SHA>.patch`。这个文件替换自动差异，必须覆盖整套 v3 变更。下次 Google 提交变更即失效。遇到新基线、路径、算法注册方式或 Kconfig 改名时，应先确认上游演进，更新检查和测试后重新试跑。不要忽略冲突或取消启动检查。
 

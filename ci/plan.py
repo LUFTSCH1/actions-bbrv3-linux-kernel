@@ -223,6 +223,8 @@ def main() -> None:
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf8") as output:
             print("build=" + ("true" if build else "false"), file=output)
             print("plan=" + json.dumps(build, separators=(",", ":")), file=output)
+            if build:
+                print(f"ubuntu={build['llvm']['ubuntu']}", file=output)
     elif build:
         Path("work").mkdir(exist_ok=True)
         Path("work/plan.json").write_text(json.dumps(build, indent=2) + "\n", encoding="utf8")

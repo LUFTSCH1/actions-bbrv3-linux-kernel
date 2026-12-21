@@ -14,7 +14,7 @@ PLAN: Final[BuildPlan] = {
     **plan("7.3.10", {"v3": "0" * 40}, "recipe", None, 1797700000),
     "commit": "d" * 64,
     "object_format": "sha256",
-    "llvm": {"version": "23.1.8", "package": "1:23.1.8-1"},
+    "llvm": {"ubuntu": "26.04", "version": "23.1.8", "package": "1:23.1.8-1"},
 }
 SOURCE: Final[SourceManifest] = {
     **PLAN,

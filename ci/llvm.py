@@ -4,6 +4,7 @@ import argparse
 import gzip
 import json
 import os
+import platform
 import re
 import subprocess
 from collections.abc import Iterable, Iterator, Mapping
@@ -15,7 +16,6 @@ from ci.models import LLVM
 from ci.naming import ARCHES
 
 LATEST: Final[str] = "https://api.github.com/repos/llvm/llvm-project/releases/latest"
-APT: Final[str] = "https://apt.llvm.org/noble/dists/llvm-toolchain-noble-{}"
 VERSION: Final[re.Pattern[str]] = re.compile(r"[1-9][0-9]*\.[0-9]+\.[0-9]+")
 
 
@@ -78,7 +78,15 @@ def newest_package(versions: Iterable[str]) -> str:
     return newest
 
 
+def ubuntu_release() -> dict[str, str]:
+    release: dict[str, str] = platform.freedesktop_os_release()
+    if release["ID"] != "ubuntu":
+        raise ValueError("LLVM packages for native builds must be resolved on Ubuntu")
+    return release
+
+
 def resolve() -> LLVM:
+    release: dict[str, str] = ubuntu_release()
     request: Request = Request(LATEST)
     if token := os.environ.get("GH_TOKEN"):
         request.add_header("Authorization", f"Bearer {token}")
@@ -87,7 +95,9 @@ def resolve() -> LLVM:
 
     # These indexes only select a version. APT verifies signed metadata and packages
     # on each runner before installing that exact revision.
-    repo: str = APT.format(version.split(".")[0])
+    suite: str = release["VERSION_CODENAME"]
+    major: str = version.split(".")[0]
+    repo: str = f"https://apt.llvm.org/{suite}/dists/llvm-toolchain-{suite}-{major}"
     candidates: list[set[str]] = []
     for arch in ARCHES.values():
         with urlopen(f"{repo}/main/binary-{arch}/Packages.gz", timeout=45) as response:
@@ -96,10 +106,10 @@ def resolve() -> LLVM:
     common: set[str] = set.intersection(*candidates)
     if not common:
         raise ValueError(
-            f"No common LLVM {version} package revision on amd64 and arm64. "
+            f"No common LLVM {version} package revision for {suite} on amd64 and arm64. "
             "Retry once apt.llvm.org has published Clang, LLD and LLVM for both."
         )
-    return {"version": version, "package": newest_package(common)}
+    return {"ubuntu": release["VERSION_ID"], "version": version, "package": newest_package(common)}
 
 
 def main() -> None:
@@ -110,7 +120,14 @@ def main() -> None:
         "--manifest", type=Path, help="use the release plan without resolving again"
     )
     options: argparse.Namespace = parser.parse_args()
-    llvm: LLVM = resolve() if options.latest else json.loads(options.manifest.read_text())["llvm"]
+    llvm: LLVM
+    if options.latest:
+        llvm = resolve()
+    else:
+        llvm = json.loads(options.manifest.read_text())["llvm"]
+        host: str = ubuntu_release()["VERSION_ID"]
+        if host != llvm["ubuntu"]:
+            raise ValueError(f"LLVM packages require Ubuntu {llvm['ubuntu']}, found {host}")
     if not VERSION.fullmatch(llvm["version"]) or not matches_release(
         llvm["package"], llvm["version"]
     ):

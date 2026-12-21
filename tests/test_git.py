@@ -130,7 +130,7 @@ class GitFormats(unittest.TestCase):
             **project,
             "google_tip": tip,
             "fingerprint": "test",
-            "llvm": {"version": "23.1.8", "package": "1:23.1.8-1"},
+            "llvm": {"ubuntu": "26.04", "version": "23.1.8", "package": "1:23.1.8-1"},
             "keys": {"archive.asc": "gpg", "kvmnet.ec.pub": "apk", "kvmnet.mldsa.pub": "pq"},
         }
         with (

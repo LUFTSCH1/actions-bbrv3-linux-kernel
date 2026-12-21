@@ -26,6 +26,7 @@ class Checkout(TypedDict):
 
 
 class LLVM(TypedDict):
+    ubuntu: str
     version: str
     package: str
 

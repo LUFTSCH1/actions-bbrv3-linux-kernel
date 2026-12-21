@@ -1,5 +1,5 @@
 #!/bin/sh
-# Native build runners use Ubuntu 24.04. Leave the LLVM key out of global trust.
+# Use the native Ubuntu suite and keep the LLVM key out of global trust.
 set -eu
 test "$(uname -m)" = "$1"
 case "$1" in
@@ -10,6 +10,7 @@ esac
 
 shift
 package=$(python3 -m ci.llvm "$@")
+. /etc/os-release
 upstream=${package#*:}
 major=${upstream%%.*}
 printf 'Installing LLVM packages %s\n' "$package"
@@ -24,8 +25,8 @@ curl -fsSL --proto '=https' --retry 4 https://apt.llvm.org/llvm-snapshot.gpg.key
 if [ -f /etc/apt/sources.list ]; then
     cp /etc/apt/sources.list "$tmp/sources.list"
 fi
-printf '\ndeb [signed-by=%s/llvm.asc,%s] https://apt.llvm.org/noble/ llvm-toolchain-noble-%s main\n' \
-    "$tmp" "$fingerprint" "$major" >> "$tmp/sources.list"
+printf '\ndeb [signed-by=%s/llvm.asc,%s] https://apt.llvm.org/%s/ llvm-toolchain-%s-%s main\n' \
+    "$tmp" "$fingerprint" "$VERSION_CODENAME" "$VERSION_CODENAME" "$major" >> "$tmp/sources.list"
 chmod 644 "$tmp/llvm.asc" "$tmp/sources.list"
 
 llvm_apt() {
