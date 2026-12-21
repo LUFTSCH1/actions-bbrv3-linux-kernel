@@ -1,15 +1,16 @@
 #!/bin/sh
 # Use the native Ubuntu suite and keep the LLVM key out of global trust.
 set -eu
-test "$(uname -m)" = "$1"
-case "$1" in
-    x86_64) emulator=qemu-system-x86 ;;
-    aarch64) emulator=qemu-system-arm ;;
+arch=$1
+test "$(uname -m)" = "$arch"
+shift
+package=$(python3 -m ci.llvm "$@")
+case "$arch" in
+    x86_64) set -- qemu-system-x86 qemu-user ;;
+    aarch64) set -- qemu-system-arm ;;
     *) exit 2 ;;
 esac
 
-shift
-package=$(python3 -m ci.llvm "$@")
 . /etc/os-release
 upstream=${package#*:}
 major=${upstream%%.*}
@@ -35,7 +36,7 @@ llvm_apt() {
 llvm_apt update --error-on=any
 sudo apt-get install -y --no-install-recommends build-essential flex bison bc \
     libelf-dev libssl-dev pkg-config pahole libdw-dev cpio rsync zstd xz-utils \
-    python3 kmod rpm dpkg-dev busybox-static nftables iproute2 "$emulator"
+    python3 kmod rpm dpkg-dev "$@"
 llvm_apt install -y --no-install-recommends \
     "clang-$major=$package" "lld-$major=$package" "llvm-$major=$package"
 for tool in clang lld llvm; do

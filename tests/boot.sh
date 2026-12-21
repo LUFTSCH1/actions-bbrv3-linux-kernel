@@ -2,6 +2,7 @@
 # Exercise the exact image in software emulation, even on runners without KVM.
 set -eu
 arch=$2
+fallback=qemu64,aes=off,avx=off,avx2=off
 case "$arch" in
     x86_64) machine=q35 console=ttyS0 models='max qemu64' ;;
     aarch64) machine=virt console=ttyAMA0 models=max ;;
@@ -11,24 +12,7 @@ esac
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 root=$tmp/initramfs
-mkdir -p "$root/bin" "$root/dev" "$root/proc" "$root/sys" "$root/tmp" "$root/etc"
-cp /etc/protocols "$root/etc/"
-cp /bin/busybox "$root/bin/"
-for applet in sh mount ln uname ip cat grep poweroff sleep; do
-    ln -s busybox "$root/bin/$applet"
-done
-for prog in nft tc insmod; do
-    path=$(command -v "$prog")
-    cp -L "$path" "$root/bin/$prog"
-    ldd "$path" > "$tmp/ldd"
-    awk '/=> \// {print $3} /^[ \t]*\// {print $1}' "$tmp/ldd" > "$tmp/libs"
-    while read -r lib; do
-        mkdir -p "$root$(dirname "$lib")"
-        cp -L "$lib" "$root$lib"
-    done < "$tmp/libs"
-done
-cp tests/init.sh "$root/init"
-chmod 755 "$root/init"
+docker build -f tests/initramfs.Dockerfile --output "$root" tests
 truncate -s 16M "$tmp/disk"
 
 # Direct kernel boot needs a PCI NIC but no PXE option ROM. Keep the same
@@ -37,7 +21,7 @@ qemu() {
     cores=2 cpu=$model
     if [ "$model" = qemu64 ]; then
         cores=1
-        cpu=qemu64,aes=off,avx=off,avx2=off
+        cpu=$fallback
     fi
     timeout 240 "qemu-system-$arch" -machine "$machine" -accel tcg -cpu "$cpu" \
         -smp "$cores" -no-reboot -drive "file=$tmp/disk,if=virtio,format=raw" \
@@ -46,7 +30,13 @@ qemu() {
 }
 
 if [ "$1" = --preflight ]; then
-    # Check the actual loader and libraries under BusyBox ash, without booting.
+    if [ "$arch" = x86_64 ]; then
+        # chroot alone inherits the runner's CPU. Exercise the guest's PID 1
+        # on the fallback model before spending time on a kernel build.
+        echo "Checking guest BusyBox with -cpu $fallback"
+        qemu-x86_64 -cpu "$fallback" "$root/bin/busybox" sh -n "$root/init"
+    fi
+    # QEMU user mode cannot open NETLINK_NETFILTER sockets for nft.
     sudo chroot "$root" /init --check-tools
     for model in $models; do
         printf 'quit\n' | qemu -S -display none -serial none -monitor stdio
@@ -59,7 +49,6 @@ image=$1 ram=$3 abi=$4 cc=$5 modules=$7
 for driver in sch_pie sch_fq_pie; do
     cp "$modules/kernel/net/sched/$driver.ko" "$root/"
 done
-cc -std=c11 -Os -Wall -Wextra -Werror -static -s -o "$root/bin/test-tcp" tests/tcp.c
 printf '%s\n' "$abi" > "$root/abi"
 printf '%s\n' "$cc" > "$root/cc"
 (cd "$root" && find . -print0 | cpio --null -o -H newc --quiet) > "$tmp/initrd"
