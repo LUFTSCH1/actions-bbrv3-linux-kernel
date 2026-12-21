@@ -1,0 +1,54 @@
+"""Test the SSH transport locally. No test opens a network connection."""
+
+import io
+import shlex
+import subprocess
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+
+from remote import BOOTSTRAP, PATHS, bundle, command
+
+
+class RemoteTests(unittest.TestCase):
+    def test_destination_is_separate_from_script(self) -> None:
+        target: str = "tester@host.example"
+        args: list[str] = command(target, "2200")
+        self.assertEqual(args[-2], target)
+        self.assertIn("StrictHostKeyChecking=ask", args)
+        self.assertIn("ClearAllForwardings=yes", args)
+        self.assertEqual(shlex.split(args[-1]), ["sh", "-c", BOOTSTRAP])
+        self.assertNotIn(target, args[-1])
+        self.assertNotIn("2200", args[-1])
+        subprocess.run(["sh", "-n"], input=BOOTSTRAP, text=True, check=True)
+
+    def test_rejects_options_or_invalid_input(self) -> None:
+        for target in ("-oProxyCommand=x", "a@host\nls", "user:secret@host", "user@host;echo"):
+            with self.assertRaises(ValueError):
+                command(target, "22")
+        for port in ("", "-1", "65536", "22 -v"):
+            with self.assertRaises(ValueError):
+                command("a@host.example", port)
+
+    def test_export_uses_git_objects_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo: Path = Path(tmp)
+            subprocess.run(["git", "init", "-q", "--object-format=sha256"], cwd=repo, check=True)
+            for path in PATHS:
+                (repo / path).mkdir(parents=True, exist_ok=True)
+                (repo / path / "sample").write_bytes(b"data\n")
+            script: Path = repo / "tests/host.sh"
+            script.write_bytes(b"echo tracked\n")
+            (repo / "outside").write_bytes(b"private\n")
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            tree: str = subprocess.check_output(["git", "write-tree"], cwd=repo, text=True).strip()
+            script.write_bytes(b"echo modified\n")
+            (repo / "tests/local-only").write_bytes(b"private\n")
+            with tarfile.open(fileobj=io.BytesIO(bundle(repo, tree))) as tar:
+                script_file = tar.extractfile("tests/host.sh")
+                assert script_file is not None
+                self.assertEqual(script_file.read(), b"echo tracked\n")
+                self.assertNotIn("tests/local-only", tar.getnames())
+                self.assertNotIn("outside", tar.getnames())
+                self.assertNotIn(".git", tar.getnames())

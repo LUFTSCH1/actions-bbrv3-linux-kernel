@@ -1,0 +1,247 @@
+name: Kernel release
+
+on:
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Sign with release keys and publish
+        type: boolean
+        default: false
+      trial_repository:
+        description: Save the signed test repository for disposable VMs (ignored when publishing)
+        type: boolean
+        default: false
+      force:
+        description: Rebuild even when the inputs are unchanged
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kvmnet-release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: >-
+      github.ref_name == github.event.repository.default_branch &&
+      github.ref_type == 'branch' &&
+      (github.event_name == 'workflow_dispatch' || vars.ENABLE_RELEASES == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      build: ${{ steps.resolve.outputs.build }}
+      plan: ${{ steps.resolve.outputs.plan }}
+      publish: ${{ steps.resolve.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: sh tests/check.sh
+      - id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH: ${{ github.event_name == 'schedule' || inputs.publish }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          args=()
+          if [[ "$PUBLISH" == true ]]; then args+=(--publish); fi
+          if [[ "$FORCE" == true ]]; then args+=(--force); fi
+          echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
+          python3 -m ci.plan "${args[@]}"
+
+  source:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify kernel and generate patch
+        env:
+          PLAN: ${{ needs.plan.outputs.plan }}
+        run: |
+          mkdir -p work
+          printf '%s\n' "$PLAN" > work/plan.json
+          python3 -m ci.source
+      - uses: actions/upload-artifact@v7
+        with:
+          name: source
+          path: out/source/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  build:
+    needs: source
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
+        format: [deb, rpm, apk]
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: source
+          path: out/source
+      - name: Install native tools and the planned LLVM release
+        run: sh ci/install-build-tools.sh ${{ matrix.arch }} --manifest out/source/manifest.json
+      - name: Check QEMU devices and initramfs tools
+        run: sh tests/boot.sh --preflight ${{ matrix.arch }}
+      - run: python3 -m ci.build ${{ matrix.format }}
+      - name: Save failed boot diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: diagnostics-${{ matrix.format }}-${{ matrix.arch }}
+          path: |
+            out/${{ matrix.format }}-${{ matrix.arch }}/kernel.config
+            out/${{ matrix.format }}-${{ matrix.arch }}/boot*.log
+          if-no-files-found: ignore
+          retention-days: 1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.format }}-${{ matrix.arch }}
+          path: out/${{ matrix.format }}-${{ matrix.arch }}/
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 1
+
+  sign:
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    outputs:
+      archive_pin: ${{ steps.verify.outputs.archive_pin }}
+      mldsa_pin: ${{ steps.verify.outputs.mldsa_pin }}
+    timeout-minutes: 30
+    environment: ${{ needs.plan.outputs.publish == 'true' && 'signing' || 'test-signing' }}
+    env:
+      EXPECTED_PLAN: ${{ needs.plan.outputs.plan }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          path: out
+      - name: Prepare repository tools
+        run: sh ci/install-signing-tools.sh
+      - name: Sign with an ephemeral test identity
+        if: needs.plan.outputs.publish != 'true'
+        run: python3 -m ci.repository
+      - name: Sign production repositories
+        if: needs.plan.outputs.publish == 'true'
+        env:
+          RELEASE_GPG_B64: ${{ secrets.RELEASE_GPG_B64 }}
+          RELEASE_APK_B64: ${{ secrets.RELEASE_APK_B64 }}
+          RELEASE_MLDSA_B64: ${{ secrets.RELEASE_MLDSA_B64 }}
+          GPG_FINGERPRINT: ${{ vars.GPG_FINGERPRINT }}
+          APK_PUBLIC_SHA256: ${{ vars.APK_PUBLIC_SHA256 }}
+          MLDSA_PUBLIC_SHA256: ${{ vars.MLDSA_PUBLIC_SHA256 }}
+        run: python3 -m ci.repository --production
+      - name: Verify both release signatures and all assets
+        id: verify
+        working-directory: assets
+        run: |
+          archive=$(sha256sum archive.asc | cut -d' ' -f1)
+          mldsa=$(sha256sum kvmnet.mldsa.pub | cut -d' ' -f1)
+          sh ../setup/verify-release.sh "$archive" "$mldsa"
+          echo "archive_pin=$archive" >> "$GITHUB_OUTPUT"
+          echo "mldsa_pin=$mldsa" >> "$GITHUB_OUTPUT"
+      - name: Check signed repositories on all five distributions
+        run: sh tests/repositories.sh
+      - name: Upload trial manifest and checksums
+        if: needs.plan.outputs.publish != 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: trial-report
+          path: |
+            assets/manifest.json*
+            assets/SHA256SUMS*
+            assets/archive.asc
+            assets/kvmnet.ec.pub
+            assets/kvmnet.mldsa.pub
+          if-no-files-found: error
+          retention-days: 1
+      - name: Save the signed repository for installation tests
+        if: needs.plan.outputs.publish != 'true' && inputs.trial_repository
+        uses: actions/upload-artifact@v7
+        with:
+          name: trial-repository
+          path: site/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - uses: actions/upload-pages-artifact@v5
+        if: needs.plan.outputs.publish == 'true'
+        with:
+          path: site
+      - uses: actions/upload-artifact@v7
+        if: needs.plan.outputs.publish == 'true'
+        with:
+          name: release-assets
+          path: assets/
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  pages:
+    needs: [plan, sign]
+    if: needs.plan.outputs.publish == 'true'
+    permissions:
+      pages: write
+      id-token: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
+
+  release:
+    needs: [sign, pages]
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-assets
+          path: assets
+      - name: Verify downloaded assets against the signing job
+        working-directory: assets
+        env:
+          ARCHIVE_PIN: ${{ needs.sign.outputs.archive_pin }}
+          MLDSA_PIN: ${{ needs.sign.outputs.mldsa_pin }}
+        run: |
+          if ! command -v gpgv >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends gpgv
+          fi
+          sh ../setup/verify-release.sh "$ARCHIVE_PIN" "$MLDSA_PIN"
+      - name: Archive packages and corresponding source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -m ci.release

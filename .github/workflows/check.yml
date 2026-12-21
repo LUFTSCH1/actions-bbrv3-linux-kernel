@@ -1,0 +1,58 @@
+name: Checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check Python types, lint and formatting
+        run: |
+          pipx run --spec 'mypy~=2.1.0' mypy
+          pipx run --spec 'ruff~=0.15.14' ruff check ci tests
+          pipx run --spec 'ruff~=0.15.14' ruff format --check ci tests
+      - name: Prepare build and boot test tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sh ci/install-build-tools.sh x86_64 --latest
+          sudo apt-get install -y --no-install-recommends qemu-system-arm
+          docker pull alpine:3.23
+      - name: Check both QEMU machines and the native initramfs tools
+        run: |
+          sh tests/boot.sh --preflight x86_64
+          sh tests/boot.sh --preflight aarch64
+      - name: Test the host, LLVM targets and native package tools
+        env:
+          KVMNET_TEST_NATIVE: '1'
+        run: sh tests/host.sh
+      - name: Lint workflows
+        run: docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.9 -color
+      - name: Check POSIX shell
+        run: |
+          shellcheck -S error -x -s sh ci/*.sh setup/kvmnet setup/*.sh setup/lib/*.sh \
+            tests/*.sh packaging/deb/* packaging/apk/* packaging/rpm/refresh
+
+  signing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: sh ci/install-signing-tools.sh
+      - name: Sign tiny packages and test all five distribution clients
+        env:
+          KVMNET_TEST_SIGNING: '1'
+        run: python3 -m unittest discover -s tests -p test_signing.py -v
