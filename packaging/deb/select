@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+if [ "$1" = configure ] && [ -f /etc/kvmnet/enabled ]; then
+    kvmnet select
+fi

@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+rm -f /boot/initramfs-kvmnet
+if [ -f /etc/update-extlinux.conf ] && command -v update-extlinux >/dev/null; then
+    update-extlinux
+elif [ -f /boot/grub/grub.cfg ]; then
+    grub-mkconfig -o /boot/grub/grub.cfg
+fi

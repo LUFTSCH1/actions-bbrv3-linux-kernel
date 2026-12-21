@@ -1,0 +1,12 @@
+[Unit]
+Description=Update actions-bbrv3-linux-kernel and retain a distribution fallback
+ConditionPathExists=/etc/kvmnet/enabled
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/kvmnet maintain
+TimeoutStartSec=45min
+Nice=10
+IOSchedulingClass=idle

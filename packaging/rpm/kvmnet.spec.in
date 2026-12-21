@@ -1,0 +1,71 @@
+# The payload is already stripped. Never rewrite kernel modules with userspace BRP.
+%global debug_package %{nil}
+%global __os_install_post %{nil}
+%global _build_id_links none
+%global _binary_payload w6.xzdio
+%global abi @ABI@
+
+Name: @PACKAGE@
+Version: @VERSION@
+Release: @SERIAL@
+License: GPL-2.0-only
+Summary: Linux with Google TCP BBR v3 for KVM guests
+Requires: kvmnet-image-%{abi} = %{version}-%{release}
+Requires: grubby, systemd
+AutoReqProv: no
+
+%description
+Kernel tracking package and boot policy for KVM network servers.
+
+%package -n kvmnet-image-%{abi}
+Summary: KVM guest kernel image and modules
+Requires: kmod, dracut, grubby
+Requires(post): kmod, dracut, grubby
+Requires(preun): grubby
+AutoReqProv: no
+
+%description -n kvmnet-image-%{abi}
+Versioned image and modules for %{abi}.
+
+%install
+mkdir -p "%{buildroot}"
+cp -a "@ROOT@/." "%{buildroot}/"
+cp -a "@META@/." "%{buildroot}/"
+
+%post -n kvmnet-image-%{abi}
+set -eu
+depmod -a %{abi}
+dracut --force --kver %{abi} /boot/initramfs-%{abi}.img
+test -s /boot/initramfs-%{abi}.img
+if ! grubby --info=/boot/vmlinuz-%{abi} 2>/dev/null | grep -q '^kernel='; then
+    grubby --add-kernel=/boot/vmlinuz-%{abi} --initrd=/boot/initramfs-%{abi}.img \
+        --title="actions-bbrv3-linux-kernel %{abi}" --copy-default
+fi
+grubby --info=/boot/vmlinuz-%{abi} | grep -q '^kernel='
+
+%posttrans
+if [ -f /etc/kvmnet/enabled ]; then
+    /usr/sbin/kvmnet select
+fi
+
+%preun -n kvmnet-image-%{abi}
+if [ "$1" -eq 0 ]; then
+    [ "$(uname -r)" != "%{abi}" ] || exit 1
+    grubby --remove-kernel=/boot/vmlinuz-%{abi} || exit 1
+fi
+
+%files
+%defattr(-,root,root,-)
+/usr/sbin/kvmnet
+/usr/lib/kvmnet
+/usr/lib/systemd/system/kvmnet.*
+%config(noreplace) /etc/kernel/install.d/99-kvmnet.install
+
+%files -n kvmnet-image-%{abi}
+%defattr(-,root,root,-)
+/boot/vmlinuz-%{abi}
+/boot/config-%{abi}
+/boot/System.map-%{abi}
+%ghost /boot/initramfs-%{abi}.img
+/usr/lib/modules/%{abi}
+/usr/share/licenses/kvmnet-image-%{abi}

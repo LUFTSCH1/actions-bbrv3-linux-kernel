@@ -1,0 +1,23 @@
+#!/bin/sh
+set -eu
+abi='@ABI@'
+stage='@STAGE@'
+export INITRD=Yes
+export DEB_MAINT_PARAMS="$*"
+case "$stage:$1" in
+    postinst:configure) depmod -a "$abi" ;;
+    prerm:remove)
+        if [ "$(uname -r)" = "$abi" ]; then
+            echo "Refusing to remove running kernel $abi" >&2
+            exit 1
+        fi ;;
+    preinst:install|preinst:upgrade|postrm:remove|postrm:purge) ;;
+    *) exit 0 ;;
+esac
+dir="/etc/kernel/$stage.d"
+if [ -d "$dir" ]; then
+    run-parts --exit-on-error --arg="$abi" --arg="/boot/vmlinuz-$abi" "$dir"
+fi
+if [ "$stage" = postinst ]; then
+    test -s "/boot/initrd.img-$abi"
+fi

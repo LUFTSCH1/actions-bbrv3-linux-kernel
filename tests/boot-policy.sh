@@ -1,0 +1,110 @@
+#!/bin/sh
+# All package manager and boot writes are stubbed.
+set -eu
+lib=setup/lib
+. ./setup/lib/boot.sh
+. ./setup/lib/retain.sh
+die() { echo "$*" >&2; exit 1; }
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+cat > "$tmp/grub" <<'EOF'
+menuentry 'Debian' $menuentry_id_option 'gnulinux-simple-disk' {
+    linux /boot/vmlinuz-7.3.10-190-luft-cloud-bbrv3-0123456789ab root=/dev/vda1
+    initrd /boot/initrd.img-7.3.10-190-luft-cloud-bbrv3-0123456789ab
+}
+submenu 'Advanced options' $menuentry_id_option 'gnulinux-advanced-disk' {
+    menuentry 'Linux 7.3.10' $menuentry_id_option 'new-id' {
+        linux /boot/vmlinuz-7.3.10-190-luft-cloud-bbrv3-0123456789ab root=/dev/vda1
+        initrd /boot/intel-ucode.img /boot/initrd.img-7.3.10-190-luft-cloud-bbrv3-0123456789ab
+    }
+    menuentry 'Old' $menuentry_id_option 'stock-id' {
+        linuxefi /vmlinuz-6.12.10-cloud-amd64
+        initrdefi /initrd.img-6.12.10-cloud-amd64
+    }
+    menuentry 'Incomplete' $menuentry_id_option 'bad' {
+        linux /vmlinuz-test
+        initrd /initrd.img-other
+    }
+}
+menuentry 'Alpine Linux kvmnet' {
+    linux /vmlinuz-kvmnet
+    initrd /initramfs-kvmnet
+}
+EOF
+abi=7.3.10-190-luft-cloud-bbrv3-0123456789ab
+running=$abi
+active=$abi
+[ "$(grub_entry "$abi" "$tmp/grub")" = 'gnulinux-advanced-disk>new-id' ]
+[ "$(grub_entry 6.12.10-cloud-amd64 "$tmp/grub")" = 'gnulinux-advanced-disk>stock-id' ]
+[ "$(grub_entry kvmnet "$tmp/grub")" = 'Alpine Linux kvmnet' ]
+if grub_entry test "$tmp/grub"; then die 'Matched an invalid initrd'; fi
+if grub_entry 7.3.1 "$tmp/grub"; then die 'Matched a kernel prefix'; fi
+
+# Reject replacing a newer pending ABI, mixing vendor flavours, or deleting
+# a running kernel. Do not use a real package manager, even as non-root.
+select_kernel() { [ "$1" = "$abi" ] && [ "$2" = "$fallback" ]; }
+installed_deb() { return 1; }
+dpkg() {
+    case "$1" in
+        --compare-versions) [ "$2" != "$4" ] && [ "$(printf '%s\n%s\n' "$2" "$4" | sort -V | tail -1)" = "$2" ] ;;
+        --no-act) return 0 ;;
+        --purge) printf '%s\n' "$2" >> "$tmp/removed" ;;
+        *) die 'Unexpected invocation' ;;
+    esac
+}
+family=deb
+original=6.12.9-cloud-amd64
+installed="7.3.9-123-luft-cloud-bbrv3-9876543210ab
+$abi
+7.3.10-189-luft-cloud-bbrv3-ffffffffffff
+7.3.10-188-luft-cloud-bbrv3-invalid
+6.12.9-cloud-amd64
+6.12.10-cloud-amd64
+6.12.19-amd64
+7.2.3-rt-cloud-amd64
+6.13.0-rc3-cloud-amd64"
+fallback=$(printf '%s\n' "$installed" | vendor_versions | newest)
+[ "$fallback" = 6.12.10-cloud-amd64 ]
+prune > "$tmp/mock-actions.log"
+[ "$(cat "$tmp/removed")" = 'linux-image-7.3.9-123-luft-cloud-bbrv3-9876543210ab
+linux-image-7.3.10-189-luft-cloud-bbrv3-ffffffffffff
+linux-image-6.12.9-cloud-amd64' ]
+if (remove_version "$fallback") 2>/dev/null; then die 'Erased fallback'; fi
+if (remove_version "$running") 2>/dev/null; then die 'Erased active ABI'; fi
+if (running=$original; prune) 2>/dev/null; then die 'Pruned before boot'; fi
+if (installed="$installed
+7.4.0-222-luft-cloud-bbrv3-123456789abc"; prune) 2>/dev/null; then die 'Pruned with a newer ABI'; fi
+if (installed="$installed
+7.3.10-191-luft-cloud-bbrv3-000000000000"; prune) 2>/dev/null; then die 'Ignored new BBR build'; fi
+if (installed="$installed
+7.3.10-190-luft-cloud-bbrv3-000000000000"; prune) 2>/dev/null; then die 'Ordered by hash'; fi
+if (original=custom; printf '%s\n' "$installed" | vendor_versions | newest); then die 'Guessed flavour'; fi
+
+[ "$(deb_flavour 6.12.57+deb13-cloud-amd64)" = cloud-amd64 ]
+[ "$(deb_flavour 6.8.0-55-generic)" = generic ]
+[ "$(deb_flavour 6.1.0-31-rt-amd64)" = unknown ]
+family=rpm
+original=6.12.0-1.el10.x86_64
+uname() { echo x86_64; }
+vendor=$(printf '%s\n' 6.12.0-12.el10.x86_64 6.12.0-9.el10.x86_64 6.13.0-1.el10.aarch64 |
+    vendor_versions | newest)
+[ "$vendor" = 6.12.0-12.el10.x86_64 ]
+rpm() {
+    case "$1" in
+        -q) return 1 ;;
+        -e) [ "$2" = --test ] || printf '%s\n' "$2" >> "$tmp/rpm-removed" ;;
+        *) die 'Unexpected rpm command' ;;
+    esac
+}
+fallback=$vendor
+installed="$abi
+7.3.10-189-luft-cloud-bbrv3-ffffffffffff
+6.12.0-9.el10.x86_64
+$fallback"
+prune > "$tmp/mock-actions.log"
+[ "$(cat "$tmp/rpm-removed")" = 'kvmnet-image-7.3.10-189-luft-cloud-bbrv3-ffffffffffff
+kernel-core-6.12.0-9.el10.x86_64' ]
+family=apk
+original=6.18.2-0-virt
+[ "$(printf '%s\n' lts virt | vendor_versions | newest)" = virt ]
+echo 'Boot menu and retention tests passed'

@@ -1,0 +1,125 @@
+#!/bin/sh
+# sh setup/install.sh https://luftsch1.github.io/actions-bbrv3-linux-kernel PUBLIC_KEY_SHA256
+set -eu
+export LC_ALL=C
+die() { echo "kvmnet: $*" >&2; exit 1; }
+[ "$(id -u)" = 0 ] || die 'Run as root'
+[ "$#" = 2 ] || die 'Expected repository URL and public key SHA-256'
+base=${1%/}
+case "$base" in
+    https://?*) ;;
+    *) die 'Use an HTTPS repository' ;;
+esac
+case "${base#https://}" in
+    *[!a-zA-Z0-9./_-]*|*..*) die 'Invalid repository URL' ;;
+esac
+[ "${#2}" -eq 64 ] || die 'Expected a 64-digit SHA-256'
+case "$2" in *[!a-fA-F0-9]*) die 'Invalid SHA-256' ;; esac
+case "$(uname -m)" in x86_64|aarch64) ;; *) die 'Unsupported CPU' ;; esac
+if [ -d /sys/firmware/efi ]; then
+    secure=/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c
+    [ -r "$secure" ] || die 'Cannot establish Secure Boot state'
+    [ "$(od -An -t u1 -j4 -N1 "$secure" | tr -d ' ')" = 0 ] || die 'Secure Boot is enabled'
+fi
+[ ! -e /.dockerenv ] && [ ! -d /proc/vz ] || die 'Guest does not own the kernel'
+[ -z "$(find /var/lib/dkms -name dkms.conf -print 2>/dev/null || :)" ] || die 'DKMS detected'
+if command -v dkms >/dev/null && [ -n "$(dkms status)" ]; then die 'DKMS detected'; fi
+[ -d /boot ] && [ -w /boot ] || die 'Mount /boot first'
+awk '$2=="/boot" && $1!~/^#/ { found=1 } END {exit !found}' /etc/fstab &&
+    { grep -q ' /boot ' /proc/mounts || die 'Separate /boot is not mounted'; }
+rootfs=$(awk '$2=="/" {fs=$3} END {print fs}' /proc/mounts)
+# shellcheck disable=SC1091
+. /etc/os-release
+case "$ID" in
+    debian|ubuntu)
+        family=deb
+        [ -s /boot/grub/grub.cfg ] || die 'GRUB 2 required' ;;
+    fedora|rocky)
+        family=rpm
+        command -v grubby >/dev/null || die 'Install grubby first'
+        grubby --default-kernel >/dev/null || die 'Working grubby configuration required' ;;
+    alpine)
+        family=apk
+        apk --version | grep -Eq 'apk-tools 3\.|apk-tools version 3\.' || die 'apk-tools 3 required'
+        [ -s /boot/grub/grub.cfg ] || [ -s /etc/update-extlinux.conf ] || die 'GRUB or Extlinux required'
+        case "$(uname -r)" in
+            *-virt|*-lts) ;;
+            *-luft-cloud-bbrv3-*-kvmnet) [ -s /etc/kvmnet/original ] || die 'Unknown kernel origin' ;;
+            *) die 'Boot linux-virt or linux-lts first' ;;
+        esac
+        [ -s /boot/vmlinuz-virt ] || [ -s /boot/vmlinuz-lts ] || die 'Install linux-virt or linux-lts' ;;
+    *) die "Unsupported distribution $ID" ;;
+esac
+case "$rootfs:$family" in
+    ext[234]:*|xfs:*|btrfs:deb|btrfs:rpm) ;;
+    *) die "Unsupported root filesystem $rootfs" ;;
+esac
+running=$(uname -r)
+if [ "$family" != apk ]; then
+    [ -s "/boot/vmlinuz-$running" ] || die 'No matching local boot image'
+    case "$running" in
+        *-luft-cloud-bbrv3-*) [ -s /etc/kvmnet/family ] || die 'Unknown kernel origin' ;;
+        *)
+            if [ "$family" = deb ]; then
+                dpkg-query -S "/boot/vmlinuz-$running" | grep -q '^linux-image-' || die 'No distribution fallback'
+                [ -s "/boot/initrd.img-$running" ] || die 'Missing fallback initramfs'
+            else
+                rpm -q "kernel-core-$running" >/dev/null || die 'Expected stock kernel-core'
+                [ -s "/boot/initramfs-$running.img" ] || die 'Missing fallback initramfs'
+            fi ;;
+    esac
+fi
+free_kib() { df -Pk "$1" | awk 'END {print $4}'; }
+if [ "$family" = apk ]; then boot=32768; total=65536; else boot=65536; total=163840; fi
+[ "$(free_kib /boot)" -ge "$boot" ] && [ "$(free_kib /)" -ge "$total" ] || die 'Insufficient free space'
+umask 022
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+key=archive.asc
+if [ "$family" = apk ]; then key=kvmnet.ec.pub; fi
+curl -fsSL --proto '=https' --retry 3 "$base/keys/$key" -o "$tmp/key"
+(cd "$tmp" && printf '%s  key\n' "$2" | sha256sum -c -) || die 'Public key SHA-256 mismatch'
+mkdir -p /etc/kvmnet
+if [ ! -s /etc/kvmnet/family ]; then
+    printf '%s\n' "$family" > /etc/kvmnet/family
+    printf '%s\n' "$running" > /etc/kvmnet/original
+fi
+[ "$(cat /etc/kvmnet/family)" = "$family" ] || die 'Distribution mismatch'
+case "$family" in
+    deb)
+        mkdir -p /etc/apt/keyrings
+        install -m 644 "$tmp/key" /etc/apt/keyrings/kvmnet.asc
+        cat > /etc/apt/sources.list.d/kvmnet.sources <<EOF
+Types: deb
+URIs: $base/apt
+Suites: stable
+Components: main
+Architectures: $(dpkg --print-architecture)
+Signed-By: /etc/apt/keyrings/kvmnet.asc
+EOF
+        apt-get update -o APT::Update::Error-Mode=any
+        DEBIAN_FRONTEND=noninteractive apt-get -y --no-remove install linux-luft-cloud-bbrv3 ;;
+    rpm)
+        mkdir -p /etc/pki/rpm-gpg
+        install -m 644 "$tmp/key" /etc/pki/rpm-gpg/KVMNET
+        cat > /etc/yum.repos.d/kvmnet.repo <<EOF
+[kvmnet]
+name=actions-bbrv3-linux-kernel
+baseurl=$base/rpm/\$basearch
+enabled=1
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/KVMNET
+includepkgs=linux-luft-cloud-bbrv3,kvmnet-image-*
+metadata_expire=1h
+EOF
+        dnf -y --refresh install linux-luft-cloud-bbrv3 ;;
+    apk)
+        mkdir -p /etc/apk/keys /etc/apk/repositories.d
+        cp "$tmp/key" "/etc/apk/keys/$key"
+        chmod 644 "/etc/apk/keys/$key"
+        printf 'v3 @kvmnet %s/apk\n' "$base" > /etc/apk/repositories.d/kvmnet.list
+        apk --no-cache add --upgrade linux-luft-cloud-bbrv3@kvmnet ;;
+esac
+/usr/sbin/kvmnet enable
+echo 'Default updated. Reboot from the provider console, then run kvmnet status.'

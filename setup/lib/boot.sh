@@ -1,0 +1,84 @@
+# shellcheck shell=sh
+grub_entry() { awk -v want="$1" -f "$lib/menu.awk" "$2"; }
+
+check_pair() {
+    [ -s "/boot/vmlinuz-$1" ] || die "Missing image $1"
+    case "$family" in
+        deb) initrd=/boot/initrd.img-$1 ;;
+        rpm) initrd=/boot/initramfs-$1.img ;;
+        apk) initrd=/boot/initramfs-$1 ;;
+    esac
+    [ -s "$initrd" ] || die "Missing $initrd"
+}
+
+grub_select() (
+    set -eu
+    dir=/boot/grub
+    hook=/etc/grub.d/09_kvmnet
+    scratch=$(mktemp -d "$dir/kvmnet.XXXXXX")
+    trap 'rm -rf "$scratch"' EXIT
+    grub-mkconfig -o "$scratch/grub.cfg"
+    choice=$(grub_entry "$1" "$scratch/grub.cfg") || die "GRUB has no entry for $1"
+    grub_entry "$2" "$scratch/grub.cfg" >/dev/null || die "No GRUB fallback for $2"
+    if [ -e "$hook" ]; then
+        grep -q '^# Managed by kvmnet$' "$hook" || die "Unexpected owner of $hook"
+        cp -p "$hook" "$scratch/old"
+    fi
+    # A late default in 09_* keeps grub-reboot and all distro menu generators intact.
+    cat > "$hook.new" <<EOF
+#!/bin/sh
+# Managed by kvmnet
+cat <<'GRUB'
+if [ -z "\${boot_once}" ]; then
+    set default='$choice'
+fi
+GRUB
+EOF
+    chmod 755 "$hook.new"
+    mv -f "$hook.new" "$hook"
+    if grub-mkconfig -o "$scratch/final" &&
+        grep -Fq "set default='$choice'" "$scratch/final" &&
+        [ "$(grub_entry "$1" "$scratch/final")" = "$choice" ] &&
+        grub_entry "$2" "$scratch/final" >/dev/null; then
+        mv -f "$scratch/final" "$dir/grub.cfg"
+    else
+        if [ -e "$scratch/old" ]; then cp -p "$scratch/old" "$hook"; else rm -f "$hook"; fi
+        die 'GRUB regeneration failed'
+    fi
+)
+
+extlinux_select() (
+    set -eu
+    file=/etc/update-extlinux.conf
+    backup=$(mktemp)
+    trap 'rm -f "$backup"' EXIT
+    cp -p "$file" "$backup"
+    sed -i '/^default=/d' "$file"
+    printf '\ndefault=%s\n' "$1" >> "$file"
+    if update-extlinux && grep -Eq "^[Dd][Ee][Ff][Aa][Uu][Ll][Tt][[:space:]]+$1([[:space:]]|$)" /boot/extlinux.conf &&
+        grep -Fq "vmlinuz-$2" /boot/extlinux.conf; then
+        exit 0
+    fi
+    cp -p "$backup" "$file"
+    update-extlinux || :
+    die 'Extlinux did not produce both entries'
+)
+
+select_kernel() {
+    check_pair "$1"
+    check_pair "$2"
+    case "$family" in
+        rpm)
+            grubby --info="/boot/vmlinuz-$2" | grep -q '^kernel=' || die 'Missing BLS fallback'
+            grubby --info="/boot/vmlinuz-$1" | grep -q '^kernel=' || die 'Missing BLS entry'
+            grubby --set-default="/boot/vmlinuz-$1"
+            [ "$(grubby --default-kernel)" = "/boot/vmlinuz-$1" ] || die 'BLS default mismatch' ;;
+        apk)
+            if [ -s /etc/update-extlinux.conf ] && command -v update-extlinux >/dev/null; then
+                extlinux_select "$1" "$2"
+            else
+                grub_select "$1" "$2"
+            fi ;;
+        deb) grub_select "$1" "$2" ;;
+    esac
+}

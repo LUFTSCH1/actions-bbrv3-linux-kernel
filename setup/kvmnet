@@ -1,0 +1,74 @@
+#!/bin/sh
+set -eu
+export LC_ALL=C
+die() { echo "kvmnet: $*" >&2; exit 1; }
+lib=/usr/lib/kvmnet
+state=/etc/kvmnet
+# shellcheck source=setup/lib/boot.sh
+. "$lib/boot.sh"
+# shellcheck source=setup/lib/retain.sh
+. "$lib/retain.sh"
+[ "$(id -u)" = 0 ] || die 'Run as root'
+family=$(cat "$state/family")
+original=$(cat "$state/original")
+abi=$(cat "$lib/abi")
+running=$(uname -r)
+active=$abi
+if [ "$family" = apk ]; then active=kvmnet; fi
+installed=$(kernels)
+fallback=$(printf '%s\n' "$installed" | vendor_versions | newest) || die 'No compatible distribution kernel found'
+
+enable_policy() {
+    select_kernel "$active" "$fallback"
+    touch "$state/enabled"
+    if [ "$family" = apk ]; then
+        rc-update add crond default
+        rc-service crond start
+    else
+        systemctl daemon-reload
+        systemctl enable --now kvmnet.timer
+    fi
+}
+
+maintain() {
+    [ -f "$state/enabled" ] || die 'Automatic maintenance is disabled'
+    if [ "$running" != "$abi" ]; then
+        echo "Waiting for verified boot of $abi. Keeping $running and $fallback."
+        return 0
+    fi
+    prune
+    # Leave headroom for the package cache, unpack and a fresh initramfs.
+    if [ "$family" = apk ]; then boot=32768; total=65536; else boot=65536; total=163840; fi
+    [ "$(df -Pk /boot | awk 'END {print $4}')" -ge "$boot" ] &&
+        [ "$(df -Pk / | awk 'END {print $4}')" -ge "$total" ] || die 'Insufficient free space'
+    case "$family" in
+        deb)
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -o APT::Update::Error-Mode=any
+            apt-get -y --no-remove install linux-luft-cloud-bbrv3 ;;
+        rpm) dnf -y --refresh upgrade linux-luft-cloud-bbrv3 ;;
+        apk) apk --no-cache add --upgrade linux-luft-cloud-bbrv3@kvmnet ;;
+    esac
+    echo "Selected $(cat "$lib/abi"). Running $running."
+}
+
+case "${1:-status}" in
+    status)
+        printf 'running=%s\ninstalled=%s\nfallback=%s\n' "$running" "$abi" "$fallback"
+        printf 'tcp_congestion_control=%s\ndefault_qdisc=%s\n' \
+            "$(cat /proc/sys/net/ipv4/tcp_congestion_control)" "$(cat /proc/sys/net/core/default_qdisc)"
+        if [ -f "$state/enabled" ]; then echo 'maintenance=on'; else echo 'maintenance=off'; fi ;;
+    select) select_kernel "$active" "$fallback" ;;
+    enable) enable_policy ;;
+    restore)
+        rm -f "$state/enabled"
+        if [ "$family" != apk ]; then systemctl disable --now kvmnet.timer; fi
+        select_kernel "$fallback" "$fallback"
+        echo "Reboot into $fallback before removing packages." ;;
+    prune|maintain)
+        [ -f "$state/enabled" ] || die 'Policy disabled'
+        mkdir /run/kvmnet.lock 2>/dev/null || die 'Maintenance in progress'
+        trap 'rmdir /run/kvmnet.lock' EXIT
+        "$1" ;;
+    *) die 'Usage: kvmnet [status|enable|select|prune|maintain|restore]' ;;
+esac
