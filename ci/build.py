@@ -60,7 +60,7 @@ def unpack(src: Path, tree: Path, plan: SourceManifest) -> None:
         raise ValueError("The applied TCP implementation differs from the prepared tree")
 
 
-def tune_network(tree: Path, flags: Mapping[str, str]) -> None:
+def tune_network(tree: Path, flags: Mapping[str, str], default_level: str) -> None:
     # Append to upstream per-object flags in the disposable tree. Never override
     # architecture flags, sanitizer exclusions or the global Kbuild optimization.
     for source, level in flags.items():
@@ -68,8 +68,9 @@ def tune_network(tree: Path, flags: Mapping[str, str]) -> None:
         makefile: Path = path.parent / "Makefile"
         if not path.is_file() or not makefile.is_file():
             raise ValueError(f"Network build target changed: {source}")
-        with makefile.open("a") as stream:
-            stream.write(f"\nCFLAGS_{path.stem}.o += {level}\n")
+        with makefile.open("a", encoding="utf-8", newline="\n") as stream:
+            stream.write(f"\nCFLAGS_REMOVE_{path.stem}.o += {default_level}\n")
+            stream.write(f"CFLAGS_{path.stem}.o += {level}\n")
 
 
 def check_network_commands(tree: Path, flags: Mapping[str, str]) -> None:
@@ -126,7 +127,9 @@ def build(
     def make(*args: str) -> None:
         subprocess.run(["make", "-C", tree, *args], env=env, check=True)
 
-    make("alldefconfig")
+    # Surface upstream renames and changed dependencies without making every
+    # optional symbol a release blocker. Check the resolved guest ABI below.
+    make("KCONFIG_WARN_UNKNOWN_SYMBOLS=1", "KCONFIG_WARN_CHANGED_INPUT=1", "alldefconfig")
     config: Path = tree / ".config"
     toolchain: Toolchain = check_config(config.read_text(), arch, fmt, plan["bbr"], version)
     print("Kernel toolchain:", toolchain, flush=True)
@@ -139,7 +142,7 @@ def build(
         make(jobs, *(str(Path(src).with_suffix(".o")) for src in flags))
         check_network_commands(tree, dict.fromkeys(flags, "-Os"))
         baseline = network_text_sizes(tree, tools, flags)
-    tune_network(tree, flags)
+    tune_network(tree, flags, toolchain["optimization"])
     make(jobs, Path(filename).name, "modules")
     check_network_commands(tree, flags)
     if baseline is not None:
@@ -203,7 +206,17 @@ def main() -> None:
     abi: str = kernel_abi(plan, fmt)
     ram: int = 192 if fmt == "apk" else 512
     subprocess.run(
-        ["sh", "tests/boot.sh", image, arch, str(ram), abi, plan["bbr"]["name"], dest / "boot.log"],
+        [
+            "sh",
+            "tests/boot.sh",
+            image,
+            arch,
+            str(ram),
+            abi,
+            plan["bbr"]["name"],
+            dest / "boot.log",
+            root / "lib/modules" / abi,
+        ],
         check=True,
     )
     samples: dict[str, dict[str, int]] = boot_samples(dest, arch, abi, plan["bbr"]["name"])

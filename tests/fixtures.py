@@ -41,11 +41,19 @@ MEMORY: Final[dict[str, int]] = {
 
 def generated_config(arch: Arch, fmt: PackageFormat, name: str = "bbr3") -> str:
     version: int = 230108
-    implicit: str = ""
+    # Selected by Kconfig dependencies, not configurable in fragments.
+    selected: list[str] = [
+        "SECCOMP_FILTER",
+        "BPF_EVENTS",
+        "XPS",
+        "INET_TCP_DIAG",
+        "NFT_REJECT_INET",
+    ]
     if arch == "x86_64":
-        implicit = "CONFIG_PARAVIRT_CLOCK=y\n"
-        for algo in ("AES", "GF128HASH", "SHA256", "SHA512", "CHACHA", "POLY1305"):
-            implicit += f"CONFIG_CRYPTO_LIB_{algo}_ARCH=y\n"
+        selected.append("PARAVIRT_CLOCK")
+    for algo in ("AES", "GF128HASH", "SHA256", "SHA512", "CHACHA", "POLY1305"):
+        selected.append(f"CRYPTO_LIB_{algo}_ARCH")
+    implicit: str = "".join(f"CONFIG_{symbol}=y\n" for symbol in selected)
     return (
         CONFIGS[arch, fmt]
         + implicit

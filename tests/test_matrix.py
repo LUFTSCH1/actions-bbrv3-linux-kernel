@@ -43,7 +43,15 @@ class ConfigTests(unittest.TestCase):
                     self.assertEqual(info["clang"], LLVM_VERSION)
                     self.assertEqual(info["optimization"], "-Os" if fmt == "apk" else "-O2")
                     self.assertEqual(info["lto"], "none" if fmt == "apk" else "thin")
-                    for key in ("NFT_FLOW_OFFLOAD", "VIRTIO_BLK", "BPF_JIT", "IPV6"):
+                    for key in (
+                        "NFT_FLOW_OFFLOAD",
+                        "VIRTIO_BLK",
+                        "BPF_JIT",
+                        "IPV6",
+                        "PARAVIRT_TIME_ACCOUNTING",
+                        "CRYPTO_LIB_AES_ARCH",
+                        "NO_HZ_IDLE",
+                    ):
                         broken: str = base.replace(f"CONFIG_{key}=y", f"CONFIG_{key}=n")
                         with self.assertRaisesRegex(ValueError, key):
                             check_config(broken, arch, fmt, BBR, LLVM_VERSION)
@@ -71,6 +79,18 @@ class ConfigTests(unittest.TestCase):
                 config.replace("NATIVE_CPU=n", "NATIVE_CPU=y"), "x86_64", "apk", BBR3, LLVM_VERSION
             )
 
+    def test_arm64_crypto_and_module_signing(self) -> None:
+        config: str = generated_config("aarch64", "rpm")
+        for key in (
+            "MODULE_SIG_KEY_TYPE_ECDSA",
+            "CRYPTO_AES_ARM64_CE_BLK",
+            "CRYPTO_GHASH_ARM64_CE",
+        ):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
+                check_config(
+                    config.replace(f"{key}=y", f"{key}=n"), "aarch64", "rpm", BBR3, LLVM_VERSION
+                )
+
     def test_per_file_optimization_and_effective_kbuild_flags(self) -> None:
         for bbr in (BBR, BBR3):
             for fmt in FORMATS:
@@ -92,15 +112,17 @@ class ConfigTests(unittest.TestCase):
                         path.parent.mkdir(parents=True)
                         path.touch()
                         (path.parent / "Makefile").write_text("ccflags-y += -Wall\n")
-                    build.tune_network(tree, flags)
+                    default: str = "-Os" if fmt == "apk" else "-O2"
+                    build.tune_network(tree, flags, default)
                     for source in flags:
                         path = tree / source
                         self.assertEqual(
                             (path.parent / "Makefile").read_text(),
-                            f"ccflags-y += -Wall\n\nCFLAGS_{path.stem}.o += {level}\n",
+                            f"ccflags-y += -Wall\n\nCFLAGS_REMOVE_{path.stem}.o += {default}\n"
+                            f"CFLAGS_{path.stem}.o += {level}\n",
                         )
                         record: Path = path.with_name(f".{path.stem}.o.cmd")
-                        command: str = f"savedcmd_{path.stem}.o := clang -march=x86-64 -Os {level}"
+                        command: str = f"savedcmd_{path.stem}.o := clang -march=x86-64 {level}"
                         record.write_text(f"{command} -c {source}; objtool --link\n")
                     build.check_network_commands(tree, flags)
                     for bad in (command + " -Os", command.replace("x86-64", "native")):

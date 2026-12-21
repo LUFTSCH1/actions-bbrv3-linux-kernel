@@ -8,6 +8,7 @@ if [ "${1-}" = --check-tools ]; then
     version=$("$tc" -V 2>&1)
     echo "$version" | grep -F iproute2
     /bin/nft --version
+    /bin/insmod --help >/dev/null
     exit 0
 fi
 
@@ -70,7 +71,16 @@ table inet relay {
 RULES
 /bin/nft -n list ruleset
 stage=memory
-grep -E '^(MemTotal|MemAvailable|Slab|SUnreclaim|KernelStack|PageTables):' /proc/meminfo
+grep -E '^(MemTotal|MemAvailable|Slab|SUnreclaim|KernelStack|PageTables|Percpu):' /proc/meminfo
+# Keep the default fq memory sample independent of optional schedulers.
+stage=modules
+for driver in sch_pie sch_fq_pie; do
+    /bin/insmod "/$driver.ko"
+    taint=$(cat "/sys/module/$driver/taint")
+    case "$taint" in *E*) echo "Unverified signature on $driver" >&2; exit 1 ;; esac
+done
+"$tc" qdisc replace dev eth0 root fq_pie
+"$tc" qdisc show dev eth0
 trap - EXIT
 echo "KVMNET-OK $(uname -r) $(cat /cc)"
 poweroff -f

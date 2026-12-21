@@ -1,6 +1,6 @@
 # 内核配置与验证
 
-每个架构分别编译 deb、rpm、apk 三个配置。`make alldefconfig` 读取项目片段，随后按生成的 `.config` 核对必要功能。这样构建机上的硬件、已加载模块和 CPU 型号不会决定客户机支持哪些设备。
+每个架构分别构建 DEB、RPM 和 APK。[Kconfig](https://docs.kernel.org/kbuild/kconfig.html) 通过 `KCONFIG_ALLCONFIG` 和 `make alldefconfig` 合成配置。未知选项和被依赖关系改写的值会出现在日志中。构建程序根据最终 `.config` 判断关键能力是否齐全。
 
 | 范围 | 保留内容 | 取舍 |
 | --- | --- | --- |
@@ -8,10 +8,17 @@
 | 文件系统 | ext4、XFS、VFAT、tmpfs、overlay、FUSE、设备映射、dm-crypt | deb 与 rpm 另有 Btrfs、MD RAID 和 SquashFS |
 | 网络 | IPv4、IPv6、策略路由、TCP BBR v3、CUBIC、fq、fq_codel、CAKE、TUN、WireGuard、VLAN、桥接、veth | 数据包队列与额外隧道尽量按需加载 |
 | 转发与观测 | nftables inet、DNAT、SNAT、TPROXY、flowtable、tc、eBPF、BTF、XDP、cgroup 与网络命名空间 | 不写入防火墙和转发策略，保留管理员原有配置 |
-| 内存 | 空闲无时钟、swap、zram、VirtIO 内存气球 | 不自动划分交换空间，不统一扩大 TCP 缓冲区或 conntrack 表 |
+| 内存 | 空闲时停止调度时钟、swap、zram、VirtIO 内存气球 | 不自动划分交换空间，不统一扩大 TCP 缓冲区或 conntrack 表 |
 | 安全 | seccomp、命名空间、审计、LSM | deb 使用 AppArmor，rpm 使用 SELinux。apk 不包含这两个大型策略模块 |
 
 [通用配置](../config/guest.config) · [网络配置](../config/network.config) · [x86_64](../config/x86_64.config) · [aarch64](../config/aarch64.config) · [常规配置](../config/host.config) · [小内存配置](../config/apk.config) · [构建检查](../ci/validation.py)
+
+## 裁剪依据
+
+- 以 Linux 的 [KVM 客户机配置](https://github.com/torvalds/linux/blob/v7.4/kernel/configs/kvm_guest.config) 为启动参考，结合 [systemd 的内核要求](https://github.com/systemd/systemd/blob/main/README) 和 Alpine 的 [amd64](https://github.com/alpinelinux/aports/blob/master/main/linux-lts/virt.x86_64.config)、[arm64](https://github.com/alpinelinux/aports/blob/master/main/linux-lts/virt.aarch64.config) 虚拟机配置。目标是从本地磁盘启动的无头 KVM，省去 9p 根文件系统、虚拟 GPU 和宿主机虚拟化功能。
+- 保留 ACPI 电源按钮和虚拟 PMU，amd64 还保留 CPU 热插拔。去掉电池、交流电源、风扇、温区驱动以及 ACPI、PnP 的调试输出。amd64 另去掉物理封装能耗、空闲状态、uncore 计数器驱动和 FPU 调试检查。保留 `perf`、动态 ftrace 和 eBPF。
+- 两种架构使用 250 Hz、[空闲时停止调度时钟](https://docs.kernel.org/timers/no_hz.html)和[调度器控制的抢占](https://github.com/torvalds/linux/blob/v7.4/kernel/Kconfig.preempt)。Linux 7.4 的 x86_64 和 arm64 默认选择 `PREEMPT_LAZY`。保留 [x86](https://docs.kernel.org/virt/kvm/x86/msr.html) 和 [arm64](https://docs.kernel.org/virt/kvm/arm/pvtime.html) 的被抢占时间记账，实际数据取决于宿主机提供的接口。
+- DEB 和 RPM 的 Lockdown 会选中模块签名。Kbuild 在 `modules_install` 时先剥离调试信息，再用本次构建的 [ECDSA P-384 密钥](https://docs.kernel.org/admin-guide/module-signing.html)和 SHA-384 签署模块。APK 配置关闭内核模块签名。三类软件包和仓库仍按[发布签名方案](signing.md)验证。
 
 ## 编译器与内存
 
@@ -28,7 +35,7 @@ CPU 指令集基线不随构建机变化。ARM64 采用 4 KiB 页。内核保留
 
 ### amd64 网络路径
 
-参考 [CachyOS 的内核编译选项](https://github.com/CachyOS/linux-cachyos/blob/master/linux-cachyos/PKGBUILD)，只对三个文件提高优化级别。DEB 和 RPM 从 `-O2` 提到 `-O3`，Alpine 从 `-Os` 提到 `-O2`。aarch64 保持全局设置。
+[CachyOS](https://github.com/CachyOS/linux-cachyos/blob/master/linux-cachyos/PKGBUILD) 提供全局 `-O3`、高时钟频率和完全抢占等选项。本项目只对三个网络文件提高优化级别。这是待实测的性能取舍，Linux 上游没有针对小型 KVM 推荐这组组合。DEB 和 RPM 从 `-O2` 提到 `-O3`，Alpine 从 `-Os` 提到 `-O2`。aarch64 保持全局设置。
 
 | 文件 | 适用负载 |
 | --- | --- |
@@ -36,7 +43,7 @@ CPU 指令集基线不随构建机变化。ARM64 采用 4 KiB 页。内核保留
 | `net/netfilter/nf_flow_table_ip.c` | 启用 nftables flowtable 的 IPv4 和 IPv6 转发 |
 | `net/ipv4/tcp_bbr3.c` 或 `tcp_bbr.c` | 使用 Google BBR v3 的本机 TCP 发送端 |
 
-[构建程序](../ci/build.py)在解包后的临时目录中追加 [Kbuild 逐文件选项](https://docs.kernel.org/kbuild/makefiles.html#compilation-flags)，保留上游已有选项。按 Kbuild 记录的实际命令检查最终优化级别和 `-march=x86-64`。这些设置由项目构建脚本管理，单独重放 `bbr.patch` 不会启用它们。
+[构建程序](../ci/build.py)在解包后的临时目录中追加 [Kbuild 逐文件选项](https://docs.kernel.org/kbuild/makefiles.html#compilation-flags)，用 `CFLAGS_REMOVE_<文件>.o` 移除全局优化级别，再用 `CFLAGS_<文件>.o` 设定目标级别，保留其余上游选项。按 Kbuild 记录的实际命令检查最终优化级别和 `-march=x86-64`。这些设置由项目构建脚本管理，单独重放 `bbr.patch` 不会启用它们。
 
 - [QEMU 的 CPU 模型](https://www.qemu.org/docs/master/system/i386/cpu.html)可能隐藏宿主机指令。保留通用 x86-64 基线，避免全局启用 `-march=native`、x86-64-v3 或 AVX2。检查内核选中的 AES、GF128、SHA-2、ChaCha 和 Poly1305 架构实现，由内核按客户机可见特性选择。用户态程序仍需自行支持相应指令。
 - [KVM 半虚拟化](https://github.com/torvalds/linux/blob/master/arch/x86/Kconfig)支持等待锁时让出 vCPU，并在调度时计入宿主机占用的时间。前者主要影响多 vCPU 竞争，后者有少量记账开销。实际效果取决于宿主机暴露的 KVM 能力和争用情况。
@@ -49,7 +56,7 @@ CPU 指令集基线不随构建机变化。ARM64 采用 4 KiB 页。内核保留
 - `toolchain` 中的版本、全局优化和 LTO 模式取自最终 Kconfig。`network_cflags` 列出逐文件覆盖项。
 - `sections_bytes` 记录 `vmlinux` 的主要 ELF 节。`image_bytes` 是启动镜像大小，`payload_bytes` 是打包前的文件总量。这些值不能直接换算成运行时内存。
 - amd64 Alpine 的 `network_text_bytes` 对比同一份源码和配置下三个目标文件的 `.text` 与 `.text.*` 节，`delta` 是 `-O2` 总字节数减去 `-Os` 总字节数。ThinLTO 此时生成的是 LLVM 位码，常规包只比较最终镜像。
-- `boot_memory_kib` 取自双 vCPU 来宾完成网络检查后的 `/proc/meminfo`，包含可用内存、Slab、内核栈和页表。amd64 的 `qemu64_memory_kib` 另记单 vCPU 兼容性测试。测试用 initramfs 仍驻留在内存中。比较时保持架构、配置、来宾内存和采样时机一致。
+- `boot_memory_kib` 取自双 vCPU 来宾完成网络检查后的 `/proc/meminfo`，包含可用内存、Slab、内核栈、页表和每 CPU 分配量。amd64 的 `qemu64_memory_kib` 另记单 vCPU 兼容性测试。测试用 initramfs 仍驻留在内存中。比较时保持架构、配置、来宾内存和采样时机一致。
 
 评估编译器变更时，在同一台 KVM 上交替引导相同 Linux 与 BBR 提交的两套内核。固定 vCPU、网卡队列、MTU、RTT 和并发度，分别记录本机 TCP 吞吐、转发 PPS、P99 延迟、软中断 CPU 时间和负载下的最低 `MemAvailable`。重复多轮，报告中位数与波动范围。QEMU TCG 仅用于功能验证。
 
@@ -75,7 +82,7 @@ ss -tin
 ## 验证层次
 
 1. 构建程序检查源码中的 BBR v3 版本、注册名称、Kbuild 目标、默认算法与实际内核版本。关键功能缺失即失败。
-2. [启动测试](../tests/boot.sh) 在 QEMU TCG 中以 512 MiB 或 192 MiB 引导生成的镜像和小型 initramfs，检查 VirtIO 设备、BTF、TUN、双栈 TCP 收发及 nftables 转发规则。使用 iproute2 的 `tc` 设置并回读 `eth0` 的根队列，确认 `fq` 生效。`boot.log` 保存该时刻的内存数据。amd64 还要用单 vCPU 的 `qemu64` 模型重跑整套检查，`boot-qemu64.log` 须显示未暴露 AES、AVX 和 AVX2。
+2. [启动测试](../tests/boot.sh) 在 QEMU TCG 中以 512 MiB 或 192 MiB 引导生成的镜像和小型 initramfs，检查 VirtIO 设备、BTF、TUN、双栈 TCP 收发及 nftables 转发规则。使用 iproute2 的 `tc` 设置并回读 `eth0` 的根队列，确认 `fq` 生效。采集内存数据后，从打包目录取出 `sch_pie` 和 `sch_fq_pie` 模块依次加载，检查[模块签名异常标记](https://docs.kernel.org/admin-guide/tainted-kernels.html)，再切换到 `fq_pie`。结果保存在 `boot.log`。amd64 还要用单 vCPU 的 `qemu64` 模型重跑整套检查，`boot-qemu64.log` 须显示未暴露 AES、AVX 和 AVX2。
 3. [仓库测试](../tests/repositories.sh) 在五个发行版的容器内读取签名索引并检查各架构的包。它不会修改容器引导项。
 4. 推广前在同类备用 VPS 上完成一次安装、重启、再次升级和手动回退。记录服务正常运行时的可用内存、磁盘峰值、吞吐、重传和高分位延迟。使用相同的路由、带宽、RTT 和并发数与原厂内核比较。
 
