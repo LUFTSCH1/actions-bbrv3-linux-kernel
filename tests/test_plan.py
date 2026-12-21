@@ -14,27 +14,21 @@ SHA: Final[str] = "a" * 40
 
 
 class Planning(unittest.TestCase):
-    def test_highest_live_stable(self) -> None:
-        rows: list[tuple[str, str]] = [
-            ("stable", "7.3.9"),
-            ("stable", "7.3.10"),
-            ("mainline", "7.4-rc7"),
-            ("longterm", "8.3.1"),
-            ("stable", "7.5-rc1"),
+    def test_no_fallback_when_latest_stable_is_missing(self) -> None:
+        releases: list[dict[str, str]] = [
+            {"moniker": "stable", "version": "7.3.10"},
+            {"moniker": "longterm", "version": "6.18.70"},
         ]
-        releases: list[dict[str, object]] = [dict(moniker=name, version=ver) for name, ver in rows]
-        releases.append(dict(moniker="stable", version="7.8", iseol=True))
-        self.assertEqual(stable({"releases": releases}), "7.3.10")
-        self.assertEqual(version_key("7.4"), (7, 4, 0))
-        with self.assertRaises(ValueError):
-            stable({"releases": []})
+        with self.assertRaisesRegex(ValueError, "latest_stable"):
+            stable({"releases": releases})
+        with self.assertRaisesRegex(ValueError, "latest_stable"):
+            stable({"releases": releases, "latest_stable": {}})
 
     def test_final_mainline_requires_kernel_org_recommendation(self) -> None:
         releases: list[dict[str, object]] = [
             {"moniker": "mainline", "version": "7.4", "iseol": False},
             {"moniker": "stable", "version": "7.3.10", "iseol": False},
         ]
-        self.assertEqual(stable({"releases": releases}), "7.3.10")
         selected: str = stable({"releases": releases, "latest_stable": {"version": "7.4"}})
         self.assertEqual(selected, "7.4")
         self.assertEqual(plan(selected, {"v3": SHA}, "recipe", None, 1)["version"], "7.4.0")
@@ -43,6 +37,17 @@ class Planning(unittest.TestCase):
         self.assertEqual(
             stable({"releases": releases, "latest_stable": {"version": "7.4.1"}}), "7.4.1"
         )
+
+    def test_lts_updates_do_not_trigger_a_build(self) -> None:
+        lts: dict[str, str] = {"moniker": "longterm", "version": "6.18.70"}
+        feed: dict[str, object] = {
+            "latest_stable": {"version": "7.4.1"},
+            "releases": [lts, {"moniker": "stable", "version": "7.4.1"}],
+        }
+        first: Plan = plan(stable(feed), {"v3": SHA}, "recipe", None, 100)
+        previous: PreviousRelease = (first["version"], first["serial"], first["identity"])
+        lts["version"] = "6.18.71"
+        self.assertIsNone(plan(stable(feed), {"v3": SHA}, "recipe", previous, 101))
 
     def test_distrust_inconsistent_kernel_org_recommendations(self) -> None:
         releases: list[dict[str, object]] = [

@@ -74,7 +74,7 @@ gh variable set ENABLE_RELEASES --repo "$REPO" --body true
 ## 更新规则
 
 - 官方 Actions 跟踪维护者的[主版本标签](https://docs.github.com/en/actions/how-tos/create-and-publish-actions/release-and-maintain-actions)。同一主版本可随标签更新。标签可移动，[安全性与固定提交不同](https://docs.github.com/en/actions/reference/security/secure-use)。依赖主版本升级由 Dependabot 提议，签名凭据只传给正式签名步骤。
-- [检测](../ci/plan.py) 核对 [kernel.org](https://www.kernel.org/releases.json) 的 `latest_stable.version` 与版本明细。数字版 `mainline` 只有被明确列为 `latest_stable` 时才入选。缺少推荐字段时只选最高的 `stable`。排除 RC、EOL 和 `longterm`。推荐与明细不一致或将发生降级时停止。源码版本 `7.4` 对应包版本 `7.4.0`。
+- [检测程序](../ci/plan.py) 只跟踪 [kernel.org](https://www.kernel.org/releases.json) 的 `latest_stable.version`。新发布的正式版即使仍标为 `mainline` 也会入选。LTS 和 RC 的更新不会触发构建。字段缺失、版本无效、明细不符或版本回退时，停止本轮发布，等待下次轮询。源码版本 `7.4` 对应包版本 `7.4.0`。
 - 跟踪 [Google 的 `v3`](https://github.com/google/bbr/blob/v3/README.md) 与最新的日期分支或标签。识别 `bbr-v3-YYYY-MM-DD-NN` 和 `bbrv3-YYYY-MM-DD` 两种命名，同日按序号排序。同名分支和标签指向不同提交时两者都参与检测。剥离附注标签后，先在已获取的历史中排除其他候选的祖先，再按提交时间选择。旧日期分支和实验分支不参与检测。
 - 受监测的 Google 引用、Linux 版本或构建配方变化会触发构建。配方覆盖 `ci/`、`config/`、`packaging/`、`patches/`、`setup/` 和发布工作流。版本附加递增秒级修订号，同一个 Linux 版本换补丁也会更新 ABI。`force=true` 可重新构建相同输入。
 - 仅在确定要构建时[解析 LLVM](../ci/llvm.py)。以 [LLVM 最新正式发布](https://github.com/llvm/llvm-project/releases/latest)为准，自动跟进新主版本，排除草稿、RC 和开发快照。在 [LLVM 官方源](https://apt.llvm.org/)中，选择 Ubuntu 24.04 的 amd64 与 arm64 均提供 Clang、LLD 和 LLVM 的最新共同修订号。六个任务按清单安装。若软件源未同步或构建中途撤下该版本，本次停止，下次调度重新检查。LLVM 更新本身不触发构建。

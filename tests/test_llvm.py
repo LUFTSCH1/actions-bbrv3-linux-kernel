@@ -111,7 +111,10 @@ class Toolchain(unittest.TestCase):
             ("7.3.10", "b" * 40, False, True),
             ("7.3.10", tip, True, True),
         ):
-            feed: dict[str, object] = {"releases": [{"moniker": "stable", "version": linux}]}
+            feed: dict[str, object] = {
+                "latest_stable": {"version": linux},
+                "releases": [{"moniker": "stable", "version": linux}],
+            }
             args: list[str] = ["ci.plan", "--publish"] + (["--force"] if force else [])
             with (
                 self.subTest(linux=linux, head=head, force=force),

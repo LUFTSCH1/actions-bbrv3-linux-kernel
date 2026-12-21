@@ -42,32 +42,25 @@ def version_key(value: str) -> tuple[int, int, int]:
 
 
 def stable(feed: Mapping[str, object]) -> str:
-    releases: object = feed.get("releases")
-    if not isinstance(releases, list):
-        raise ValueError("Expected a kernel.org release list")
+    """Follow kernel.org's latest stable release without falling back to another series."""
     latest: object = feed.get("latest_stable")
-    recommended: object = latest.get("version") if isinstance(latest, dict) else None
-    if "latest_stable" in feed and not isinstance(recommended, str):
-        raise ValueError("Malformed kernel.org latest_stable")
+    version: object = latest.get("version") if isinstance(latest, dict) else None
+    if not isinstance(version, str) or not VERSION.fullmatch(version):
+        raise ValueError("Missing or invalid kernel.org latest_stable.version")
 
-    versions: list[str] = []
-    for row in releases:
-        if not isinstance(row, dict) or not isinstance(row.get("version"), str):
-            raise ValueError("Malformed kernel.org release")
-        version: str = row["version"]
-        if row.get("iseol") or not VERSION.fullmatch(version):
-            continue
-        # A final x.y release can still be labelled mainline until the next cycle.
-        if row.get("moniker") == "stable" or (
-            row.get("moniker") == "mainline" and version == recommended
-        ):
-            versions.append(version)
-    if not versions:
-        raise ValueError("kernel.org reported no stable release")
-    newest: str = max(versions, key=version_key)
-    if recommended is not None and newest != recommended:
-        raise ValueError("kernel.org latest_stable disagrees with the release list")
-    return newest
+    # A final x.y can still be labelled mainline until the next cycle.
+    releases: object = feed.get("releases")
+    if isinstance(releases, list) and any(
+        isinstance(row, dict)
+        and row.get("version") == version
+        and row.get("moniker") in ("stable", "mainline")
+        and not row.get("iseol")
+        for row in releases
+    ):
+        return version
+    raise ValueError(
+        f"kernel.org latest_stable {version} is not an active stable or mainline release"
+    )
 
 
 def google_refs(output: str) -> dict[str, str]:
