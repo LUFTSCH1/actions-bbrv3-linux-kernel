@@ -23,7 +23,7 @@ GOOGLE: Final[str] = "https://github.com/google/bbr.git"
 KERNEL: Final[str] = "https://www.kernel.org/releases.json"
 GIT_OID: Final[re.Pattern[str]] = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 VERSION: Final[re.Pattern[str]] = re.compile(r"[1-9]\d*\.\d+(?:\.\d+)?")
-DATED: Final[re.Pattern[str]] = re.compile(r"bbr-v3-\d{4}-\d{2}-\d{2}-\d+")
+DATED: Final[re.Pattern[str]] = re.compile(r"bbr-?v3-(\d{4}-\d{2}-\d{2})(?:-(\d+))?")
 
 
 def read_json(url: str, **headers: str) -> dict[str, object]:
@@ -73,28 +73,32 @@ def stable(feed: Mapping[str, object]) -> str:
 def google_refs(output: str) -> dict[str, str]:
     heads: dict[str, str] = {}
     tags: dict[str, str] = {}
+    dated: dict[str, tuple[str, int]] = {}
     for line in output.splitlines():
         sha, ref = line.split()
         tag: bool = ref.startswith("refs/tags/")
         name: str = ref.removeprefix("refs/heads/").removeprefix("refs/tags/").removesuffix("^{}")
-        if name == "v3" or DATED.fullmatch(name):
-            if not GIT_OID.fullmatch(sha):
-                raise ValueError("Unexpected Git object ID")
-            if tag:
-                if ref.endswith("^{}") or name not in tags:
-                    tags[name] = sha
-            else:
-                heads[name] = sha
+        match: re.Match[str] | None = DATED.fullmatch(name)
+        if match:
+            dated[name] = (match[1], int(match[2] or 0))
+        elif name != "v3" or tag:
+            continue
+        if tag:
+            if ref.endswith("^{}") or name not in tags:
+                tags[name] = sha
+        else:
+            heads[name] = sha
     if "v3" not in heads:
         raise ValueError("Missing Google BBR v3 branch")
     result: dict[str, str] = {"v3": heads.pop("v3")}
-    dated: set[str] = heads.keys() | (tags.keys() - {"v3"})
     if dated:
-        latest: str = max(dated, key=lambda v: (tuple(map(int, v.split("-")[2:])), v))
+        latest: str = max(dated, key=lambda v: (dated[v], v))
         result[latest] = heads[latest] if latest in heads else tags[latest]
         # A branch and tag can share a name. Track both if their commits diverge.
         if latest in tags and tags[latest] != result[latest]:
             result[f"refs/tags/{latest}"] = tags[latest]
+    if not all(GIT_OID.fullmatch(oid) for oid in result.values()):
+        raise ValueError("Unexpected Git object ID")
     return result
 
 
@@ -205,7 +209,7 @@ def main() -> None:
     project: Checkout = checkout()
     linux: str = stable(read_json(KERNEL))
     refs: str = subprocess.check_output(
-        ["git", "ls-remote", GOOGLE, "refs/heads/v3", "refs/heads/bbr-v3-*", "refs/tags/bbr-v3-*"],
+        ["git", "ls-remote", GOOGLE, "refs/heads/v3", "refs/heads/bbr*v3-*", "refs/tags/bbr*v3-*"],
         text=True,
         timeout=90,
     )

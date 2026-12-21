@@ -75,7 +75,7 @@ gh variable set ENABLE_RELEASES --repo "$REPO" --body true
 
 - 官方 Actions 跟踪维护者的[主版本标签](https://docs.github.com/en/actions/how-tos/create-and-publish-actions/release-and-maintain-actions)。同一主版本可随标签更新。标签可移动，[安全性与固定提交不同](https://docs.github.com/en/actions/reference/security/secure-use)。依赖主版本升级由 Dependabot 提议，签名凭据只传给正式签名步骤。
 - [检测](../ci/plan.py) 核对 [kernel.org](https://www.kernel.org/releases.json) 的 `latest_stable.version` 与版本明细。数字版 `mainline` 只有被明确列为 `latest_stable` 时才入选。缺少推荐字段时只选最高的 `stable`。排除 RC、EOL 和 `longterm`。推荐与明细不一致或将发生降级时停止。源码版本 `7.4` 对应包版本 `7.4.0`。
-- 跟踪 [Google 的 `v3`](https://github.com/google/bbr/blob/v3/README.md) 与最新的 `bbr-v3-YYYY-MM-DD-NN` 分支或标签。同名分支和标签指向不同提交时两者都参与检测。剥离附注标签后，先在已获取的历史中排除其他候选的祖先，再按提交时间选择。旧日期分支和实验分支不参与检测。
+- 跟踪 [Google 的 `v3`](https://github.com/google/bbr/blob/v3/README.md) 与最新的日期分支或标签。识别 `bbr-v3-YYYY-MM-DD-NN` 和 `bbrv3-YYYY-MM-DD` 两种命名，同日按序号排序。同名分支和标签指向不同提交时两者都参与检测。剥离附注标签后，先在已获取的历史中排除其他候选的祖先，再按提交时间选择。旧日期分支和实验分支不参与检测。
 - 受监测的 Google 引用、Linux 版本或构建配方变化会触发构建。配方覆盖 `ci/`、`config/`、`packaging/`、`patches/`、`setup/` 和发布工作流。版本附加递增秒级修订号，同一个 Linux 版本换补丁也会更新 ABI。`force=true` 可重新构建相同输入。
 - 仅在确定要构建时[解析 LLVM](../ci/llvm.py)。以 [LLVM 最新正式发布](https://github.com/llvm/llvm-project/releases/latest)为准，自动跟进新主版本，排除草稿、RC 和开发快照。在 [LLVM 官方源](https://apt.llvm.org/)中，选择 Ubuntu 24.04 的 amd64 与 arm64 均提供 Clang、LLD 和 LLVM 的最新共同修订号。六个任务按清单安装。若软件源未同步或构建中途撤下该版本，本次停止，下次调度重新检查。LLVM 更新本身不触发构建。
 - [准备源码](../ci/source.py) 按 [kernel.org 签名说明](https://www.kernel.org/signature.html) 验证解压后的 tar，校验签名者完整主密钥指纹。通过 HTTPS 获取 Google 仓库，按完整提交 ID 固定版本，并验证[补丁基线](#补丁基线)可从目标 Linux 标签追溯。Google 提交不强制验证 GPG 签名。
@@ -123,7 +123,15 @@ linux-image-aarch64-7.3.10-1797700000-luft-cloud-bbrv3-a1b2c3d4e5f6.apk
 
 Google 可能从 Linux 网络开发分支的普通提交开始维护补丁。准备源码时，流水线只拉取目标 Linux 标签的近期提交历史，遍历包含已合并分支的提交图，再沿 Google 分支的第一父提交链向前检查最多 128 个提交，寻找最近的共同提交。找不到基线、遇到未经确认的合并或 Google 版本已全部进入上游时，停止发布。
 
-[2026 年 9 月的 Google 补丁](https://github.com/google/bbr/compare/c1c3d01e3a9038d3e8f497e773e1f7b5d6b8212a...674859761ded9f32690c7bdaf22ef585531452ed)包含 `DEFAULT_BBR3` 选项，但缺少 `DEFAULT_TCP_CONG` 到 `bbr3` 的映射。[Linux 7.3.10 的 `tcp_disconnect()`](https://github.com/gregkh/linux/blob/v7.3.10/net/ipv4/tcp.c) 在同一位置增加了 `rcv_collapse_credit` 清零操作。仅当 Google 对 `tcp.c` 的全部改动恰好为增加 `fast_ack_mode` 清零时，自动保留两项操作。其他变更仍走 Git 三方合并。所有适配都写入 `bbr.patch`。
+[2026 年 9 月的 Google 补丁](https://github.com/google/bbr/compare/c1c3d01e3a9038d3e8f497e773e1f7b5d6b8212a...674859761ded9f32690c7bdaf22ef585531452ed)包含 `DEFAULT_BBR3` 选项，但缺少 `DEFAULT_TCP_CONG` 到 `bbr3` 的映射。[移植规则](../ci/ports.py)还处理了三处相邻的改动。
+
+| 文件 | 保留的 Linux 改动 | 合入的 Google 改动 |
+| --- | --- | --- |
+| [tcp.c](https://github.com/gregkh/linux/blob/v7.3.10/net/ipv4/tcp.c) | 断开连接时清零 `rcv_collapse_credit` | 同时清零 `fast_ack_mode` |
+| [tcp.h](https://github.com/torvalds/linux/blob/v7.4/include/linux/tcp.h) | `CONFIG_BPF` 条件块及其 `bpf_tcp_ops_flags` 字段 | 在条件块外增加 `fast_ack_mode` 和 `tlp_orig_data_app_limited` 位域 |
+| [Makefile](https://github.com/torvalds/linux/blob/v7.4/net/ipv4/Makefile) | ROCCET 编译规则 | 在 BBR 后加入独立的 BBR3 编译规则 |
+
+先用 [`git apply --3way`](https://git-scm.com/docs/git-apply) 合入全部改动。只有出现冲突时，才从 [`diff3`](https://git-scm.com/docs/git-merge#_how_to_resolve_conflicts) 读取 Linux、共同基线和 Google 三方的冲突片段。匹配时忽略水平空白和单行块注释，输出保留原文。同一文件的其他干净改动由 Git 合入。遇到未知冲突或同一文件内有多处冲突时停止构建。最终差异保存在 `bbr.patch`。
 
 ## Python 检查
 

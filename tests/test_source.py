@@ -1,5 +1,4 @@
 import os
-import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -138,6 +137,75 @@ class Transplant(unittest.TestCase):
         git(self.root, "apply", str(self.diff))
         self.assertEqual(tcp.read_text(), anchor + credit + reset)
 
+    def test_git_keeps_independent_hunks_in_a_conflicted_file(self) -> None:
+        tcp: Path = self.file.with_name("tcp.c")
+        anchor: str = "\ttp->rcv_ooopack = 0;\n"
+        reset: str = "\ttp->fast_ack_mode = 0; /* new comment */\n"
+        credit: str = "    tp->rcv_collapse_credit = 0;\n"
+        context: str = "".join(f"same {i}\n" for i in range(8))
+        tcp.write_text("old\n" + context + anchor, newline="\n")
+        base: str = self.commit("original\n")
+        tcp.write_text("new\n" + context + anchor + reset, newline="\n")
+        tip: str = self.commit(V3)
+        git(self.root, "checkout", "-q", "--detach", base)
+        tcp.write_text("old\n" + context + anchor + credit, newline="\n")
+        stable: str = self.commit("original\n")
+        transplant(self.root, base, tip, self.diff)
+        git(self.root, "reset", "--hard", stable)
+        git(self.root, "apply", str(self.diff))
+        self.assertEqual(tcp.read_text(), "new\n" + context + anchor + credit + reset)
+
+    def test_linux_74_keeps_bpf_flags_and_roccet_on_patch_replay(self) -> None:
+        header: Path = self.root / "include/linux/tcp.h"
+        header.parent.mkdir(parents=True)
+        makefile: Path = self.file.with_name("Makefile")
+        inq: bytes = b"\t\trecvmsg_inq : 1;/* Indicate # of bytes in queue upon recvmsg */\n"
+        end: bytes = b"\t__cacheline_group_end(tcp_sock_read_txrx);\n"
+        bbr: bytes = b"obj-$(CONFIG_TCP_CONG_BBR) += tcp_bbr.o\n"
+        bic: bytes = b"obj-$(CONFIG_TCP_CONG_BIC) += tcp_bic.o\n"
+        header.write_bytes(inq + end)
+        makefile.write_bytes(bbr + bic)
+        base: str = self.commit("original\n")
+
+        flags: bytes = (
+            b"\t\trecvmsg_inq : 1,/* Indicate # of bytes in queue upon recvmsg */\n"
+            b"\t\tfast_ack_mode : 1, /* ack early */\n"
+            b"\t\ttlp_orig_data_app_limited:1; /* app-limited before TLP rtx? */\n"
+        )
+        bbr3: bytes = b"obj-$(CONFIG_TCP_CONG_BBR3) += tcp_bbr3.o\n"
+        header.write_bytes(flags + end)
+        makefile.write_bytes(bbr + bbr3 + bic)
+        self.file.with_name("tcp_bbr3.c").write_text(V3.replace('"bbr"', '"bbr3"'), newline="\n")
+        tip: str = self.commit("original\n")
+
+        git(self.root, "checkout", "-q", "--detach", base)
+        bpf: bytes = b"#ifdef CONFIG_BPF\n\tu32\tbpf_tcp_ops_flags;\n#endif\n"
+        roccet: bytes = b"obj-$(CONFIG_TCP_CONG_ROCCET) += tcp_roccet.o\n"
+        header.write_bytes(inq + bpf + end)
+        makefile.write_bytes(bbr + roccet + bic)
+        stable: str = self.commit("original\n")
+        info: BBR = transplant(self.root, base, tip, self.diff)
+        git(self.root, "reset", "--hard", stable)
+        git(self.root, "apply", str(self.diff))
+        self.assertEqual(header.read_bytes(), flags + bpf + end)
+        self.assertEqual(makefile.read_bytes(), bbr + bbr3 + roccet + bic)
+        self.assertEqual(algorithm(self.root), info)
+        self.assertIn("CONFIG_TCP_CONG_BBR3=y", configure_bbr(self.root, info))
+
+    def test_ambiguous_bbr3_rule_stops_port(self) -> None:
+        makefile: Path = self.file.with_name("Makefile")
+        bbr: bytes = b"obj-$(CONFIG_TCP_CONG_BBR) += tcp_bbr.o\n"
+        bbr3: bytes = b"obj-$(CONFIG_TCP_CONG_BBR3) += tcp_bbr3.o\n"
+        makefile.write_bytes(bbr)
+        base: str = self.commit("original\n")
+        makefile.write_bytes(bbr + bbr3)
+        tip: str = self.commit(V3)
+        git(self.root, "checkout", "-q", "--detach", base)
+        makefile.write_bytes(bbr + b"obj-$(CONFIG_TCP_CONG_ROCCET) += tcp_roccet.o\n" + bbr3)
+        with self.assertRaisesRegex(ValueError, "Ambiguous TCP overlap"):
+            transplant(self.root, base, tip, self.diff)
+        self.assertFalse(self.diff.exists())
+
     def test_extra_tcp_changes_cannot_be_silently_dropped(self) -> None:
         tcp: Path = self.file.with_name("tcp.c")
         anchor: str = "\ttp->rcv_ooopack = 0;\n"
@@ -147,7 +215,7 @@ class Transplant(unittest.TestCase):
         tip: str = self.commit(V3)
         git(self.root, "checkout", "-q", "--detach", base)
         tcp.write_text(anchor + "\ttp->rcv_collapse_credit = 0;\n", newline="\n")
-        with self.assertRaises(subprocess.CalledProcessError):
+        with self.assertRaisesRegex(ValueError, "Unresolved Google BBR conflict"):
             transplant(self.root, base, tip, self.diff)
         self.assertFalse(self.diff.exists())
 
@@ -185,9 +253,13 @@ class Transplant(unittest.TestCase):
 
     def test_conflict_is_fatal(self) -> None:
         self.commit("incompatible stable edit\n")
-        with self.assertRaises(subprocess.CalledProcessError):
+        with self.assertRaisesRegex(ValueError, "Unresolved Google BBR conflict"):
             transplant(self.root, self.base, self.tip, self.diff)
         self.assertFalse(self.diff.exists())
+
+    def test_registration_does_not_depend_on_private_field_names(self) -> None:
+        self.file.write_text('#define BBR_VERSION 3\n.name = "bbr",\n')
+        self.assertEqual(algorithm(self.root)["name"], "bbr")
 
     def test_v1_cannot_pass(self) -> None:
         self.file.write_text(V3.replace("VERSION 3", "VERSION 1"))
@@ -198,10 +270,11 @@ class Transplant(unittest.TestCase):
         self.file.with_name("tcp_bbr3.c").write_text(V3.replace('"bbr"', '"bbr3"'))
         config: Path = self.file.with_name("Kconfig")
         config.write_text(
-            'config TCP_CONG_BBR3\nconfig DEFAULT_BBR\n\tdefault "bbr" if DEFAULT_BBR\n'
+            'config  TCP_CONG_BBR3\n  config DEFAULT_BBR\n  default  "bbr"  if DEFAULT_BBR\n'
         )
-        wire_default(self.root)
-        wire_default(self.root)
+        wire_default(self.root, algorithm(self.root))
+        wire_default(self.root, algorithm(self.root))
+        self.assertNotIn(b"\r", config.read_bytes())
         self.assertEqual(config.read_text().count("config DEFAULT_BBR3\n"), 1)
         self.assertIn('default "bbr3" if DEFAULT_BBR3', config.read_text())
 
@@ -215,8 +288,8 @@ class Transplant(unittest.TestCase):
             '\tdefault "cubic"\n',
             newline="\n",
         )
-        wire_default(self.root)
-        wire_default(self.root)
+        wire_default(self.root, algorithm(self.root))
+        wire_default(self.root, algorithm(self.root))
         data: str = config.read_text()
         mapping: str = 'default "bbr3" if DEFAULT_BBR3'
         self.assertEqual(data.count("config DEFAULT_BBR3"), 1)
@@ -224,7 +297,7 @@ class Transplant(unittest.TestCase):
         self.assertLess(data.index(mapping), data.index('default "cubic"'))
         config.write_text(data.replace(mapping, 'default "reno" if DEFAULT_BBR3'))
         with self.assertRaisesRegex(ValueError, "Unexpected TCP default mapping"):
-            wire_default(self.root)
+            wire_default(self.root, algorithm(self.root))
 
     def test_split_google_layout(self) -> None:
         self.file.with_name("tcp_bbr3.c").write_text(V3.replace('"bbr"', '"bbr3"'))

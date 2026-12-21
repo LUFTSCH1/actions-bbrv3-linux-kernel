@@ -71,6 +71,19 @@ class Planning(unittest.TestCase):
         actual: dict[str, str] = google_refs("\n".join(f"{SHA}\trefs/heads/{ref}" for ref in refs))
         self.assertEqual(set(actual), {"v3", "bbr-v3-2026-10-01-02"})
 
+    def test_google_also_publishes_unserialised_bbrv3_tags(self) -> None:
+        refs: list[str] = [
+            f"{SHA}\trefs/heads/v3",
+            f"{'b' * 40}\trefs/heads/bbr-v3-2024-02-22-01",
+            f"{'c' * 40}\trefs/tags/bbrv3-2025-03-18",
+            f"{'d' * 40}\trefs/heads/bbr-v3-upstream-prep-2026-02-19-01",
+        ]
+        self.assertEqual(google_refs("\n".join(refs)), {"v3": SHA, "bbrv3-2025-03-18": "c" * 40})
+        refs.append(f"{'e' * 40}\trefs/heads/bbr-v3-2026-09-16-01")
+        self.assertEqual(
+            google_refs("\n".join(refs)), {"v3": SHA, "bbr-v3-2026-09-16-01": "e" * 40}
+        )
+
     def test_dated_tag_and_branch_are_independent_inputs(self) -> None:
         name: str = "bbr-v3-2026-10-01-10"
         refs: list[str] = [

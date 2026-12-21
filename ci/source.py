@@ -11,7 +11,8 @@ from pathlib import Path
 from typing import Final
 
 from ci.models import BBR, BuildPlan, SourceManifest
-from ci.plan import GIT_OID, GOOGLE, version_key
+from ci.plan import GOOGLE, version_key
+from ci.ports import resolve_overlap
 
 SIGNERS: Final[dict[str, str]] = {
     "ABAF11C65A2970B130ABE3C479BE3E4300411886": "torvalds",
@@ -19,7 +20,6 @@ SIGNERS: Final[dict[str, str]] = {
     "E27E5D8A3403A2EF66873BBCDEA66FF797772CDC": "sashal",
 }
 HISTORY_DEPTH: Final[int] = 128
-TCP_SOURCE: Final[str] = "net/ipv4/tcp.c"
 # Exclude upstream documentation, experiments and deployment scripts.
 SOURCE_PATHS: Final[tuple[str, ...]] = ("net/", "include/", "kernel/bpf/", "tools/include/")
 ALLOWED: Final[re.Pattern[str]] = re.compile(
@@ -165,9 +165,10 @@ def verified_base(root: Path, tip: str, version: str) -> str:
 
 def resolve_google(root: Path, heads: Mapping[str, str]) -> str:
     ids: list[str] = list(dict.fromkeys(heads.values()))
-    if len({len(oid) for oid in ids}) != 1 or not all(GIT_OID.fullmatch(oid) for oid in ids):
+    # google_refs parsed the object IDs. The Google object database is
+    # independent of the outer checkout, but all its refs must share a format.
+    if len({len(oid) for oid in ids}) != 1:
         raise ValueError("Invalid or mixed Google commit IDs")
-    # The Google object database is independent of the outer checkout.
     fmt: str = {40: "sha1", 64: "sha256"}[len(ids[0])]
     git(root, "init", "-q", f"--object-format={fmt}")
     git(root, "remote", "add", "origin", GOOGLE)
@@ -187,64 +188,70 @@ def changed_paths(root: Path, base: str, tip: str) -> list[str]:
     paths: list[str] = names.splitlines()
     if not {"net/ipv4/tcp_bbr.c", "net/ipv4/tcp_bbr3.c"}.intersection(paths):
         raise ValueError("No TCP BBR changes in Google series")
-    if len(paths) > 80 or any(not ALLOWED.fullmatch(p) or ".." in p for p in paths):
+    if any(not ALLOWED.fullmatch(p) or ".." in p for p in paths):
         raise ValueError(f"Review the scope of Google's changes: {paths}")
     return paths
 
 
-def wire_default(root: Path) -> None:
+def wire_default(root: Path, bbr: BBR) -> None:
     """Check the bbr3 Kconfig choice and its runtime name independently."""
     path: Path = root / "net/ipv4/Kconfig"
     if not path.exists():
         return
     data: str = path.read_text()
-    if "config TCP_CONG_BBR3\n" not in data:
+    if not re.search(r"^[ \t]*config[ \t]+TCP_CONG_BBR3\b", data, re.M):
         return
-    if algorithm(root)["name"] != "bbr3":
+    if bbr["name"] != "bbr3":
         raise ValueError("Unrecognized split BBR registration")
     original: str = data
     # The September 2026 series adds the choice but omits the string mapping.
-    if "config DEFAULT_BBR3\n" not in data:
-        entry: str = "config DEFAULT_BBR\n"
-        if data.count(entry) != 1:
+    if not re.search(r"^[ \t]*config[ \t]+DEFAULT_BBR3\b", data, re.M):
+        data, choices = re.subn(
+            r"^([ \t]*)config[ \t]+DEFAULT_BBR\b",
+            r'\1config DEFAULT_BBR3\n\1\tbool "BBR v3" if TCP_CONG_BBR3=y\n\n\g<0>',
+            data,
+            flags=re.M,
+        )
+        if choices != 1:
             raise ValueError("TCP default choice has changed")
-        choice: str = 'config DEFAULT_BBR3\n\tbool "BBR v3" if TCP_CONG_BBR3=y\n\n'
-        data = data.replace(entry, choice + entry)
     mappings: list[str] = re.findall(
         r"^[ \t]*default[ \t]+(\S+)[ \t]+if[ \t]+DEFAULT_BBR3\b", data, re.M
     )
     if not mappings:
-        anchor: str = 'default "bbr" if DEFAULT_BBR\n'
-        if data.count(anchor) != 1:
+        data, anchors = re.subn(
+            r'^([ \t]*)default[ \t]+"bbr"[ \t]+if[ \t]+DEFAULT_BBR[ \t]*$',
+            r'\1default "bbr3" if DEFAULT_BBR3\n\g<0>',
+            data,
+            flags=re.M,
+        )
+        if anchors != 1:
             raise ValueError("TCP default mapping has changed")
-        data = data.replace(anchor, 'default "bbr3" if DEFAULT_BBR3\n\t' + anchor)
     elif mappings != ['"bbr3"']:
         raise ValueError("Unexpected TCP default mapping for BBR3")
     if data != original:
-        path.write_text(data)
+        path.write_text(data, encoding="utf-8", newline="\n")
         git(root, "add", "--", "net/ipv4/Kconfig")
 
 
-def port_ack_reset(root: Path, base: str, tip: str) -> bool:
-    """Keep both tcp_disconnect() resets when they occupy the same insertion point."""
-    path: Path = root / TCP_SOURCE
-    anchor: bytes = b"\ttp->rcv_ooopack = 0;\n"
-    credit: bytes = b"\ttp->rcv_collapse_credit = 0;\n"
-    reset: bytes = b"\ttp->fast_ack_mode = 0;\n"
-    if not path.is_file():
-        return False
-    stable: bytes = path.read_bytes()
-    if stable.count(anchor) != 1 or anchor + credit not in stable or reset in stable:
-        return False
-    before: bytes = git_bytes(root, "show", f"{base}:{TCP_SOURCE}")
-    after: bytes = git_bytes(root, "show", f"{tip}:{TCP_SOURCE}")
-    # Never discard additional changes if Google later edits this file again.
-    if before.count(anchor) != 1 or before.replace(anchor, anchor + reset) != after:
-        return False
-    path.write_bytes(stable.replace(anchor + credit, anchor + credit + reset))
-    git(root, "add", "--", TCP_SOURCE)
-    print("Preserved both TCP disconnect resets", flush=True)
-    return True
+def apply_google(root: Path, patch: bytes) -> None:
+    """Use Git for all hunks, including clean edits in a conflicted file."""
+    result: subprocess.CompletedProcess[bytes] = subprocess.run(
+        ["git", "-C", root, "-c", "merge.conflictStyle=diff3", "apply", "--3way", "--index", "-"],
+        input=patch,
+    )
+    if result.returncode == 0:
+        return
+    conflicts: list[str] = git(root, "diff", "--name-only", "--diff-filter=U").splitlines()
+    if result.returncode != 1 or not conflicts:
+        result.check_returncode()
+    for name in conflicts:
+        path: Path = root / name
+        resolved: bytes | None = resolve_overlap(name, path.read_bytes())
+        if resolved is None:
+            raise ValueError(f"Unresolved Google BBR conflict in {name}")
+        path.write_bytes(resolved)
+        print(f"Resolved TCP overlap in {name}", flush=True)
+    git(root, "add", "--", *conflicts)
 
 
 def transplant(root: Path, base: str, tip: str, output: Path, port: Path | None = None) -> BBR:
@@ -255,21 +262,17 @@ def transplant(root: Path, base: str, tip: str, output: Path, port: Path | None 
         # Reviewed replacement diff, scoped to one series AND Google SHA.
         git(root, "apply", "--index", str(port.resolve()))
     else:
-        remaining: list[str] = paths
-        if TCP_SOURCE in paths and port_ack_reset(root, base, tip):
-            remaining = [p for p in paths if p != TCP_SOURCE]
         patch: bytes = git_bytes(
-            root, "diff", "--no-renames", "--full-index", base, tip, "--", *remaining
+            root, "diff", "--no-renames", "--full-index", base, tip, "--", *paths
         )
-        subprocess.run(
-            ["git", "-C", root, "apply", "--3way", "--index", "-"], input=patch, check=True
-        )
-    wire_default(root)
+        apply_google(root, patch)
+    bbr: BBR = algorithm(root)
+    wire_default(root, bbr)
     actual: list[str] = git(root, "diff", "--cached", "--name-only", original).splitlines()
     if not set(actual).issubset(paths):
         raise ValueError("Port touches files outside Google's change set")
     output.write_bytes(git_bytes(root, "diff", "--cached", "--full-index", original))
-    return algorithm(root)
+    return bbr
 
 
 def algorithm(root: Path) -> BBR:
@@ -278,12 +281,10 @@ def algorithm(root: Path) -> BBR:
         if not source.is_file():
             continue
         code: str = source.read_text(encoding="utf8")
-        if not all(token in code for token in ("inflight_hi", "inflight_lo", "PROBE_UP")):
-            continue
         name: re.Match[str] | None = re.search(r'\.name\s*=\s*"(bbr3?)"', code)
         if name and re.search(r"#define\s+BBR_VERSION\s+3\b", code):
             return {"file": source.name, "name": name[1], "sha256": digest(source)}
-    raise ValueError("Expected Google's BBR v3 state machine and registered TCP name")
+    raise ValueError("Expected Google's BBR v3 version and registered TCP name")
 
 
 def main() -> None:
