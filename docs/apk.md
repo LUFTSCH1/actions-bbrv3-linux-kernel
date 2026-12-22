@@ -49,6 +49,17 @@ rc-service crond status
 cat /etc/periodic/daily/kvmnet
 ```
 
+## 使用 Podman
+
+重启后先检查 `/sys/fs/cgroup/cgroup.controllers`。如果文件不存在，按 [Alpine 的 Podman 安装提示](https://github.com/alpinelinux/aports/blob/3.24-stable/community/podman/podman.post-install) 挂载控制组，再检查可用的控制器。
+
+```sh
+rc-service --ifnotstarted cgroups start
+cat /sys/fs/cgroup/cgroup.controllers
+```
+
+需要每次启动都挂载时，执行 `rc-update add cgroups default`。使用无特权容器还需为运行用户配置 `/etc/subuid` 和 `/etc/subgid`。内核安装脚本不会修改这些设置。
+
 ## 更新
 
 `kvmnet maintain` 执行日常维护。手动更新可用 `apk --no-cache add --upgrade linux-luft-cloud-bbrv3@kvmnet`。日常 `apk upgrade` 仍负责系统及原厂内核更新。
