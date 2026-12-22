@@ -34,6 +34,16 @@ printf '%s\n' "$out"
 3. **定位乱序。** 对比两端的队列丢弃、网卡错误、softnet 丢包、乱序队列与 DSACK。乱序可能引发[误重传](https://www.rfc-editor.org/rfc/rfc8985.html)。需要抓取证据时只记录测试流的方向、序号和长度，核对采集丢包。受 [GSO、GRO](https://www.kernel.org/doc/html/latest/networking/segmentation-offloads.html) 影响，两端应按每条连接的字节范围匹配。再在隔离的网络命名空间中用 [netem](https://man7.org/linux/man-pages/man8/tc-netem.8.html) 固定双向延迟复测，保留公网网卡原配置。
 4. **分段核对 UDP。** 依据 [RFC 7680](https://www.rfc-editor.org/rfc/rfc7680.html) 明确方向、包长、发送间隔和收包等待时间。按序号去重，对齐应用发送、网卡出口、对端入口、应用接收四个计数。普通 UDP 与 WireGuard 固定相同外层包长和端口，再单独改变包长、方向或对端。[来宾网卡的发送计数](https://docs.kernel.org/networking/statistics.html) 无法证明数据已经离开宿主机。只报告两个观测点之间的差额。
 
+### 区分分段、排队和请求延迟
+
+在同一台来宾中用两对 veth 连接发送端、路由器和接收端，三者各用一个网络命名空间。只在路由器中开启转发。在它通往两端的出口各加一半目标往返延迟，让 [netem](https://man7.org/linux/man-pages/man8/tc-netem.8.html) 处于发送端 TCP 队列之后。先用空载 ping 核对时延。
+
+1. 保持端点队列一致，先用默认卸载设置，再仅在这两对 veth 上关闭 TSO、GSO 和 GRO。记录实际开关和 CPU 成本。若差距缩小，再逐项切换以区分各项影响。
+2. 固定卸载设置，在数据方向加限速和有限队列。队列要容纳延迟期间在途的包，另给突发留出空间。分别测试低于和高于瓶颈的负载。记录每轮前后各出口的丢弃量，单列 iperf3 预热区间的重传。队列计数包含预热和控制流量。
+3. 在相同负载下只切换发送端的 `fq` 和 `fq_codel`。用独立连接定时发送小请求，报告样本量、超时和延迟分位数。将请求耗时与 [iperf3 采样的 TCP RTT](https://github.com/esnet/iperf/blob/3.18/src/iperf_api.c) 分开列出。
+
+三端共享同一台来宾的 CPU。记录实际抢占、软中断占用及发包间隔偏差。定时器精度会影响 netem 的限速和突发，隔离测试也没有经过 VirtIO 网卡与宿主机网络。
+
 ## 转发、加密与计算
 
 | 负载 | 方法 | 重点指标 |
