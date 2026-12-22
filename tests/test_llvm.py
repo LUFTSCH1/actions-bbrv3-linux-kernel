@@ -52,21 +52,26 @@ class Toolchain(unittest.TestCase):
                 llvm.stable_version(RELEASE | invalid)
 
     def test_both_architectures_require_the_same_stable_revision(self) -> None:
-        for arm, valid in (
-            (index("arm64"), True),
-            (index("amd64"), False),
-            (index("arm64", tools=("clang", "llvm")), False),
-            (index("arm64", PACKAGE + ".2"), False),
+        amd: str = index("amd64")
+        arm: str = index("arm64")
+        # Both nightly indexes can roll forward before the next patch release.
+        ahead: str = PACKAGE.replace("24.1.0", "24.1.1")
+        for x86_index, arm_index, valid in (
+            (amd, arm, True),
+            (amd, amd, False),
+            (amd, index("arm64", tools=("clang", "llvm")), False),
+            (amd, index("arm64", PACKAGE + ".2"), False),
+            (index("amd64", ahead), index("arm64", ahead), False),
         ):
             with (
-                self.subTest(arm=arm),
+                self.subTest(amd64=x86_index, arm64=arm_index),
                 patch("platform.freedesktop_os_release", return_value=UBUNTU),
                 patch("ci.llvm.urlopen") as fetch,
             ):
                 fetch.side_effect = [
                     io.BytesIO(json.dumps(RELEASE).encode()),
-                    io.BytesIO(gzip.compress(index("amd64").encode())),
-                    io.BytesIO(gzip.compress(arm.encode())),
+                    io.BytesIO(gzip.compress(x86_index.encode())),
+                    io.BytesIO(gzip.compress(arm_index.encode())),
                 ]
                 if valid:
                     self.assertEqual(llvm.resolve(), PIN)
@@ -106,7 +111,7 @@ class Toolchain(unittest.TestCase):
         versions: list[str] = ["1:24.1.0-9", "1:24.1.0-10", "1:24.1.0-10~exp1"]
         self.assertEqual(llvm.newest_package(versions), "1:24.1.0-10")
 
-    def test_standalone_checks_use_the_latest_release(self) -> None:
+    def test_latest_cli_uses_the_official_release(self) -> None:
         with (
             patch("sys.argv", ["ci.llvm", "--latest"]),
             patch("ci.llvm.resolve", return_value=PIN) as resolve,

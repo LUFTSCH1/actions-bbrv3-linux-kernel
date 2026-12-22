@@ -22,12 +22,14 @@ jobs:
           pipx run --spec 'mypy~=2.1.0' mypy
           pipx run --spec 'ruff~=0.15.14' ruff check ci tests
           pipx run --spec 'ruff~=0.15.14' ruff format --check ci tests
-      - name: Prepare build and boot test tools
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Install Ubuntu LLVM and test tools
         run: |
-          sh ci/install-build-tools.sh x86_64 --latest
-          sudo apt-get install -y --no-install-recommends qemu-system-arm
+          sudo apt-get -o Acquire::Retries=3 update --error-on=any
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang lld llvm dpkg-dev openssl rpm \
+            qemu-system-x86 qemu-system-arm qemu-user
+          version=$(/usr/bin/clang -dumpversion)
+          echo "KVMNET_LLVM_VERSION=$version" >> "$GITHUB_ENV"
           docker pull alpine:3.23
       - name: Check both QEMU machines and the native initramfs tools
         run: |
