@@ -69,16 +69,21 @@ extlinux_entries() {
 
 extlinux_select() (
     set -eu
-    file=/etc/update-extlinux.conf
-    backup=$(mktemp)
-    trap 'rm -f "$backup"' EXIT
-    cp -p "$file" "$backup"
-    sed -i '/^default=/d' "$file"
-    printf '\ndefault=%s\n' "$1" >> "$file"
-    if update-extlinux && extlinux_entries "$1" "$2" /boot/extlinux.conf; then
+    file=$3
+    scratch=$(mktemp -d "${file%/*}/.kvmnet.XXXXXX")
+    trap 'rm -rf "$scratch"' EXIT
+    cp -p "$file" "$scratch/new"
+    # Keep a single assignment even when the last line has no newline.
+    awk -v want="$1" '!/^[[:space:]]*default=/; END { print "default=" want }' \
+        "$file" > "$scratch/new"
+    if ! cmp -s "$file" "$scratch/new"; then
+        cp -p "$file" "$scratch/old"
+        mv -f "$scratch/new" "$file"
+    fi
+    if update-extlinux && extlinux_entries "$1" "$2" "$4"; then
         exit 0
     fi
-    cp -p "$backup" "$file"
+    if [ -f "$scratch/old" ]; then mv -f "$scratch/old" "$file"; fi
     update-extlinux || :
     die 'Extlinux did not produce both entries'
 )
@@ -94,7 +99,7 @@ select_kernel() {
             [ "$(grubby --default-kernel)" = "/boot/vmlinuz-$1" ] || die 'BLS default mismatch' ;;
         apk)
             if [ -s /etc/update-extlinux.conf ] && command -v update-extlinux >/dev/null; then
-                extlinux_select "$1" "$2"
+                extlinux_select "$1" "$2" /etc/update-extlinux.conf /boot/extlinux.conf
             else
                 grub_select "$1" "$2"
             fi ;;

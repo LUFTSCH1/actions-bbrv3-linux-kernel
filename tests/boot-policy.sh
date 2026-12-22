@@ -63,6 +63,33 @@ for change in 's/LABEL kvmnet/LABEL 0/' '/MENU DEFAULT/d' '/INITRD initramfs-vir
 done
 if extlinux_entries virt virt "$tmp/extlinux"; then die 'Accepted wrong default'; fi
 
+# Exercise repeated selection and recovery without writing to /etc or /boot.
+(
+    export PATH="$tmp:$PATH"
+    cd "$tmp"
+    cat > update-extlinux <<'EOF'
+#!/bin/sh
+set -eu
+if grep -qx default=kvmnet config; then
+    cp extlinux menu
+else
+    cp direct menu
+fi
+EOF
+    chmod +x update-extlinux
+    printf 'default=virt\n# retained\n  default=lts\noverwrite=1' > config
+    printf '# retained\noverwrite=1\ndefault=kvmnet\n' > expected
+    extlinux_select kvmnet virt "$tmp/config" "$tmp/menu"
+    cmp expected config
+    extlinux_select kvmnet virt "$tmp/config" "$tmp/menu"
+    cmp expected config
+    if extlinux_select lts virt "$tmp/config" "$tmp/menu" 2>/dev/null; then
+        die 'Accepted a missing Extlinux target'
+    fi
+    cmp expected config
+    extlinux_entries kvmnet virt menu
+)
+
 # Reject replacing a newer pending ABI, mixing vendor flavours, or deleting
 # a running kernel. Do not use a real package manager, even as non-root.
 select_kernel() { [ "$1" = "$abi" ] && [ "$2" = "$fallback" ]; }
