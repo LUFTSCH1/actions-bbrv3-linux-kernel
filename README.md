@@ -4,6 +4,6 @@
 
 [Debian 与 Ubuntu](docs/apt.md) · [Fedora 与 Rocky Linux](docs/dnf.md) · [Alpine Linux](docs/apk.md)
 
-[NVIDIA 计算节点](docs/nvidia.md) · [AMD 计算节点](docs/amdgpu.md)
+[NVIDIA](docs/nvidia.md) 和 [AMD](docs/amdgpu.md) 显卡驱动仅供 DEB 和 RPM 用户选装。Alpine 轻量内核不包含这两类驱动。
 
 [内核配置与验证](docs/kernel.md) · [构建与发布](docs/release.md) · [恢复与卸载](docs/recovery.md)

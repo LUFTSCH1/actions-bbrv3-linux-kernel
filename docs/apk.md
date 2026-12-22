@@ -4,6 +4,10 @@
 
 每台机器最多 8 个逻辑 CPU。模块用 gzip 压缩。两种架构都保留[内核加密加速](kernel.md#网络与加密)，CPU 特性由宿主机决定。依赖硬件 RAID 或数据中心网卡的机器请先核对[驱动范围](kernel.md#独立服务器)。
 
+**本项目的 Alpine 内核不提供 NVIDIA 或 AMD 显卡驱动。** 为减小镜像和模块体积，两种架构均关闭 `CONFIG_DRM`，跳过 NVIDIA 显卡驱动、AMDGPU 和 KFD 的编译，保留通用帧缓冲和串口控制台。
+
+安装脚本在 Alpine 上会拒绝 `--nvidia=版本号` 和 `--amdgpu`。需要 GPU 计算时，请使用 DEB 或 RPM，按 [NVIDIA](nvidia.md) 或 [AMD](amdgpu.md) 指南选装驱动。
+
 ## 安装前
 
 - 可用根文件系统包括 ext4 和 XFS。小内存配置去掉了 Btrfs、软件 RAID 与 SquashFS。diskless、USB 根盘及依赖外部模块的系统不适用。
