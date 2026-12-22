@@ -118,8 +118,11 @@ EOF
         mkdir -p /etc/apk/keys /etc/apk/repositories.d
         cp "$tmp/key" "/etc/apk/keys/$key"
         chmod 644 "/etc/apk/keys/$key"
-        printf 'v3 @kvmnet %s/apk\n' "$base" > /etc/apk/repositories.d/kvmnet.list
-        apk --no-cache add --upgrade linux-luft-cloud-bbrv3@kvmnet ;;
+        repo=/etc/apk/repositories.d/kvmnet.list
+        printf 'v3 @kvmnet %s/apk\n' "$base" > "$repo"
+        # Refresh after a key change. Unlike add, update fails on a stale index.
+        apk --repositories-file "$repo" --force-refresh update
+        apk --no-cache-packages add --upgrade linux-luft-cloud-bbrv3@kvmnet ;;
 esac
 /usr/sbin/kvmnet enable
 echo 'Default updated. Reboot from the provider console, then run kvmnet status.'
