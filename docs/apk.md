@@ -2,7 +2,7 @@
 
 适用于 Alpine 3.23 起、使用 apk-tools 3 的 x86_64 与 aarch64 磁盘安装系统。CI 使用 Alpine 3.23 和 3.24 读取仓库。支持 Extlinux 或 GRUB 2。使用 OpenRC 与 crond。首选 `linux-virt` 作为备用，也支持 `linux-lts`。保留其中一个作为初始内核即可。
 
-每台机器最多 8 个逻辑 CPU。模块用 gzip 压缩。两种架构都保留[内核加密加速](kernel.md#网络与加密)，CPU 特性由宿主机决定。依赖硬件 RAID 或数据中心网卡的机器请先核对[驱动范围](kernel.md#独立服务器)。
+每台机器最多 8 个逻辑 CPU。模块用 gzip 压缩。两种架构都保留[内核加密加速](kernel.md#网络与加密)，CPU 特性由宿主机决定。依赖 RAID 或特定网卡的机器请先核对[模块与驱动取舍](drivers.md)。
 
 **本项目的 Alpine 内核不提供 NVIDIA 或 AMD 显卡驱动。** 为减小镜像和模块体积，两种架构均关闭 `CONFIG_DRM`，跳过 NVIDIA 显卡驱动、AMDGPU 和 KFD 的编译，保留通用帧缓冲和串口控制台。
 

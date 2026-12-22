@@ -4,7 +4,7 @@
 
 ## 安装
 
-先通过服务商控制台确认可以选择原厂启动项。当前系统须从发行版 `kernel-core` 启动。检查 [硬件与内核限制](kernel.md)，尤其是 Secure Boot、第三方 kmod 与内核 ABI。为根分区预留至少 160 MiB，为 `/boot` 预留至少 64 MiB。dracut 及 DNF 缓存可能需要更多空间。
+先通过服务商控制台确认可以选择原厂启动项。当前系统须从发行版 `kernel-core` 启动。检查 [模块与驱动取舍](drivers.md)，尤其是 Secure Boot、第三方 kmod 与内核 ABI。为根分区预留至少 160 MiB，为 `/boot` 预留至少 64 MiB。dracut 及 DNF 缓存可能需要更多空间。
 
 从可信项目版本取得 [安装脚本](../setup/install.sh)。`BASE` 为 Pages 根地址，`PIN` 为维护者独立公布的 `archive.asc` 文件 SHA-256。
 

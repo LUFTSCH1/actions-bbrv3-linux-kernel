@@ -4,7 +4,7 @@
 
 ## 安装
 
-1. 确认能从服务商控制台选择备用内核。检查 [硬件与内核限制](kernel.md)，确认 Secure Boot 已关闭，无 DKMS 依赖。
+1. 确认能从服务商控制台选择备用内核。检查 [模块与驱动取舍](drivers.md)，确认 Secure Boot 已关闭，无 DKMS 依赖。
 2. 从可信的项目版本取得 [安装脚本](../setup/install.sh)。`BASE` 为 Pages 根地址，`PIN` 为维护者通过可信渠道发布的 `archive.asc` 文件 SHA-256。这个值有 64 位，和 OpenPGP 指纹不同。
 3. 首次安装前让根分区至少空出 160 MiB，`/boot` 至少空出 64 MiB。若 initramfs 较大，按现有镜像大小增加余量。
 

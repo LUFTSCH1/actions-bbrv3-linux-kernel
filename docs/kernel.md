@@ -2,13 +2,7 @@
 
 每个架构分别构建 DEB、RPM 和 APK。[Kconfig](https://docs.kernel.org/kbuild/kconfig.html) 通过 `KCONFIG_ALLCONFIG` 和 `make alldefconfig` 合成配置。未知选项和被依赖关系改写的值会出现在日志中。构建程序根据最终 `.config` 判断关键能力是否齐全。
 
-| 范围 | 两种架构、三种包共有 | DEB 与 RPM 另含 |
-| --- | --- | --- |
-| 启动与管理 | UEFI、ACPI、串口、USB 键盘、PCIe 热插拔、IOMMU、VirtIO PCI 与 MMIO、vsock、VMGenID、气球和内存热插拔 | IPMI、看门狗、DMI、EDAC、kdump |
-| 存储 | virtio-blk、virtio-scsi、AHCI、NVMe、ext4、XFS、VFAT、overlay、FUSE、virtiofs、9p、NFS、NBD、dm-crypt | Btrfs、SquashFS、CIFS、MD RAID、硬件 RAID、设备多路径、NVMe/TCP、iSCSI 客户端 |
-| 网络 | 双栈组播、策略路由、VRF、MPTCP、SCTP、BBR v3、CUBIC、fq、fq_codel、CAKE、TUN、WireGuard、OpenVPN DCO、IPsec、VLAN、bonding、桥接、Open vSwitch | 更多物理网卡、部分设备的 TLS 与 IPsec 卸载 |
-| 转发与观测 | nftables、两种 iptables 后端、ipset、IPVS、NAT、TPROXY、flowtable、tc、eBPF、BTF、XDP、perf、动态 ftrace | RPM 含 SELinux 安全标记 |
-| 内存与隔离 | [多代 LRU](https://docs.kernel.org/admin-guide/mm/multigen_lru.html)、swap、zram、cgroup v2、命名空间、seccomp、Landlock | NUMA、大页、可选 zswap、[调度器利用率约束](https://docs.kernel.org/scheduler/sched-util-clamp.html)、进程检查点、AppArmor（DEB）或 SELinux（RPM） |
+安装前请先看[内核模块与驱动取舍](drivers.md)，对照系统盘、网卡和应用依赖。下文说明各项配置的选择依据和验证方法。
 
 [通用配置](../config/guest.config) · [网络](../config/network.config) · [防火墙与负载均衡](../config/netfilter.config) · [x86_64](../config/x86_64.config) · [aarch64](../config/aarch64.config) · [常规配置](../config/host.config) · [小内存配置](../config/apk.config) · [构建检查](../ci/validation.py)
 
@@ -79,26 +73,17 @@ CPU 指令集基线不随构建机变化。ARM64 采用 4 KiB 页。内核保留
 
 ## 独立服务器
 
-DEB 和 RPM 适用于能自行引导内核、使用本地系统盘的无头机器。三种包都包含 Intel igb、igc、ixgbe、常见 Intel VF 和 Realtek r8169。以下模块仅随 DEB 和 RPM 提供。
-
-| 用途 | 驱动与限制 |
-| --- | --- |
-| 以太网 | i40e、ice、tg3、bnx2、bnx2x、bnxt、mlx4、mlx5、cxgb4、qede、sfc |
-| RDMA | ConnectX 的 mlx5_ib、Broadcom bnxt_re、AWS EFA、用户态 verbs、IPoIB 和 NVMe/RDMA。需要相应的固件、[rdma-core](https://github.com/linux-rdma/rdma-core) 与网络配置 |
-| 存储 | mpt3sas、mpi3mr、megaraid_sas、hpsa、aacraid、光纤通道 qla2xxx 和 lpfc、[CephFS](https://docs.ceph.com/en/latest/cephfs/mount-using-kernel-driver/)、RBD 和 NFS 服务端。安装不会导出文件系统或启动服务 |
-| x86_64 监控 | uncore、RAPL、C-state 计数器及部分 Intel 和 AMD 内存控制器的 EDAC 驱动 |
+DEB 和 RPM 面向能自行引导内核、使用本地系统盘的无头服务器。安装前[核对存储控制器、管理网卡和启动镜像](drivers.md#如何核对自己的机器)。安装 NFS 服务端模块不会自动导出文件系统。
 
 常规包允许挂载旧版 XFS。用 `xfs_info 挂载点` 检查格式，`crc=0` 表示 v4。上游已[弃用 v4](https://github.com/torvalds/linux/blob/v7.4/fs/xfs/Kconfig)，请备份并验证数据，重建为 v5 后恢复。不要依赖后续内核继续支持旧格式。
 
 DEB 和 RPM 可以加载原始、XZ 或 Zstd 压缩的固件。[AMD](amdgpu.md) 和 [NVIDIA](nvidia.md) 计算模块单独安装，均不计入普通安装的 `payload_bytes`。签名清单中 `builds[].amdgpu.payload_bytes` 包含共享的 `drm.ko`，其中 `shared_drm_bytes` 是该文件的大小。仅装 NVIDIA 时，将 `nvidia.payload_bytes` 加上 `amdgpu.shared_drm_bytes`。同时安装时共享模块只算一次。
 
-1. 安装前用 `lspci -nnk`、`lsblk`、`findmnt /` 和 `ethtool -i 网卡名` 确认系统盘、RAID、管理网卡及其驱动。对照本次发布的 `kernel.config`。模块需要的固件由发行版提供。
-2. 首次重启前，用 `modprobe -S 新内核版本 -n -v 驱动名` 核对模块依赖。用 `lsinitramfs` 或 `lsinitrd` 检查启动所需的非内置驱动和固件。检查未通过时按[恢复文档](recovery.md)重新选择原内核。
-3. 用带外控制台验证新内核和发行版备用内核均可启动。先检查磁盘、网卡、温度、CPU 调频及 NUMA 拓扑，再做[性能对照](benchmark.md)。虚拟机测试不覆盖真实硬件。
+用带外控制台验证新内核和发行版备用内核均可启动。先检查磁盘、网卡、温度、CPU 调频及 NUMA 拓扑，再做[性能对照](benchmark.md)。虚拟机测试不覆盖真实硬件。
 
 ## 适用边界
 
-不包括 KVM 宿主机、Xen 或 Hyper-V 专用设备、32 位兼容层、桌面显卡、无线和多媒体。依赖这些栈的机器请继续使用发行版内核。OpenVZ 和普通容器与宿主机共享内核，无法在内部更换内核。定制云引导、Secure Boot、DKMS、ZFS、未随仓库提供的外部驱动、USB 或网络根盘以及要求发行版 kABI 的负载也不适用。仓库签名不能用作 UEFI 签名。
+[不适用的设备与部署方式](drivers.md#哪些机器应保留发行版内核)包括 KVM 宿主机、网络根盘以及依赖厂商模块或 Secure Boot 的机器。OpenVZ 和普通容器共享宿主机内核，无法在内部更换内核。
 
 ## 网络检查
 
