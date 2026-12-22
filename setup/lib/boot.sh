@@ -47,6 +47,26 @@ EOF
     fi
 )
 
+extlinux_entries() {
+    # Alpine starts menu.c32 and selects a LABEL with MENU DEFAULT.
+    awk -v want="$1" -v backup="$2" '
+        toupper($1) == "DEFAULT" { loader=$2; defaults++ }
+        toupper($1) == "LABEL" { label=$2; labels[label]++ }
+        toupper($1) == "MENU" && toupper($2) == "DEFAULT" { chosen=label; menus++ }
+        toupper($1) ~ /^(LINUX|KERNEL)$/ { n=split($2, path, "/"); image[label]=path[n] }
+        toupper($1) == "INITRD" { n=split($2, path, "[,/]"); initrd[label]=path[n] }
+        function pair(name) {
+            return labels[name] == 1 && image[name] == "vmlinuz-" name &&
+                initrd[name] == "initramfs-" name
+        }
+        END {
+            if (loader ~ /^(vesa)?menu[.]c32$/) selected=(menus == 1 && chosen == want)
+            else selected=(loader == want && !menus)
+            exit !(defaults == 1 && selected && pair(want) && pair(backup))
+        }
+    ' "$3"
+}
+
 extlinux_select() (
     set -eu
     file=/etc/update-extlinux.conf
@@ -55,8 +75,7 @@ extlinux_select() (
     cp -p "$file" "$backup"
     sed -i '/^default=/d' "$file"
     printf '\ndefault=%s\n' "$1" >> "$file"
-    if update-extlinux && grep -Eq "^[Dd][Ee][Ff][Aa][Uu][Ll][Tt][[:space:]]+$1([[:space:]]|$)" /boot/extlinux.conf &&
-        grep -Fq "vmlinuz-$2" /boot/extlinux.conf; then
+    if update-extlinux && extlinux_entries "$1" "$2" /boot/extlinux.conf; then
         exit 0
     fi
     cp -p "$backup" "$file"

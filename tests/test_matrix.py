@@ -349,6 +349,11 @@ class ConfigTests(unittest.TestCase):
                 package.tools(root, fmt, abi)
                 self.assertEqual((root / "usr/lib/kvmnet/abi").read_text().strip(), abi)
                 self.assertTrue((root / "usr/lib/kvmnet/menu.awk").is_file())
+                release = root / "usr/share/kernel/kvmnet/kernel.release"
+                if fmt == "apk":
+                    self.assertEqual(release.read_text(), abi + "\n")
+                else:
+                    self.assertFalse(release.exists())
             spec: Path = Path(tmp) / "kernel.spec"
             package.template(
                 "packaging/rpm/kvmnet.spec.in",

@@ -40,6 +40,29 @@ active=$abi
 if grub_entry test "$tmp/grub"; then die 'Matched an invalid initrd'; fi
 if grub_entry 7.3.1 "$tmp/grub"; then die 'Matched a kernel prefix'; fi
 
+cat > "$tmp/extlinux" <<'EOF'
+DEFAULT menu.c32
+LABEL virt
+  LINUX vmlinuz-virt
+  INITRD initramfs-virt
+LABEL kvmnet
+  MENU DEFAULT
+  LINUX vmlinuz-kvmnet
+  INITRD intel-ucode.img,initramfs-kvmnet
+EOF
+extlinux_entries kvmnet virt "$tmp/extlinux"
+sed 's/menu.c32/vesamenu.c32/' "$tmp/extlinux" > "$tmp/vesa"
+extlinux_entries kvmnet virt "$tmp/vesa"
+sed 's/DEFAULT menu.c32/default virt/; /MENU DEFAULT/d' "$tmp/extlinux" > "$tmp/direct"
+extlinux_entries virt virt "$tmp/direct"
+for change in 's/LABEL kvmnet/LABEL 0/' '/MENU DEFAULT/d' '/INITRD initramfs-virt/d' \
+    's/vmlinuz-virt/vmlinuz-lts/' 's/initramfs-kvmnet/initramfs-virt/' \
+    's/DEFAULT menu.c32/DEFAULT other.c32/' 's/LINUX vmlinuz-virt/MENU DEFAULT/'; do
+    sed "$change" "$tmp/extlinux" > "$tmp/bad"
+    if extlinux_entries kvmnet virt "$tmp/bad"; then die "Accepted bad menu: $change"; fi
+done
+if extlinux_entries virt virt "$tmp/extlinux"; then die 'Accepted wrong default'; fi
+
 # Reject replacing a newer pending ABI, mixing vendor flavours, or deleting
 # a running kernel. Do not use a real package manager, even as non-root.
 select_kernel() { [ "$1" = "$abi" ] && [ "$2" = "$fallback" ]; }

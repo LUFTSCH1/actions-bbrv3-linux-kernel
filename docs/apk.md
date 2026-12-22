@@ -25,7 +25,9 @@ kvmnet status
 ls -lh /boot/vmlinuz-* /boot/initramfs-*
 ```
 
-安装后，公钥位于 `/etc/apk/keys/kvmnet.ec.pub`，带 `@kvmnet` 标签的 v3 源位于 `/etc/apk/repositories.d/kvmnet.list`。标签约束选包，apk 的公钥目录仍是全局信任区。Extlinux 设置 `default=kvmnet`，GRUB 选择实际匹配的启动项。
+安装后，公钥位于 `/etc/apk/keys/kvmnet.ec.pub`，带 `@kvmnet` 标签的 v3 源位于 `/etc/apk/repositories.d/kvmnet.list`。标签约束选包，apk 的公钥目录仍是全局信任区。GRUB 选择实际匹配的启动项。
+
+Extlinux 根据 `/usr/share/kernel/kvmnet/kernel.release` 生成稳定的 `LABEL kvmnet`。安装脚本在 `/etc/update-extlinux.conf` 设置 `default=kvmnet`。使用菜单时，`/boot/extlinux.conf` 的顶层 `DEFAULT` 仍指向 `menu.c32` 或 `vesamenu.c32`。重启前确认 `MENU DEFAULT` 位于目标标签下，项目和原厂条目各有匹配的 `LINUX` 与 `INITRD`。
 
 确认备用项可用后执行 `reboot`。重新登录后检查以下结果。
 

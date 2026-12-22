@@ -32,6 +32,8 @@ def tools(root: Path, fmt: PackageFormat, abi: str) -> None:
         install(file, root / "usr/lib/kvmnet" / file.name)
     (root / "usr/lib/kvmnet/abi").write_text(abi + "\n")
     if fmt == "apk":
+        # update-extlinux derives the stable LABEL from the kernel.release directory.
+        install(root / "usr/lib/kvmnet/abi", root / "usr/share/kernel/kvmnet/kernel.release")
         install("packaging/apk/daily", root / "etc/periodic/daily/kvmnet", 0o755)
     else:
         for path in Path("packaging/systemd").iterdir():
