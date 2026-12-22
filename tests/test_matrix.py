@@ -116,6 +116,38 @@ class ConfigTests(unittest.TestCase):
                             LLVM_VERSION,
                         )
 
+    def test_kdump_uses_the_file_loader_on_regular_hosts(self) -> None:
+        for arch in build.ARCH:
+            for fmt in FORMATS:
+                config: str = generated_config(arch, fmt)
+                with (
+                    self.subTest(arch=arch, fmt=fmt),
+                    self.assertRaisesRegex(ValueError, "unwanted KEXEC$"),
+                ):
+                    check_config(config + "CONFIG_KEXEC=y\n", arch, fmt, BBR3, LLVM_VERSION)
+                if fmt == "apk":
+                    for key in ("KEXEC_FILE", "CRASH_DUMP"):
+                        with (
+                            self.subTest(arch=arch, key=key),
+                            self.assertRaisesRegex(ValueError, f"unwanted {key}"),
+                        ):
+                            check_config(
+                                config + f"CONFIG_{key}=y\n", arch, fmt, BBR3, LLVM_VERSION
+                            )
+                    continue
+                image: str = (
+                    "KEXEC_BZIMAGE_VERIFY_SIG" if arch == "x86_64" else "KEXEC_IMAGE_VERIFY_SIG"
+                )
+                for key in ("KEXEC_FILE", "KEXEC_SIG", image, "CRASH_DUMP", "PROC_VMCORE"):
+                    with (
+                        self.subTest(arch=arch, fmt=fmt, key=key),
+                        self.assertRaisesRegex(ValueError, f"{key} expected y"),
+                    ):
+                        broken: str = config.replace(
+                            f"CONFIG_{key}=y", f"# CONFIG_{key} is not set"
+                        )
+                        check_config(broken, arch, fmt, BBR3, LLVM_VERSION)
+
     def test_container_host_requirements(self) -> None:
         for fmt in FORMATS:
             config: str = generated_config("x86_64", fmt)

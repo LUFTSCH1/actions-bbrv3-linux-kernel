@@ -4,7 +4,7 @@
 
 | 范围 | 两种架构、三种包共有 | DEB 与 RPM 另含 |
 | --- | --- | --- |
-| 启动与管理 | UEFI、ACPI、串口、USB 键盘、PCIe 热插拔、IOMMU、VirtIO PCI 与 MMIO、vsock、VMGenID、气球和内存热插拔 | IPMI、看门狗、DMI、EDAC |
+| 启动与管理 | UEFI、ACPI、串口、USB 键盘、PCIe 热插拔、IOMMU、VirtIO PCI 与 MMIO、vsock、VMGenID、气球和内存热插拔 | IPMI、看门狗、DMI、EDAC、kdump |
 | 存储 | virtio-blk、virtio-scsi、AHCI、NVMe、ext4、XFS、VFAT、overlay、FUSE、virtiofs、9p、NFS、NBD、dm-crypt | Btrfs、SquashFS、CIFS、MD RAID、硬件 RAID、设备多路径、NVMe/TCP、iSCSI 客户端 |
 | 网络 | 双栈组播、策略路由、VRF、MPTCP、SCTP、BBR v3、CUBIC、fq、fq_codel、CAKE、TUN、WireGuard、OpenVPN DCO、IPsec、VLAN、bonding、桥接、Open vSwitch | 更多物理网卡、部分设备的 TLS 与 IPsec 卸载 |
 | 转发与观测 | nftables、两种 iptables 后端、ipset、IPVS、NAT、TPROXY、flowtable、tc、eBPF、BTF、XDP、perf、动态 ftrace | RPM 含 SELinux 安全标记 |
@@ -21,6 +21,12 @@
 - x86 保留半虚拟化自旋锁。裸机使用原生路径。KVM 提供[独占物理 CPU 提示](https://docs.kernel.org/virt/kvm/x86/cpuid.html)或只有一个可能的 CPU 时，[内核自行关闭 PV 自旋锁](https://github.com/torvalds/linux/blob/v7.4/arch/x86/kernel/kvm.c)。无需给所有机器追加 `nopvspin`。独占套餐名称不能证明宿主机提供了该提示。
 - [Steal Governor](https://docs.kernel.org/driver-api/steal-governor.html) 可在物理 CPU 争用时把负载集中到部分 vCPU。内核提供模块，安装程序不主动加载。该策略适合能协调同一宿主机上多台客户机的运营者，单台 VPS 启用可能损失并行度。
 - DEB 和 RPM 在剥离调试信息后使用本轮构建的 [ECDSA P-384 密钥](https://docs.kernel.org/admin-guide/module-signing.html)与 SHA-384 签署模块。APK 关闭内核模块签名，按 Alpine 的惯例用 gzip 压缩模块。三类包与仓库均按[发布签名方案](signing.md)验证。
+
+### 崩溃转储
+
+DEB 和 RPM 支持 [kdump](https://docs.kernel.org/admin-guide/kdump/kdump.html) 和 `/proc/vmcore`。加载转储内核时使用 [`kexec_file_load`](https://man7.org/linux/man-pages/man8/kexec.8.html)，保留镜像签名验证能力，关闭旧的 `kexec_load` 接口。只支持旧接口的工具无法加载转储内核。APK 不含这项功能。
+
+安装程序沿用已有的 `crashkernel=` 参数。升级前检查 `/proc/cmdline`，原先未生效的预留可能减少系统可用内存。启动后查看 [`/sys/kernel/kexec/`](https://github.com/torvalds/linux/blob/master/Documentation/ABI/testing/sysfs-kernel-kexec-kdump) 下的 `crash_size` 和 `crash_loaded`。前者是预留字节数，后者为 1 时表示转储内核已加载。预留为 0 时，先核对实际内存是否落在指定范围内。转储服务和保存位置由发行版管理。
 
 ## 编译器与内存
 

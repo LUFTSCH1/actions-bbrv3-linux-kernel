@@ -38,7 +38,7 @@ IP_SET IP_VS IP_NF_IPTABLES_LEGACY IP6_NF_IPTABLES_LEGACY NETFILTER_XT_MATCH_SOC
 IGB IGC IXGBE I40EVF R8169 USB_HID
 """.split()
 EXCLUDE: Final[list[str]] = (
-    "X86_NATIVE_CPU KVM WLAN BT DRM SOUND MEDIA_SUPPORT HIBERNATION KASAN".split()
+    "X86_NATIVE_CPU KVM KEXEC WLAN BT DRM SOUND MEDIA_SUPPORT HIBERNATION KASAN".split()
 )
 
 
@@ -146,9 +146,16 @@ def check_config(
     if fmt == "apk":
         required["LTO_NONE"] = "y"
     else:
+        # arm64 selects Image verification by default when PE support is enabled.
+        image: str = "BZIMAGE" if arch == "x86_64" else "IMAGE"
+        required[f"KEXEC_{image}_VERIFY_SIG"] = "y"
         required.update(
             CC_OPTIMIZE_FOR_PERFORMANCE="y",
             LTO_CLANG_THIN="y",
+            KEXEC_FILE="y",
+            KEXEC_SIG="y",
+            CRASH_DUMP="y",
+            PROC_VMCORE="y",
             MODULE_SIG_ALL="y",
             MODULE_SIG_KEY_TYPE_ECDSA="y",
             NUMA="y",
@@ -165,10 +172,13 @@ def check_config(
         if cfg.get(key) != value
     ]
     available: list[str] = AVAILABLE.copy()
-    if fmt != "apk":
+    excluded: list[str] = EXCLUDE.copy()
+    if fmt == "apk":
+        excluded.extend(["KEXEC_FILE", "CRASH_DUMP"])
+    else:
         available.extend(["I40E", "ICE", "MLX5_CORE", "BNXT", "SCSI_MPT3SAS", "MEGARAID_SAS"])
     problems.extend(f"missing {k}" for k in available if cfg.get(k) not in ("m", "y"))
-    problems.extend(f"unwanted {k}" for k in EXCLUDE if cfg.get(k) in ("m", "y"))
+    problems.extend(f"unwanted {k}" for k in excluded if cfg.get(k) in ("m", "y"))
     # Kconfig encodes tool versions as major * 10000 + minor * 100 + patch.
     for tool in ("CLANG", "LLD"):
         major, rest = divmod(int(cfg.get(f"{tool}_VERSION", "0")), 10000)

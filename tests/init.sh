@@ -33,6 +33,15 @@ if [ "$(uname -m)" = x86_64 ]; then
     printf '\n'
     grep -m 1 '^flags' /proc/cpuinfo
 fi
+stage=kdump
+# QEMU boots without a crashkernel reservation or a preloaded capture image.
+case "$(cat /abi)" in
+    *-kvmnet) test ! -e /sys/kernel/kexec/crash_size ;;
+    *)
+        test "$(cat /sys/kernel/kexec/crash_size)" = 0
+        test "$(cat /sys/kernel/kexec/crash_loaded)" = 0
+        ;;
+esac
 stage=virtio
 for _ in 1 2 3 4 5; do
     if [ -b /dev/vda ] && [ -d /sys/class/net/eth0 ]; then break; fi

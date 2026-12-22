@@ -51,6 +51,8 @@ def generated_config(arch: Arch, fmt: PackageFormat, name: str = "bbr3") -> str:
     ]
     if arch == "x86_64":
         selected.extend(["PARAVIRT_CLOCK", "RANDOMIZE_BASE"])
+    elif fmt != "apk":
+        selected.append("KEXEC_IMAGE_VERIFY_SIG")
     for algo in ("AES", "GF128HASH", "SHA256", "SHA512", "CHACHA", "POLY1305"):
         selected.append(f"CRYPTO_LIB_{algo}_ARCH")
     implicit: str = "".join(f"CONFIG_{symbol}=y\n" for symbol in selected)
