@@ -40,6 +40,11 @@ IGB IGC IXGBE I40EVF R8169 USB_HID
 EXCLUDE: Final[list[str]] = (
     "X86_NATIVE_CPU KVM KEXEC WLAN BT DRM SOUND MEDIA_SUPPORT HIBERNATION KASAN".split()
 )
+HOST_MODULES: Final[list[str]] = """
+SCSI_AACRAID SCSI_QLA_FC SCSI_LPFC NFSD CEPH_FS BLK_DEV_RBD CHELSIO_T4 QEDE SFC
+INFINIBAND INFINIBAND_USER_ACCESS INFINIBAND_USER_MAD INFINIBAND_IPOIB
+MLX5_INFINIBAND INFINIBAND_BNXT_RE INFINIBAND_EFA NVME_RDMA
+""".split()
 
 
 # Kbuild controls ISA selection and assembly. Only tune C translation units.
@@ -149,6 +154,7 @@ def check_config(
         # arm64 selects Image verification by default when PE support is enabled.
         image: str = "BZIMAGE" if arch == "x86_64" else "IMAGE"
         required[f"KEXEC_{image}_VERIFY_SIG"] = "y"
+        required.update(dict.fromkeys(HOST_MODULES, "m"))
         required.update(
             CC_OPTIMIZE_FOR_PERFORMANCE="y",
             LTO_CLANG_THIN="y",
@@ -164,6 +170,14 @@ def check_config(
             UCLAMP_TASK_GROUP="y",
             MLX5_CORE_EN="y",
             MLX5_EN_TLS="y",
+            XFS_SUPPORT_V4="y",
+            NFSD_V4="y",
+            PCI_P2PDMA="y",
+            DEVICE_PRIVATE="y",
+            DEVICE_MIGRATION="y",
+            HMM_MIRROR="y",
+            DMA_SHARED_BUFFER="y",
+            INFINIBAND_ON_DEMAND_PAGING="y",
         )
     required.update(dict.fromkeys(extra[arch] + extra[fmt], "y"))
     problems: list[str] = [
@@ -174,7 +188,7 @@ def check_config(
     available: list[str] = AVAILABLE.copy()
     excluded: list[str] = EXCLUDE.copy()
     if fmt == "apk":
-        excluded.extend(["KEXEC_FILE", "CRASH_DUMP"])
+        excluded.extend(["KEXEC_FILE", "CRASH_DUMP", "ZONE_DEVICE", *HOST_MODULES])
     else:
         available.extend(["I40E", "ICE", "MLX5_CORE", "BNXT", "SCSI_MPT3SAS", "MEGARAID_SAS"])
     problems.extend(f"missing {k}" for k in available if cfg.get(k) not in ("m", "y"))

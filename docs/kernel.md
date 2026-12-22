@@ -79,7 +79,16 @@ CPU 指令集基线不随构建机变化。ARM64 采用 4 KiB 页。内核保留
 
 ## 独立服务器
 
-DEB 和 RPM 适用于能自行引导内核、使用本地系统盘的无头机器。三种包都包含 Intel igb、igc、ixgbe、常见 Intel VF 和 Realtek r8169。DEB 和 RPM 还包含 i40e、ice、Broadcom tg3、bnx2、bnx2x、bnxt、Mellanox mlx4、mlx5，以及 mpt3sas、mpi3mr、megaraid_sas、hpsa。[x86_64 常规配置](../config/host-x86_64.config)还以模块提供 uncore、RAPL、C-state 计数器及部分 Intel 和 AMD 内存控制器的 EDAC 驱动。[x86_64 精简配置](../config/apk-x86_64.config)保留虚拟 PMU。APK 主要面向小型 KVM，未纳入这组额外驱动。
+DEB 和 RPM 适用于能自行引导内核、使用本地系统盘的无头机器。三种包都包含 Intel igb、igc、ixgbe、常见 Intel VF 和 Realtek r8169。以下模块仅随 DEB 和 RPM 提供。
+
+| 用途 | 驱动与限制 |
+| --- | --- |
+| 以太网 | i40e、ice、tg3、bnx2、bnx2x、bnxt、mlx4、mlx5、cxgb4、qede、sfc |
+| RDMA | ConnectX 的 mlx5_ib、Broadcom bnxt_re、AWS EFA、用户态 verbs、IPoIB 和 NVMe/RDMA。需要相应的固件、[rdma-core](https://github.com/linux-rdma/rdma-core) 与网络配置 |
+| 存储 | mpt3sas、mpi3mr、megaraid_sas、hpsa、aacraid、光纤通道 qla2xxx 和 lpfc、[CephFS](https://docs.ceph.com/en/latest/cephfs/mount-using-kernel-driver/)、RBD 和 NFS 服务端。安装不会导出文件系统或启动服务 |
+| x86_64 监控 | uncore、RAPL、C-state 计数器及部分 Intel 和 AMD 内存控制器的 EDAC 驱动 |
+
+常规包允许挂载旧版 XFS。用 `xfs_info 挂载点` 检查格式，`crc=0` 表示 v4。上游已[弃用 v4](https://github.com/torvalds/linux/blob/v7.4/fs/xfs/Kconfig)，请备份并验证数据，重建为 v5 后恢复。不要依赖后续内核继续支持旧格式。
 
 1. 安装前用 `lspci -nnk`、`lsblk`、`findmnt /` 和 `ethtool -i 网卡名` 确认系统盘、RAID、管理网卡及其驱动。对照本次发布的 `kernel.config`。模块需要的固件由发行版提供。
 2. 首次重启前，用 `modprobe -S 新内核版本 -n -v 驱动名` 核对模块依赖。用 `lsinitramfs` 或 `lsinitrd` 检查启动所需的非内置驱动和固件。检查未通过时按[恢复文档](recovery.md)重新选择原内核。
@@ -87,7 +96,7 @@ DEB 和 RPM 适用于能自行引导内核、使用本地系统盘的无头机�
 
 ## 适用边界
 
-不包括 KVM 宿主机、Xen 或 Hyper-V 专用设备、32 位兼容层、桌面显卡、无线、多媒体或 RDMA。依赖这些栈的机器请继续使用发行版内核。OpenVZ 和普通容器与宿主机共享内核，无法在内部更换内核。定制云引导、Secure Boot、DKMS、ZFS、外部驱动、USB 或网络根盘以及要求发行版 kABI 的负载也不适用。仓库签名不能用作 UEFI 签名。
+不包括 KVM 宿主机、Xen 或 Hyper-V 专用设备、32 位兼容层、桌面显卡、无线和多媒体。依赖这些栈的机器请继续使用发行版内核。OpenVZ 和普通容器与宿主机共享内核，无法在内部更换内核。定制云引导、Secure Boot、DKMS、ZFS、未随仓库提供的外部驱动、USB 或网络根盘以及要求发行版 kABI 的负载也不适用。仓库签名不能用作 UEFI 签名。
 
 ## 网络检查
 

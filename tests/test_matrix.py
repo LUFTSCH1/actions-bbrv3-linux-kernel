@@ -116,6 +116,23 @@ class ConfigTests(unittest.TestCase):
                             LLVM_VERSION,
                         )
 
+    def test_storage_and_rdma_stay_modular_and_out_of_alpine(self) -> None:
+        for arch in build.ARCH:
+            for fmt in FORMATS:
+                config: str = generated_config(arch, fmt)
+                for key in ("NFSD", "CEPH_FS", "BLK_DEV_RBD", "INFINIBAND", "MLX5_INFINIBAND"):
+                    with (
+                        self.subTest(arch=arch, fmt=fmt, key=key),
+                        self.assertRaisesRegex(ValueError, key),
+                    ):
+                        check_config(config + f"CONFIG_{key}=y\n", arch, fmt, BBR3, LLVM_VERSION)
+                if fmt != "apk":
+                    for key in ("DEVICE_PRIVATE", "DMA_SHARED_BUFFER", "HMM_MIRROR"):
+                        with self.assertRaisesRegex(ValueError, key):
+                            check_config(
+                                config.replace(f"CONFIG_{key}=y", ""), arch, fmt, BBR3, LLVM_VERSION
+                            )
+
     def test_kdump_uses_the_file_loader_on_regular_hosts(self) -> None:
         for arch in build.ARCH:
             for fmt in FORMATS:
