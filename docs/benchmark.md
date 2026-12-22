@@ -25,6 +25,15 @@ printf '%s\n' "$out"
 
 [iperf3](https://software.es.net/iperf/invoking.html) 正向测本机 TCP 发送，`-R` 由对端发送。分别记录接收端有效吞吐、发送端重传和每 GiB 消耗的 CPU 时间。用固定请求速率的独立客户端并行测业务 P50、P99 延迟，吞吐测试本身不提供请求延迟。
 
+## 定位重传与单向丢包
+
+把原厂内核记作 A，项目内核记作 B。按发送端、接收端的顺序依次测 BB、BA、AA、AB，再按相反顺序返回。每次只切一端，记录两端的 boot ID。换机、换方向或换端口后另起一组。同一轮启动内的多次测量共享环境，统计时保留启动批次。
+
+1. **固定发送算法。** 先在两种内核上都用 `-C cubic`，再在同一次 B 启动内交替测 CUBIC 和默认 BBR3。核对 JSON 中两端的实际算法。按 [ESnet 的参数说明](https://software.es.net/iperf/invoking.html)，`-P 4 -b 100M` 的目标合计为 400 Mbit/s。若实际吞吐不同，降低目标再测。单独标记使用 `--fq-rate` 的轮次。
+2. **核对交付量。** 从同一次测试的 JSON 计算 `end.sum_sent.retransmits × 2^30 / end.sum_received.bytes`。同时列出实际吞吐和重传次数。该比值是每 GiB 接收数据对应的重传次数。[RFC 6349](https://www.rfc-editor.org/rfc/rfc6349.html#section-4.2) 的 TCP 效率需要重传字节数。包含预热和其他连接的整机计数另列。
+3. **定位乱序。** 对比两端的队列丢弃、网卡错误、softnet 丢包、乱序队列与 DSACK。乱序可能引发[误重传](https://www.rfc-editor.org/rfc/rfc8985.html)。需要抓取证据时只记录测试流的方向、序号和长度，核对采集丢包。受 [GSO、GRO](https://www.kernel.org/doc/html/latest/networking/segmentation-offloads.html) 影响，两端应按每条连接的字节范围匹配。再在隔离的网络命名空间中用 [netem](https://man7.org/linux/man-pages/man8/tc-netem.8.html) 固定双向延迟复测，保留公网网卡原配置。
+4. **分段核对 UDP。** 依据 [RFC 7680](https://www.rfc-editor.org/rfc/rfc7680.html) 明确方向、包长、发送间隔和收包等待时间。按序号去重，对齐应用发送、网卡出口、对端入口、应用接收四个计数。普通 UDP 与 WireGuard 固定相同外层包长和端口，再单独改变包长、方向或对端。[来宾网卡的发送计数](https://docs.kernel.org/networking/statistics.html) 无法证明数据已经离开宿主机。只报告两个观测点之间的差额。
+
 ## 转发、加密与计算
 
 | 负载 | 方法 | 重点指标 |
