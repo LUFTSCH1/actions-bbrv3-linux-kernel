@@ -89,7 +89,7 @@ def collect() -> RepositoryManifest:
                 arch,
                 fmt,
                 plan["bbr"],
-                plan["llvm"]["version"],
+                plan["llvm"],
                 sources=result["toolchain"].get("network_cflags"),
             )
             if (

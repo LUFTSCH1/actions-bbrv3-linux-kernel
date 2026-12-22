@@ -24,7 +24,7 @@ DEB 和 RPM 支持 [kdump](https://docs.kernel.org/admin-guide/kdump/kdump.html)
 
 ## 编译器与内存
 
-每次确定需要构建后，[解析器](../ci/llvm.py)选择 [LLVM 最新正式版](https://github.com/llvm/llvm-project/releases/latest)。六个任务使用同一版本的 [Clang、LLD 与 LLVM 工具](https://docs.kernel.org/kbuild/llvm.html)，包括相同的 APT 软件包修订号。LLVM 单独更新不会触发内核构建。
+每次确定需要构建后，[解析器](../ci/llvm.py)选择 [LLVM 最新正式版](https://github.com/llvm/llvm-project/releases/latest)。六个任务使用同一版本的 [Clang、LLD 与 LLVM 工具](https://docs.kernel.org/kbuild/llvm.html)，[统一锁定源码提交和双架构归档摘要或 APT 修订](release.md#llvm-版本与构建中断)。LLVM 单独更新不会触发内核构建。
 
 CPU 指令集基线不随构建机变化。ARM64 采用 4 KiB 页。内核保留 BTF 供 CO-RE 探针使用，模块剥离调试符号。
 
@@ -55,7 +55,7 @@ CPU 指令集基线不随构建机变化。ARM64 采用 4 KiB 页。内核保留
 
 ### 如何比较结果
 
-发布清单的 `llvm.ubuntu`、`llvm.version` 和 `llvm.package` 分别记录本轮构建使用的 Ubuntu 版本、LLVM 上游版本和 APT 完整版本。`builds[]` 记录各组构建数据。
+发布清单的 `llvm.ubuntu`、`llvm.version` 和 `llvm.commit` 分别记录 Ubuntu 版本、LLVM 正式版本和标签对应的源码提交。使用 kernel.org 归档时，`llvm.sha256` 记录两个架构的归档摘要。使用 APT 时，`llvm.package` 记录共同的软件包修订号。`builds[]` 记录各组构建数据。
 
 - `toolchain` 中的版本、全局优化和 LTO 模式取自最终 Kconfig。`network_cflags` 列出逐文件覆盖项。
 - `sections_bytes` 记录 `vmlinux` 的主要 ELF 节。`image_bytes` 是启动镜像大小，`payload_bytes` 是打包前的文件总量。这些值不能直接换算成运行时内存。

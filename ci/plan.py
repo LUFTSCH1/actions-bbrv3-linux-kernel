@@ -15,13 +15,12 @@ from urllib.error import HTTPError
 from ci import llvm
 from ci.metadata import read_json
 from ci.models import BuildPlan, Checkout, Inputs, Plan
-from ci.naming import TAG, release_id
+from ci.naming import GIT_OID, TAG, release_id
 
 PreviousRelease: TypeAlias = tuple[str, int, str]
 
 GOOGLE: Final[str] = "https://github.com/google/bbr.git"
 KERNEL: Final[str] = "https://www.kernel.org/releases.json"
-GIT_OID: Final[re.Pattern[str]] = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 VERSION: Final[re.Pattern[str]] = re.compile(r"[1-9]\d*\.\d+(?:\.\d+)?")
 DATED: Final[re.Pattern[str]] = re.compile(r"bbr-?v3-(\d{4}-\d{2}-\d{2})(?:-(\d+))?")
 

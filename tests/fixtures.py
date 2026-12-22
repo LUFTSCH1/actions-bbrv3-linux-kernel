@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Final
 
 from ci import build
-from ci.models import BBR, Arch, BuildPlan, BuildResult, PackageFormat, SourceManifest
+from ci.models import BBR, LLVM, Arch, BuildPlan, BuildResult, PackageFormat, SourceManifest
 from ci.naming import FORMATS, NVIDIA_VERSION, kernel_abi
 from ci.plan import plan
 from ci.source import NVIDIA_COMMIT, SIGNERS
@@ -15,7 +15,12 @@ PLAN: Final[BuildPlan] = {
     **plan("7.3.10", {"v3": "0" * 40}, "recipe", None, 1797700000),
     "commit": "d" * 64,
     "object_format": "sha256",
-    "llvm": {"ubuntu": "26.04", "version": "23.1.8", "package": "1:23.1.8-1"},
+    "llvm": {
+        "ubuntu": "26.04",
+        "version": "23.1.8",
+        "commit": "e" * 40,
+        "sha256": {"x86_64": "a" * 64, "aarch64": "b" * 64},
+    },
 }
 SOURCE: Final[SourceManifest] = {
     **PLAN,
@@ -25,7 +30,7 @@ SOURCE: Final[SourceManifest] = {
     "linux_signer": next(iter(SIGNERS)),
     "port": None,
 }
-LLVM_VERSION: Final[str] = PLAN["llvm"]["version"]
+LLVM_PIN: Final[LLVM] = PLAN["llvm"]
 
 
 # Read fragments before packaging tests switch into a disposable directory.
@@ -65,6 +70,7 @@ def generated_config(arch: Arch, fmt: PackageFormat, name: str = "bbr3") -> str:
         CONFIGS[arch, fmt]
         + implicit
         + f'CONFIG_DEFAULT_TCP_CONG="{name}"\nCONFIG_DEFAULT_NET_SCH="fq"\n'
+        f'CONFIG_CC_VERSION_TEXT="ClangBuiltLinux clang version 23.1.8 (llvm {LLVM_PIN["commit"]})"\n'
         "CONFIG_CC_IS_CLANG=y\nCONFIG_LD_IS_LLD=y\n"
         f"CONFIG_CLANG_VERSION={version}\nCONFIG_LLD_VERSION={version}\n"
     )
@@ -94,7 +100,7 @@ def build_result(arch: Arch, fmt: PackageFormat) -> BuildResult:
         "identity": PLAN["identity"],
         "abi": kernel_abi(PLAN, fmt),
         "unsigned_sha256": {},
-        "toolchain": check_config(config, arch, fmt, BBR3, LLVM_VERSION),
+        "toolchain": check_config(config, arch, fmt, BBR3, LLVM_PIN),
         "boot_memory_kib": MEMORY,
         "ram_mib": 192 if fmt == "apk" else 512,
         "sections_bytes": {},

@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Final
 
+from ci.kernel_org import signed_tar
 from ci.models import BBR, BuildPlan, SourceManifest
 from ci.naming import NVIDIA_VERSION
 from ci.plan import GOOGLE, version_key
@@ -62,56 +63,12 @@ def git(root: Path | str, *args: str) -> str:
     return git_bytes(root, *args).decode("utf-8")
 
 
-def valid_signer(status: str) -> str:
-    for line in status.splitlines():
-        fields: list[str] = line.split()
-        if fields[:2] == ["[GNUPG:]", "VALIDSIG"] and fields[-1] in SIGNERS:
-            return fields[-1]
-    raise ValueError("Signature did not match a kernel.org release key")
-
-
 def download(plan: BuildPlan, dest: Path) -> tuple[Path, str]:
     major, _, _ = version_key(plan["linux"])
     name: str = f"linux-{plan['linux']}.tar"
-    for suffix in (".xz", ".sign"):
-        url: str = f"https://cdn.kernel.org/pub/linux/kernel/v{major}.x/{name}{suffix}"
-        subprocess.run(
-            [
-                "curl",
-                "-fsSL",
-                "--proto",
-                "=https",
-                "--retry",
-                "4",
-                "-o",
-                dest / (name + suffix),
-                url,
-            ],
-            check=True,
-        )
-    archive: Path = dest / (name + ".xz")
-    signature: Path = dest / (name + ".sign")
-    with tempfile.TemporaryDirectory() as home:
-        gpg: list[str] = ["gpg", "--batch", "--homedir", home]
-        # WKD, then a fingerprint-specific fallback. Never trust a short key ID.
-        for key, owner in SIGNERS.items():
-            result: subprocess.CompletedProcess[bytes] = subprocess.run(
-                [*gpg, "--auto-key-locate", "clear,wkd", "--locate-keys", f"{owner}@kernel.org"]
-            )
-            if result.returncode or subprocess.run([*gpg, "--list-keys", key]).returncode:
-                subprocess.run(
-                    [*gpg, "--keyserver", "hkps://keyserver.ubuntu.com", "--recv-keys", key]
-                )
-        with subprocess.Popen(["xz", "-dc", archive], stdout=subprocess.PIPE) as stream:
-            status: str = subprocess.check_output(
-                [*gpg, "--status-fd", "1", "--verify", signature, "-"],
-                stdin=stream.stdout,
-                text=True,
-            )
-            if stream.wait() != 0:
-                raise ValueError("Corrupt Linux archive")
-        signer: str = valid_signer(status)
-    return archive, signer
+    base: str = f"https://cdn.kernel.org/pub/linux/kernel/v{major}.x"
+    signer: str = signed_tar(base, name, dest, SIGNERS)
+    return dest / (name + ".xz"), signer
 
 
 def linux_remote(version: str) -> str:

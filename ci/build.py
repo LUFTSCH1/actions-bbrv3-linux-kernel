@@ -169,8 +169,7 @@ def build(
     fragment.write_text(config_inputs(arch, fmt) + configure_bbr(tree, plan["bbr"]))
     abi: str = kernel_abi(plan, fmt)
     # Use one LLVM installation for Kconfig probes, kernel and module stripping.
-    version: str = plan["llvm"]["version"]
-    tools: Path = llvm.bin_dir(version)
+    tools: Path = llvm.build_tools(plan["llvm"])
     env: dict[str, str] = dict(
         os.environ,
         ARCH=karch,
@@ -198,7 +197,7 @@ def build(
         arch,
         fmt,
         plan["bbr"],
-        version,
+        plan["llvm"],
         sources=network_sources(tree, arch, fmt, plan["bbr"]),
     )
     print("Kernel toolchain:", toolchain, flush=True)
@@ -315,7 +314,7 @@ def main() -> None:
         "unsigned_sha256": {name: digest(dest / name) for name in files},
         "toolchain": toolchain,
         "boot_memory_kib": samples["max"],
-        "sections_bytes": section_sizes(tree, llvm.bin_dir(plan["llvm"]["version"])),
+        "sections_bytes": section_sizes(tree, llvm.build_tools(plan["llvm"])),
         "ram_mib": ram,
         "payload_bytes": size,
         "image_bytes": image.stat().st_size,

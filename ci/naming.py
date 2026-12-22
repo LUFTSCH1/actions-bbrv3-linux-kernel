@@ -13,6 +13,7 @@ NVIDIA_PACKAGE: Final[str] = f"{PACKAGE}-nvidia-{NVIDIA_VERSION}"
 AMDGPU_PACKAGE: Final[str] = f"{PACKAGE}-amdgpu"
 FORMATS: Final[tuple[PackageFormat, ...]] = ("deb", "rpm", "apk")
 ARCHES: Final[dict[Arch, str]] = {"x86_64": "amd64", "aarch64": "arm64"}
+GIT_OID: Final[re.Pattern[str]] = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 TAG: Final[re.Pattern[str]] = re.compile(
     rf"v([0-9]+\.[0-9]+\.[0-9]+)-([0-9]+)-{BRAND}-([0-9a-f]{{12}})"
 )

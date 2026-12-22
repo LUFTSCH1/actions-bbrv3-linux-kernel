@@ -28,7 +28,10 @@ class Checkout(TypedDict):
 class LLVM(TypedDict):
     ubuntu: str
     version: str
-    package: str
+    commit: str
+    # One source for the entire matrix, either two signed archives or one APT revision.
+    sha256: NotRequired[dict[Arch, str]]
+    package: NotRequired[str]
 
 
 class BuildPlan(Plan, Checkout):

@@ -5,10 +5,12 @@ from typing import Final
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
+from ci.kernel_org import valid_signer
+from ci.llvm import SIGNERS as LLVM_SIGNERS
 from ci.models import PackageFormat, Plan
 from ci.naming import kernel_abi, package_version, release_id
 from ci.plan import PreviousRelease, google_refs, last_release, plan, stable, version_key
-from ci.source import SIGNERS, valid_signer
+from ci.source import SIGNERS
 
 SHA: Final[str] = "a" * 40
 
@@ -189,7 +191,11 @@ class Planning(unittest.TestCase):
 
     def test_signer_primary_fingerprint(self) -> None:
         key: str = next(iter(SIGNERS))
-        self.assertEqual(valid_signer(f"[GNUPG:] VALIDSIG subkey 0 0 {key}"), key)
+        self.assertEqual(valid_signer(f"[GNUPG:] VALIDSIG subkey 0 0 {key}", SIGNERS), key)
+        with self.assertRaises(ValueError):
+            valid_signer(f"[GNUPG:] VALIDSIG subkey 0 0 {key}", LLVM_SIGNERS)
+        with self.assertRaises(ValueError):
+            valid_signer(f"[GNUPG:] VALIDSIG subkey 0 0 {next(iter(LLVM_SIGNERS))}", SIGNERS)
         for invalid in (f"GOODSIG {key}", f"[GNUPG:] VALIDSIG {key} 1 untrusted", ""):
             with self.assertRaises(ValueError):
-                valid_signer(invalid)
+                valid_signer(invalid, SIGNERS)

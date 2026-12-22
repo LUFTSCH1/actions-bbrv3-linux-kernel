@@ -11,6 +11,7 @@ from typing import Final
 from unittest.mock import patch
 
 from ci import llvm, plan
+from ci.kernel_org import signed_tar
 from ci.models import LLVM, BuildPlan, Plan
 from ci.plan import PreviousRelease
 
@@ -25,7 +26,25 @@ UBUNTU: Final[dict[str, str]] = {
     "VERSION_ID": "26.04",
     "VERSION_CODENAME": "resolute",
 }
-PIN: Final[LLVM] = {"ubuntu": "26.04", "version": "24.1.0", "package": PACKAGE}
+COMMIT: Final[str] = "abc123def456" + "a" * 28
+PIN: Final[LLVM] = {"ubuntu": "26.04", "version": "24.1.0", "commit": COMMIT, "package": PACKAGE}
+ARCHIVE: Final[LLVM] = {
+    "ubuntu": "26.04",
+    "version": "24.1.0",
+    "commit": COMMIT,
+    "sha256": {"x86_64": "a" * 64, "aarch64": "b" * 64},
+}
+
+
+def sums(arm: bool = True) -> str:
+    entries: str = "a" * 64 + "  llvm-24.1.0-x86_64.tar.xz\n"
+    if arm:
+        entries += "b" * 64 + "  llvm-24.1.0-aarch64.tar.xz\n"
+    return (
+        "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\n"
+        + entries
+        + "-----BEGIN PGP SIGNATURE-----\nfixture\n-----END PGP SIGNATURE-----\n"
+    )
 
 
 def index(
@@ -51,6 +70,112 @@ class Toolchain(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 llvm.stable_version(RELEASE | invalid)
 
+    def test_signed_archives_avoid_the_rolling_apt_index(self) -> None:
+        for commit in (COMMIT, "b" * 64):
+            with (
+                self.subTest(commit=commit),
+                patch("platform.freedesktop_os_release", return_value=UBUNTU),
+                patch("ci.metadata.urlopen") as fetch,
+            ):
+                fetch.side_effect = [
+                    io.BytesIO(json.dumps(RELEASE).encode()),
+                    io.BytesIO(json.dumps({"sha": commit}).encode()),
+                    io.BytesIO(sums().encode()),
+                ]
+                self.assertEqual(llvm.resolve(), ARCHIVE | {"commit": commit})
+                self.assertEqual(
+                    [c.args[0].full_url for c in fetch.call_args_list],
+                    [
+                        llvm.LATEST,
+                        f"{llvm.PROJECT}/commits/llvmorg-24.1.0",
+                        f"{llvm.FILES}/sha256sums.asc",
+                    ],
+                )
+
+    def test_inconsistent_archive_metadata_does_not_switch_providers(self) -> None:
+        for bad in (
+            "",
+            sums()[:120],
+            sums().replace("a" * 64, "g" * 64),
+            sums().replace("aarch64", "x86_64"),
+        ):
+            with (
+                self.subTest(index=bad),
+                patch("platform.freedesktop_os_release", return_value=UBUNTU),
+                patch("ci.llvm.read_json", side_effect=[RELEASE, {"sha": COMMIT}]),
+                patch("ci.llvm.fetch", return_value=bad.encode()),
+                patch("ci.llvm.apt_revision") as apt,
+                self.assertRaises(ValueError),
+            ):
+                llvm.resolve()
+            apt.assert_not_called()
+
+    def test_incomplete_archives_require_apt_for_the_entire_matrix(self) -> None:
+        with (
+            patch("platform.freedesktop_os_release", return_value=UBUNTU),
+            patch("ci.llvm.read_json", side_effect=[RELEASE, {"sha": COMMIT}]),
+            patch("ci.llvm.fetch", return_value=sums(arm=False).encode()),
+            patch("ci.llvm.apt_revision", return_value=PACKAGE) as apt,
+        ):
+            self.assertEqual(llvm.resolve(), PIN)
+            apt.assert_called_once_with("resolute", "24.1.0", COMMIT)
+
+    def test_reject_mixed_or_incomplete_pins_before_installation(self) -> None:
+        cases: tuple[LLVM, ...] = (
+            {**ARCHIVE, "package": PACKAGE},
+            {**ARCHIVE, "sha256": {"x86_64": "a" * 64}},
+            {**ARCHIVE, "commit": COMMIT[:12]},
+            {**ARCHIVE, "version": "24.1.0-rc1"},
+        )
+        for bad in cases:
+            with self.subTest(fields=bad), self.assertRaises(ValueError):
+                llvm.validate(bad)
+        with self.assertRaises(ValueError):
+            llvm.validate({**PIN, "commit": "d" * 40})
+
+    def test_archive_verification_precedes_extraction_and_never_retries_with_apt(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch("ci.llvm.native_arch", return_value="aarch64"),
+            patch("ci.llvm.Path.cwd", return_value=Path(tmp)),
+            patch("ci.llvm.signed_tar", side_effect=ValueError("bad signature")) as verify,
+            patch("ci.llvm.subprocess.run") as run,
+        ):
+            with self.assertRaisesRegex(ValueError, "bad signature"):
+                llvm.install(ARCHIVE)
+            self.assertEqual(verify.call_args.args[1], "llvm-24.1.0-aarch64.tar")
+            self.assertEqual(verify.call_args.kwargs["sha256"], "b" * 64)
+            run.assert_not_called()
+            self.assertFalse(llvm.build_tools(ARCHIVE).exists())
+
+    def test_mismatched_archive_stops_before_unpacking(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch("ci.kernel_org.subprocess.run"),
+            patch("ci.kernel_org.subprocess.Popen") as unpack,
+        ):
+            (Path(tmp) / "llvm.tar.xz").write_bytes(b"different archive")
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                signed_tar(llvm.FILES, "llvm.tar", Path(tmp), llvm.SIGNERS, sha256="0" * 64)
+            unpack.assert_not_called()
+
+    def test_clang_and_lld_must_report_the_release_commit_and_version(self) -> None:
+        clang: str = f"ClangBuiltLinux clang version 24.1.0 (https://github.com/llvm/llvm-project.git {COMMIT})"
+        lld: str = f"ClangBuiltLinux LLD 24.1.0 (https://github.com/llvm/llvm-project.git {COMMIT})"
+        with patch("ci.llvm.subprocess.check_output", side_effect=[clang, lld]):
+            llvm.check_tools(Path("tools/bin"), ARCHIVE)
+        for tool, linker in (
+            (clang, lld.replace(COMMIT, "b" * 40)),
+            (clang.replace("24.1.0", "24.1.01"), lld),
+            (clang.replace(COMMIT, COMMIT[:12]), lld),
+        ):
+            with (
+                self.subTest(clang=tool, lld=linker),
+                patch("ci.llvm.subprocess.check_output", side_effect=[tool, linker]),
+                self.assertRaises(ValueError),
+            ):
+                llvm.check_tools(Path("tools/bin"), ARCHIVE)
+
     def test_both_architectures_require_the_same_stable_revision(self) -> None:
         amd: str = index("amd64")
         arm: str = index("arm64")
@@ -62,27 +187,25 @@ class Toolchain(unittest.TestCase):
             (amd, index("arm64", PACKAGE + ".2"), True),
             (amd, arm.replace(PACKAGE, PACKAGE + ".2", 1), True),
             (index("amd64", ahead), index("arm64", ahead), True),
-            (amd, index("arm64", "1:24.0.9-1"), True),
+            (amd, index("arm64", PACKAGE.replace("24.1.0", "24.0.9")), True),
+            (amd.replace(COMMIT[:12], "0" * 12), arm.replace(COMMIT[:12], "0" * 12), True),
         ):
             with (
                 self.subTest(amd64=x86_index, arm64=arm_index),
-                patch("platform.freedesktop_os_release", return_value=UBUNTU),
                 patch("ci.metadata.urlopen") as fetch,
             ):
                 fetch.side_effect = [
-                    io.BytesIO(json.dumps(RELEASE).encode()),
                     io.BytesIO(gzip.compress(x86_index.encode())),
                     io.BytesIO(gzip.compress(arm_index.encode())),
                 ]
                 if pending:
                     with self.assertRaisesRegex(llvm.PackagesPending, "24.1.0") as result:
-                        llvm.resolve()
+                        llvm.apt_revision("resolute", "24.1.0", COMMIT)
                     self.assertIn("arm64/clang-24", str(result.exception))
                     self.assertIn("amd64/lld-24", str(result.exception))
                 else:
-                    self.assertEqual(llvm.resolve(), PIN)
-                self.assertEqual(fetch.call_args_list[0].args[0].full_url, llvm.LATEST)
-                for call, arch in zip(fetch.call_args_list[1:], ("amd64", "arm64"), strict=True):
+                    self.assertEqual(llvm.apt_revision("resolute", "24.1.0", COMMIT), PACKAGE)
+                for call, arch in zip(fetch.call_args_list, ("amd64", "arm64"), strict=True):
                     self.assertEqual(
                         call.args[0].full_url,
                         "https://apt.llvm.org/resolute/dists/llvm-toolchain-resolute-24"
@@ -97,11 +220,13 @@ class Toolchain(unittest.TestCase):
         ):
             fetch.side_effect = [
                 io.BytesIO(json.dumps(RELEASE).encode()),
+                io.BytesIO(json.dumps({"sha": COMMIT}).encode()),
+                io.BytesIO(sums(arm=False).encode()),
                 io.BytesIO(gzip.compress(index("amd64").encode())),
                 io.BytesIO(gzip.compress(index("arm64").encode())),
             ]
             self.assertEqual(llvm.resolve()["ubuntu"], "24.04")
-            for call in fetch.call_args_list[1:]:
+            for call in fetch.call_args_list[3:]:
                 self.assertIn("/noble/dists/llvm-toolchain-noble-24/", call.args[0].full_url)
 
     def test_corrupt_or_incomplete_indexes_are_not_a_pending_release(self) -> None:
@@ -119,7 +244,7 @@ class Toolchain(unittest.TestCase):
     def test_reject_other_versions_even_if_both_indexes_agree(self) -> None:
         for package in ("1:24.1.0~rc1-1", "1:24.1.0~git123-1", "1:24.1.1-1", "1:24.1.00-1"):
             with self.subTest(package=package):
-                self.assertFalse(llvm.matches_release(package, "24.1.0"))
+                self.assertFalse(llvm.matches_release(package, "24.1.0", COMMIT))
 
     @unittest.skipUnless(shutil.which("dpkg"), "requires Debian version comparison")
     def test_latest_common_debian_revision(self) -> None:
@@ -134,7 +259,7 @@ class Toolchain(unittest.TestCase):
         ):
             llvm.main()
         resolve.assert_called_once_with()
-        self.assertEqual(output.getvalue().strip(), PACKAGE)
+        self.assertEqual(json.loads(output.getvalue()), PIN)
 
     def test_native_install_reads_only_the_frozen_manifest(self) -> None:
         with (
@@ -147,7 +272,14 @@ class Toolchain(unittest.TestCase):
             args: list[str] = ["ci.llvm", "--manifest", str(path)]
             with patch("sys.argv", args), redirect_stdout(io.StringIO()) as output:
                 llvm.main()
-            self.assertEqual(output.getvalue().strip(), PACKAGE)
+            self.assertEqual(json.loads(output.getvalue()), PIN)
+            with (
+                patch("sys.argv", [*args, "--install"]),
+                patch("ci.llvm.subprocess.run") as run,
+                redirect_stdout(io.StringIO()),
+            ):
+                llvm.main()
+                run.assert_called_once_with(["sh", "ci/install-llvm-apt.sh", PACKAGE], check=True)
             resolve.assert_not_called()
             path.write_text(json.dumps({"llvm": PIN | {"ubuntu": "24.04"}}))
             with patch("sys.argv", args), self.assertRaisesRegex(ValueError, "Ubuntu 24.04"):

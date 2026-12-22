@@ -5,7 +5,9 @@ from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Final
 
-from ci.models import BBR, Arch, PackageFormat, Toolchain
+from ci.llvm import matches_revision
+from ci.llvm import validate as validate_llvm
+from ci.models import BBR, LLVM, Arch, PackageFormat, Toolchain
 
 BUILTIN: Final[list[str]] = """
 CC_IS_CLANG LD_IS_LLD 64BIT SMP EFI EFI_STUB EFI_PARTITION PCI PCI_MSI ACPI DEVTMPFS BLK_DEV_INITRD
@@ -113,7 +115,7 @@ def check_config(
     arch: Arch,
     fmt: PackageFormat,
     bbr: BBR,
-    llvm_version: str,
+    llvm: LLVM,
     *,
     sources: Collection[str] | None = None,
 ) -> Toolchain:
@@ -212,6 +214,11 @@ def check_config(
         available.extend(["I40E", "ICE", "MLX5_CORE", "BNXT", "SCSI_MPT3SAS", "MEGARAID_SAS"])
     problems.extend(f"missing {k}" for k in available if cfg.get(k) not in ("m", "y"))
     problems.extend(f"unwanted {k}" for k in excluded if cfg.get(k) in ("m", "y"))
+    # A branch snapshot may report the same version number as the tagged build.
+    validate_llvm(llvm)
+    llvm_version: str = llvm["version"]
+    if not matches_revision(cfg.get("CC_VERSION_TEXT", ""), llvm):
+        problems.append("Clang revision differs from the release plan")
     # Kconfig encodes tool versions as major * 10000 + minor * 100 + patch.
     for tool in ("CLANG", "LLD"):
         major, rest = divmod(int(cfg.get(f"{tool}_VERSION", "0")), 10000)

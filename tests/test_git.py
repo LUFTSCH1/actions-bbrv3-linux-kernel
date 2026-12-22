@@ -130,7 +130,12 @@ class GitFormats(unittest.TestCase):
             **project,
             "google_tip": tip,
             "fingerprint": "test",
-            "llvm": {"ubuntu": "26.04", "version": "23.1.8", "package": "1:23.1.8-1"},
+            "llvm": {
+                "ubuntu": "26.04",
+                "version": "23.1.8",
+                "commit": "1" * 40,
+                "sha256": {"x86_64": "a" * 64, "aarch64": "b" * 64},
+            },
             "keys": {"archive.asc": "gpg", "kvmnet.ec.pub": "apk", "kvmnet.mldsa.pub": "pq"},
         }
         with (
@@ -150,6 +155,8 @@ class GitFormats(unittest.TestCase):
             self.assertEqual(args[args.index("--target") + 1], project["commit"])
             data: dict[str, str] = {"tag_name": args[3], "body": args[args.index("--notes") + 1]}
             self.assertIn("LLVM/Clang `23.1.8`", data["body"])
+            self.assertIn("ClangBuiltLinux", data["body"])
+            self.assertIn("1" * 40, data["body"])
             self.assertIn("kvmnet.mldsa.pub", data["body"])
             with (
                 patch("ci.plan.read_json", return_value=data),

@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from fixtures import (
     BBR3,
-    LLVM_VERSION,
+    LLVM_PIN,
     MEMORY,
     PLAN,
     SOURCE,
@@ -24,7 +24,7 @@ from fixtures import (
 
 from ci import build, llvm, package, repository
 from ci.models import BBR as BBRInfo
-from ci.models import Arch, BuildResult, RepositoryManifest, Toolchain
+from ci.models import LLVM, Arch, BuildResult, RepositoryManifest, Toolchain
 from ci.naming import (
     AMDGPU_PACKAGE,
     ARCHES,
@@ -58,8 +58,8 @@ class ConfigTests(unittest.TestCase):
                     pairs: list[tuple[str, str]] = re.findall("^CONFIG_(\\w+)=(.*)$", text, re.M)
                     self.assertEqual(len(pairs), len(dict(pairs)))
                     base: str = generated_config(arch, fmt, "bbr")
-                    info: Toolchain = check_config(base, arch, fmt, BBR, LLVM_VERSION)
-                    self.assertEqual(info["clang"], LLVM_VERSION)
+                    info: Toolchain = check_config(base, arch, fmt, BBR, LLVM_PIN)
+                    self.assertEqual(info["clang"], LLVM_PIN["version"])
                     self.assertEqual(info["optimization"], "-Os" if fmt == "apk" else "-O2")
                     self.assertEqual(info["lto"], "none" if fmt == "apk" else "thin")
                     for key in (
@@ -75,11 +75,11 @@ class ConfigTests(unittest.TestCase):
                     ):
                         broken: str = base.replace(f"CONFIG_{key}=y", f"CONFIG_{key}=n")
                         with self.assertRaisesRegex(ValueError, key):
-                            check_config(broken, arch, fmt, BBR, LLVM_VERSION)
+                            check_config(broken, arch, fmt, BBR, LLVM_PIN)
                     with self.assertRaisesRegex(ValueError, "DEFAULT_TCP_CONG"):
-                        check_config(base, arch, fmt, BBR3, LLVM_VERSION)
+                        check_config(base, arch, fmt, BBR3, LLVM_PIN)
                     with self.assertRaisesRegex(ValueError, "DRM"):
-                        check_config(base + "CONFIG_DRM=y\n", arch, fmt, BBR, LLVM_VERSION)
+                        check_config(base + "CONFIG_DRM=y\n", arch, fmt, BBR, LLVM_PIN)
 
     def test_compute_driver_contract(self) -> None:
         for arch in build.ARCH:
@@ -90,7 +90,7 @@ class ConfigTests(unittest.TestCase):
                         wrong: str = "y" if fmt == "apk" else "n"
                         with self.assertRaisesRegex(ValueError, key):
                             check_config(
-                                base + f"CONFIG_{key}={wrong}\n", arch, fmt, BBR3, LLVM_VERSION
+                                base + f"CONFIG_{key}={wrong}\n", arch, fmt, BBR3, LLVM_PIN
                             )
 
     def test_x86_runtime_acceleration_and_guest_scheduling(self) -> None:
@@ -105,11 +105,11 @@ class ConfigTests(unittest.TestCase):
         ):
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
                 check_config(
-                    config.replace(f"{key}=y", f"{key}=n"), "x86_64", "apk", BBR3, LLVM_VERSION
+                    config.replace(f"{key}=y", f"{key}=n"), "x86_64", "apk", BBR3, LLVM_PIN
                 )
         with self.assertRaisesRegex(ValueError, "X86_NATIVE_CPU"):
             check_config(
-                config.replace("NATIVE_CPU=n", "NATIVE_CPU=y"), "x86_64", "apk", BBR3, LLVM_VERSION
+                config.replace("NATIVE_CPU=n", "NATIVE_CPU=y"), "x86_64", "apk", BBR3, LLVM_PIN
             )
 
     def test_arm64_crypto_and_module_signing(self) -> None:
@@ -121,7 +121,7 @@ class ConfigTests(unittest.TestCase):
         ):
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
                 check_config(
-                    config.replace(f"{key}=y", f"{key}=n"), "aarch64", "rpm", BBR3, LLVM_VERSION
+                    config.replace(f"{key}=y", f"{key}=n"), "aarch64", "rpm", BBR3, LLVM_PIN
                 )
 
     def test_cloud_driver_and_network_contract(self) -> None:
@@ -153,7 +153,7 @@ class ConfigTests(unittest.TestCase):
                             arch,
                             fmt,
                             BBR3,
-                            LLVM_VERSION,
+                            LLVM_PIN,
                         )
 
     def test_storage_and_rdma_stay_modular_and_out_of_alpine(self) -> None:
@@ -165,12 +165,12 @@ class ConfigTests(unittest.TestCase):
                         self.subTest(arch=arch, fmt=fmt, key=key),
                         self.assertRaisesRegex(ValueError, key),
                     ):
-                        check_config(config + f"CONFIG_{key}=y\n", arch, fmt, BBR3, LLVM_VERSION)
+                        check_config(config + f"CONFIG_{key}=y\n", arch, fmt, BBR3, LLVM_PIN)
                 if fmt != "apk":
                     for key in ("DEVICE_PRIVATE", "DMA_SHARED_BUFFER", "HMM_MIRROR"):
                         with self.assertRaisesRegex(ValueError, key):
                             check_config(
-                                config.replace(f"CONFIG_{key}=y", ""), arch, fmt, BBR3, LLVM_VERSION
+                                config.replace(f"CONFIG_{key}=y", ""), arch, fmt, BBR3, LLVM_PIN
                             )
 
     def test_kdump_uses_the_file_loader_on_regular_hosts(self) -> None:
@@ -181,16 +181,14 @@ class ConfigTests(unittest.TestCase):
                     self.subTest(arch=arch, fmt=fmt),
                     self.assertRaisesRegex(ValueError, "unwanted KEXEC$"),
                 ):
-                    check_config(config + "CONFIG_KEXEC=y\n", arch, fmt, BBR3, LLVM_VERSION)
+                    check_config(config + "CONFIG_KEXEC=y\n", arch, fmt, BBR3, LLVM_PIN)
                 if fmt == "apk":
                     for key in ("KEXEC_FILE", "CRASH_DUMP"):
                         with (
                             self.subTest(arch=arch, key=key),
                             self.assertRaisesRegex(ValueError, f"unwanted {key}"),
                         ):
-                            check_config(
-                                config + f"CONFIG_{key}=y\n", arch, fmt, BBR3, LLVM_VERSION
-                            )
+                            check_config(config + f"CONFIG_{key}=y\n", arch, fmt, BBR3, LLVM_PIN)
                     continue
                 image: str = (
                     "KEXEC_BZIMAGE_VERIFY_SIG" if arch == "x86_64" else "KEXEC_IMAGE_VERIFY_SIG"
@@ -203,7 +201,7 @@ class ConfigTests(unittest.TestCase):
                         broken: str = config.replace(
                             f"CONFIG_{key}=y", f"# CONFIG_{key} is not set"
                         )
-                        check_config(broken, arch, fmt, BBR3, LLVM_VERSION)
+                        check_config(broken, arch, fmt, BBR3, LLVM_PIN)
 
     def test_container_host_requirements(self) -> None:
         for fmt in FORMATS:
@@ -230,7 +228,7 @@ class ConfigTests(unittest.TestCase):
                         "x86_64",
                         fmt,
                         BBR3,
-                        LLVM_VERSION,
+                        LLVM_PIN,
                     )
 
     def test_network_optimization_profiles(self) -> None:
@@ -321,14 +319,14 @@ class ConfigTests(unittest.TestCase):
                     self.assertRaisesRegex(ValueError, key.removesuffix("_VERSION")),
                 ):
                     broken: str = raw.replace(f"CONFIG_{key}=", "# absent ")
-                    check_config(broken, "aarch64", fmt, BBR3, LLVM_VERSION)
+                    check_config(broken, "aarch64", fmt, BBR3, LLVM_PIN)
 
     def test_wrong_llvm_patch_is_rejected(self) -> None:
         raw: str = generated_config("aarch64", "apk")
         for tool in ("CLANG", "LLD"):
             with self.subTest(tool=tool), self.assertRaisesRegex(ValueError, tool):
                 broken: str = raw.replace(f"{tool}_VERSION=230108", f"{tool}_VERSION=230107")
-                check_config(broken, "aarch64", "apk", BBR3, LLVM_VERSION)
+                check_config(broken, "aarch64", "apk", BBR3, LLVM_PIN)
 
     def test_boot_requires_real_sample_and_clean_exit(self) -> None:
         log: str = boot_log("kernel")
@@ -349,7 +347,7 @@ class ConfigTests(unittest.TestCase):
         )
         with patch("ci.build.subprocess.check_output", return_value=output):
             self.assertEqual(
-                build.section_sizes(Path("kernel"), llvm.bin_dir(LLVM_VERSION)),
+                build.section_sizes(Path("kernel"), llvm.bin_dir(LLVM_PIN["version"])),
                 {".text": 1048576, ".BTF": 512, ".data": 256, ".bss": 16},
             )
 
@@ -377,7 +375,7 @@ class ConfigTests(unittest.TestCase):
                     )
                     (tree / "other.c").write_text("int f(int n) {return n * 2;}\n")
                     info: Toolchain = check_config(
-                        generated_config(arch, fmt), arch, fmt, BBR3, LLVM_VERSION
+                        generated_config(arch, fmt), arch, fmt, BBR3, LLVM_PIN
                     )
                     flags: list[str] = [info["optimization"]]
                     if info["lto"] == "thin":
@@ -797,6 +795,30 @@ class SigningGate(unittest.TestCase):
                 result.write_text(json.dumps(data))
                 with self.assertRaisesRegex(ValueError, "artifact"):
                     repository.collect()
+
+    def test_signer_rejects_same_version_from_another_llvm_commit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            self.create_fixture()
+            config: Path = Path("out/deb-x86_64/kernel.config")
+            config.write_text(config.read_text().replace(LLVM_PIN["commit"], "f" * 40))
+            with self.assertRaisesRegex(ValueError, "Clang revision"):
+                repository.collect()
+
+    def test_ubuntu_clang_requires_the_planned_apt_revision(self) -> None:
+        revision: str = "++20261220093723+" + LLVM_PIN["commit"][:12] + "-1~exp1~42"
+        text: str = generated_config("aarch64", "rpm").replace(
+            f"ClangBuiltLinux clang version 23.1.8 (llvm {LLVM_PIN['commit']})",
+            f"Ubuntu clang version 23.1.8 ({revision})",
+        )
+        apt: LLVM = {
+            "ubuntu": "26.04",
+            "version": "23.1.8",
+            "commit": LLVM_PIN["commit"],
+            "package": f"1:23.1.8~{revision}",
+        }
+        check_config(text, "aarch64", "rpm", BBR3, apt)
+        with self.assertRaisesRegex(ValueError, "Clang revision"):
+            check_config(text.replace("~42", "~43"), "aarch64", "rpm", BBR3, apt)
 
     def test_consistent_artifact_with_wrong_llvm_patch_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, chdir(tmp):

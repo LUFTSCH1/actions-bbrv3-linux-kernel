@@ -4,7 +4,7 @@ import json
 import subprocess
 from pathlib import Path
 
-from ci.models import Checkout, ReleaseManifest
+from ci.models import LLVM, Checkout, ReleaseManifest
 from ci.naming import kernel_abi
 from ci.plan import checkout
 
@@ -31,10 +31,14 @@ def main() -> None:
     project: Checkout = checkout()
     if plan["commit"] != project["commit"] or plan["object_format"] != project["object_format"]:
         raise ValueError("Release target differs from the signed manifest")
+    llvm: LLVM = plan["llvm"]
+    source: str = (
+        f"APT `{llvm['package']}`" if "package" in llvm else "ClangBuiltLinux (kernel.org)"
+    )
     notes: str = f"""Linux {plan["linux"]} · Google BBR v3 [{plan["google_tip"][:12]}](https://github.com/google/bbr/commit/{plan["google_tip"]})
 
 Kernel release `{plan["abi"]}` · Alpine `{kernel_abi(plan, "apk")}`
-Ubuntu `{plan["llvm"]["ubuntu"]}` · LLVM/Clang `{plan["llvm"]["version"]}` · APT `{plan["llvm"]["package"]}`
+Ubuntu `{llvm["ubuntu"]}` · LLVM/Clang `{llvm["version"]}` · {source} · [`{llvm["commit"][:12]}`](https://github.com/llvm/llvm-project/commit/{llvm["commit"]})
 Build inputs `{plan["identity"]}`
 Source `{plan["object_format"]}:{plan["commit"]}`
 

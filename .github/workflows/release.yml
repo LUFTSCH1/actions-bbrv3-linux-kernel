@@ -87,7 +87,7 @@ jobs:
       matrix:
         arch: [x86_64, aarch64]
         format: [deb, rpm, apk]
-        # Follow ubuntu-latest once per run. Both architectures need the same LLVM APT revision.
+        # Use the Ubuntu release and LLVM source chosen once by the planner.
         include:
           - arch: x86_64
             runner: ubuntu-${{ needs.plan.outputs.ubuntu }}
