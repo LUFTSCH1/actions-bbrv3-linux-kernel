@@ -157,4 +157,33 @@ kernel-core-6.12.0-9.el10.x86_64' ]
 family=apk
 original=6.18.2-0-virt
 [ "$(printf '%s\n' lts virt | vendor_versions | newest)" = virt ]
+
+# Run the controller with local paths and no access to the host's OpenRC.
+sed 's|^lib=/usr/lib/kvmnet$|lib=.|; s|^state=/etc/kvmnet$|state=.|' setup/kvmnet > "$tmp/kvmnet"
+grep -qxF 'lib=.' "$tmp/kvmnet"
+grep -qxF 'state=.' "$tmp/kvmnet"
+cp setup/lib/retain.sh "$tmp"
+(
+    cd "$tmp"
+    export PATH="$tmp:$PATH"
+    echo apk > family
+    echo "$original" > original
+    echo "$abi-kvmnet" > abi
+    echo 'select_kernel() { [ "$*" = "kvmnet virt" ]; }' > boot.sh
+    printf '%s\n' '#!/bin/sh' 'echo 0' > id
+    printf '%s\n' '#!/bin/sh' '[ "$*" = "info -e linux-virt" ]' > apk
+    printf '%s\n' '#!/bin/sh' '[ "$*" = "add crond default" ]' > rc-update
+    cat > rc-service <<'EOF'
+#!/bin/sh
+[ "$*" = "--ifnotstarted crond start" ] || exit 1
+[ -f started ] || { [ -f ready ] && echo start >> started; }
+EOF
+    chmod +x id apk rc-update rc-service
+    if sh kvmnet enable; then die 'Ignored crond failure'; fi
+    [ ! -e enabled ] || die 'Enabled maintenance without crond'
+    touch ready
+    sh kvmnet enable
+    sh kvmnet enable
+    [ -f enabled ] && [ "$(cat started)" = start ] || die 'Unexpected crond startup'
+)
 echo 'Boot menu and retention tests passed'

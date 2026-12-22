@@ -20,12 +20,15 @@ fallback=$(printf '%s\n' "$installed" | vendor_versions | newest) || die 'No com
 
 enable_policy() {
     select_kernel "$active" "$fallback"
-    touch "$state/enabled"
     if [ "$family" = apk ]; then
         rc-update add crond default
-        rc-service crond start
+        rc-service --ifnotstarted crond start
     else
         systemctl daemon-reload
+    fi
+    # A persistent timer may start the service as soon as it is enabled.
+    [ -f "$state/enabled" ] || touch "$state/enabled"
+    if [ "$family" != apk ]; then
         systemctl enable --now kvmnet.timer
     fi
 }
