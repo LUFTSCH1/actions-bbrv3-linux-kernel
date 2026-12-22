@@ -36,4 +36,4 @@ EOF
         done
     '
 done
-sh tests/apk-repository.sh
+sh tests/apk-repository.sh "$abi-kvmnet"

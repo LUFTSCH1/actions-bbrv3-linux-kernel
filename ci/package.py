@@ -16,7 +16,7 @@ def template(source: str, dest: Path, **values: str | Path | int) -> None:
     text: str = Path(source).read_text()
     for name, value in values.items():
         text = text.replace(f"@{name}@", str(value))
-    dest.write_text(text)
+    dest.write_text(text, newline="\n")
     dest.chmod(0o755)
 
 
@@ -30,10 +30,14 @@ def tools(root: Path, fmt: PackageFormat, abi: str) -> None:
     install("setup/kvmnet", root / "usr/sbin/kvmnet", 0o755)
     for file in Path("setup/lib").iterdir():
         install(file, root / "usr/lib/kvmnet" / file.name)
-    (root / "usr/lib/kvmnet/abi").write_text(abi + "\n")
+    (root / "usr/lib/kvmnet/abi").write_text(abi + "\n", newline="\n")
     if fmt == "apk":
         # update-extlinux derives the stable LABEL from the kernel.release directory.
         install(root / "usr/lib/kvmnet/abi", root / "usr/share/kernel/kvmnet/kernel.release")
+        # mkinitfs otherwise splits the ABI after the last digit followed by a dash.
+        modules: Path = root / "lib/modules" / abi
+        modules.mkdir(parents=True, exist_ok=True)
+        (modules / "kernel-suffix").write_text("-kvmnet\n", newline="\n")
         install("packaging/apk/daily", root / "etc/periodic/daily/kvmnet", 0o755)
     else:
         for path in Path("packaging/systemd").iterdir():

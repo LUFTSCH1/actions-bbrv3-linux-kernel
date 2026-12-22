@@ -25,9 +25,20 @@ kvmnet status
 ls -lh /boot/vmlinuz-* /boot/initramfs-*
 ```
 
-安装后，公钥位于 `/etc/apk/keys/kvmnet.ec.pub`，带 `@kvmnet` 标签的 v3 源位于 `/etc/apk/repositories.d/kvmnet.list`。标签约束选包，apk 的公钥目录仍是全局信任区。GRUB 选择实际匹配的启动项。
+安装后，公钥位于 `/etc/apk/keys/kvmnet.ec.pub`，带 `@kvmnet` 标签的 v3 源位于 `/etc/apk/repositories.d/kvmnet.list`。标签约束选包，apk 的公钥目录仍是全局信任区。安装脚本会刷新索引，避免换钥后继续读取旧签名。换钥时应先独立核对新公钥的摘要。
 
-Extlinux 根据 `/usr/share/kernel/kvmnet/kernel.release` 生成稳定的 `LABEL kvmnet`。安装脚本在 `/etc/update-extlinux.conf` 设置 `default=kvmnet`。使用菜单时，`/boot/extlinux.conf` 的顶层 `DEFAULT` 仍指向 `menu.c32` 或 `vesamenu.c32`。重启前确认 `MENU DEFAULT` 位于目标标签下，项目和原厂条目各有匹配的 `LINUX` 与 `INITRD`。
+## 重启前检查
+
+GRUB 选择与镜像和 initramfs 匹配的启动项。Extlinux 根据 `/usr/share/kernel/kvmnet/kernel.release` 生成 `LABEL kvmnet`。安装脚本在 `/etc/update-extlinux.conf` 设置 `default=kvmnet`。使用菜单时，`/boot/extlinux.conf` 的顶层 `DEFAULT` 仍指向 `menu.c32` 或 `vesamenu.c32`。确认 `MENU DEFAULT` 位于目标标签下，项目和原厂条目各有匹配的 `LINUX` 与 `INITRD`。
+
+用待启动版本检查引导元数据。升级后，`uname -r` 仍显示正在运行的旧版本。
+
+```sh
+abi=$(cat /usr/lib/kvmnet/abi)
+cmp /usr/lib/kvmnet/abi /usr/share/kernel/kvmnet/kernel.release
+grep -Fx -- '-kvmnet' "/lib/modules/$abi/kernel-suffix"
+test -s /boot/initramfs-kvmnet
+```
 
 确认备用项可用后执行 `reboot`。重新登录后检查以下结果。
 
@@ -42,7 +53,7 @@ cat /etc/periodic/daily/kvmnet
 
 `kvmnet maintain` 执行日常维护。手动更新可用 `apk --no-cache add --upgrade linux-luft-cloud-bbrv3@kvmnet`。日常 `apk upgrade` 仍负责系统及原厂内核更新。
 
-`uname -r` 以 `-luft-cloud-bbrv3-<12 位摘要>-kvmnet` 结尾。最后一段让 mkinitfs 在后续更新中继续写入 `initramfs-kvmnet`。
+`uname -r` 以 `-luft-cloud-bbrv3-<12 位摘要>-kvmnet` 结尾。[mkinitfs 触发脚本](https://gitlab.alpinelinux.org/alpine/aports/-/blob/master/main/mkinitfs/mkinitfs.trigger) 读取模块目录中的 `kernel-suffix`，固定写入 `/boot/initramfs-kvmnet`。即使摘要以字母结尾，文件名也保持不变。
 
 同名包滚动替换 `vmlinuz-kvmnet`、`initramfs-kvmnet` 和模块目录。升级后旧内核可继续运行，尚未加载的旧版模块可能已不可用。应尽快安排重启。引导所需的 VirtIO 和常用根文件系统已编进内核。若同时装有 virt 和 lts，脚本不会自行删除另一种风味。
 

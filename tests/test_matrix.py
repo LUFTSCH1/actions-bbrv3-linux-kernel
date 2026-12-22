@@ -347,13 +347,16 @@ class ConfigTests(unittest.TestCase):
                 root.mkdir()
                 abi: str = kernel_abi(PLAN, fmt)
                 package.tools(root, fmt, abi)
-                self.assertEqual((root / "usr/lib/kvmnet/abi").read_text().strip(), abi)
+                self.assertEqual((root / "usr/lib/kvmnet/abi").read_bytes(), (abi + "\n").encode())
                 self.assertTrue((root / "usr/lib/kvmnet/menu.awk").is_file())
-                release = root / "usr/share/kernel/kvmnet/kernel.release"
+                release: Path = root / "usr/share/kernel/kvmnet/kernel.release"
+                suffix: Path = root / "lib/modules" / abi / "kernel-suffix"
                 if fmt == "apk":
-                    self.assertEqual(release.read_text(), abi + "\n")
+                    self.assertEqual(release.read_bytes(), (abi + "\n").encode())
+                    self.assertEqual(suffix.read_bytes(), b"-kvmnet\n")
                 else:
                     self.assertFalse(release.exists())
+                    self.assertFalse(suffix.exists())
             spec: Path = Path(tmp) / "kernel.spec"
             package.template(
                 "packaging/rpm/kvmnet.spec.in",
@@ -442,7 +445,8 @@ class NativePackageTests(unittest.TestCase):
 
     def test_signed_apk_repositories(self) -> None:
         # Follow the unsigned build -> isolated signer -> fresh client path with tiny packages.
-        package.tools(self.root, "apk", kernel_abi(PLAN, "apk"))
+        abi: str = kernel_abi(PLAN, "apk")
+        package.tools(self.root, "apk", abi)
         for arch in ARCHES:
             (self.root / "boot/vmlinuz-kvmnet").write_text(arch)
             dest: Path = Path("out") / arch
@@ -471,7 +475,7 @@ class NativePackageTests(unittest.TestCase):
         )
         subprocess.run(["openssl", "pkey", "-in", ec, "-pubout", "-out", public], check=True)
         repository.apk(ec)
-        subprocess.run(["sh", self.client], check=True)
+        subprocess.run(["sh", self.client, abi], check=True)
 
 
 class SigningGate(unittest.TestCase):

@@ -33,7 +33,7 @@ enable_policy() {
 maintain() {
     [ -f "$state/enabled" ] || die 'Automatic maintenance is disabled'
     if [ "$running" != "$abi" ]; then
-        echo "Waiting for verified boot of $abi. Keeping $running and $fallback."
+        echo "Waiting for verified boot of $abi. Running $running. Fallback is $fallback."
         return 0
     fi
     prune

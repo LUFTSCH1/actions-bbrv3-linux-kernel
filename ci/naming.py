@@ -31,7 +31,7 @@ def release_id(version: str, serial: int, identity: str) -> str:
 
 
 def kernel_abi(plan: Plan, fmt: PackageFormat) -> str:
-    # mkinitfs uses the last dash-separated field for /boot/initramfs-<flavour>.
+    # Preserve the Alpine flavour suffix in uname -r.
     return plan["abi"] + ("-kvmnet" if fmt == "apk" else "")
 
 
