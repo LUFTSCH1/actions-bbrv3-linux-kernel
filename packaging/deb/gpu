@@ -1,4 +1,5 @@
 #!/bin/sh
+# Both optional GPU packages use the standard kernel module index.
 set -eu
 abi='@ABI@'
 case "$1" in

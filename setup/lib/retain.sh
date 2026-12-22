@@ -89,9 +89,9 @@ remove_version() {
             set -- "linux-image-$old"
             case "$old" in
                 *-luft-cloud-bbrv3-*)
-                    if installed_deb "linux-nvidia-$old"; then
-                        set -- "$@" "linux-nvidia-$old"
-                    fi ;;
+                    for prefix in linux-nvidia linux-amdgpu linux-drm; do
+                        if installed_deb "$prefix-$old"; then set -- "$@" "$prefix-$old"; fi
+                    done ;;
             esac
             for prefix in linux-modules linux-modules-extra; do
                 if installed_deb "$prefix-$old"; then
@@ -104,9 +104,9 @@ remove_version() {
             case "$old" in
                 *-luft-cloud-bbrv3-*)
                     set -- "kvmnet-image-$old"
-                    if rpm -q "kvmnet-nvidia-$old" >/dev/null 2>&1; then
-                        set -- "$@" "kvmnet-nvidia-$old"
-                    fi ;;
+                    for pkg in kvmnet-nvidia kvmnet-amdgpu kvmnet-drm; do
+                        if rpm -q "$pkg-$old" >/dev/null 2>&1; then set -- "$@" "$pkg-$old"; fi
+                    done ;;
                 *)
                     set -- "kernel-core-$old"
                     for pkg in kernel kernel-modules kernel-modules-core kernel-modules-extra; do

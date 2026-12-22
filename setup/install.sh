@@ -4,26 +4,32 @@ set -eu
 export LC_ALL=C
 die() { echo "kvmnet: $*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || die 'Run as root'
-[ "$#" = 2 ] || [ "$#" = 3 ] || die 'Expected URL, public key SHA-256 and optional --nvidia=VERSION'
+[ "$#" -ge 2 ] || die 'Expected URL and public key SHA-256'
+base=${1%/}
+pin=$2
+shift 2
 driver=
+amdgpu=no
+if [ -f /usr/share/kvmnet/amdgpu-abi ]; then amdgpu=yes; fi
 if [ -f /usr/share/kvmnet/nvidia-version ]; then
     driver=$(cat /usr/share/kvmnet/nvidia-version)
     [ -n "$driver" ] || die 'Empty NVIDIA version'
 fi
-if [ "$#" = 3 ]; then
-    case "$3" in
-        --nvidia=?*) requested=${3#--nvidia=} ;;
-        *) die 'Expected --nvidia=VERSION' ;;
+for option do
+    case "$option" in
+        --amdgpu) amdgpu=yes ;;
+        --nvidia=?*)
+            requested=${option#--nvidia=}
+            [ -z "$driver" ] || [ "$driver" = "$requested" ] ||
+                die 'Remove the old NVIDIA tracking package before changing driver versions'
+            driver=$requested ;;
+        *) die 'Expected --amdgpu or --nvidia=VERSION' ;;
     esac
-    [ -z "$driver" ] || [ "$driver" = "$requested" ] ||
-        die 'Remove the old NVIDIA tracking package before changing driver versions'
-    driver=$requested
-fi
+done
 if [ -n "$driver" ]; then
     case "$driver" in *[!0-9.]*) die 'Invalid NVIDIA version' ;; esac
     printf '%s\n' "$driver" | grep -Eq '^[0-9]+\.[0-9]+(\.[0-9]+)?$' || die 'Invalid NVIDIA version'
 fi
-base=${1%/}
 case "$base" in
     https://?*) ;;
     *) die 'Use an HTTPS repository' ;;
@@ -31,8 +37,8 @@ esac
 case "${base#https://}" in
     *[!a-zA-Z0-9./_-]*|*..*) die 'Invalid repository URL' ;;
 esac
-[ "${#2}" -eq 64 ] || die 'Expected a 64-digit SHA-256'
-case "$2" in *[!a-fA-F0-9]*) die 'Invalid SHA-256' ;; esac
+[ "${#pin}" -eq 64 ] || die 'Expected a 64-digit SHA-256'
+case "$pin" in *[!a-fA-F0-9]*) die 'Invalid SHA-256' ;; esac
 case "$(uname -m)" in x86_64|aarch64) ;; *) die 'Unsupported CPU' ;; esac
 if [ -d /sys/firmware/efi ]; then
     secure=/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c
@@ -57,7 +63,7 @@ case "$ID" in
         command -v grubby >/dev/null || die 'Install grubby first'
         grubby --default-kernel >/dev/null || die 'Working grubby configuration required' ;;
     alpine)
-        [ -z "$driver" ] || die 'NVIDIA compute modules require DEB or RPM'
+        [ -z "$driver" ] && [ "$amdgpu" = no ] || die 'GPU modules require DEB or RPM'
         family=apk
         apk --version | grep -Eq 'apk-tools 3\.|apk-tools version 3\.' || die 'apk-tools 3 required'
         [ -s /boot/grub/grub.cfg ] || [ -s /etc/update-extlinux.conf ] || die 'GRUB or Extlinux required'
@@ -91,6 +97,7 @@ fi
 free_kib() { df -Pk "$1" | awk 'END {print $4}'; }
 if [ "$family" = apk ]; then boot=32768; total=65536; else boot=65536; total=163840; fi
 if [ -n "$driver" ]; then total=262144; fi
+if [ "$amdgpu" = yes ]; then total=$((total + 98304)); fi
 [ "$(free_kib /boot)" -ge "$boot" ] && [ "$(free_kib /)" -ge "$total" ] || die 'Insufficient free space'
 umask 022
 tmp=$(mktemp -d)
@@ -98,7 +105,7 @@ trap 'rm -rf "$tmp"' EXIT
 key=archive.asc
 if [ "$family" = apk ]; then key=kvmnet.ec.pub; fi
 curl -fsSL --proto '=https' --retry 3 "$base/keys/$key" -o "$tmp/key"
-(cd "$tmp" && printf '%s  key\n' "$2" | sha256sum -c -) || die 'Public key SHA-256 mismatch'
+(cd "$tmp" && printf '%s  key\n' "$pin" | sha256sum -c -) || die 'Public key SHA-256 mismatch'
 mkdir -p /etc/kvmnet
 if [ ! -s /etc/kvmnet/family ]; then
     printf '%s\n' "$family" > /etc/kvmnet/family
@@ -107,9 +114,10 @@ fi
 [ "$(cat /etc/kvmnet/family)" = "$family" ] || die 'Distribution mismatch'
 set -- linux-luft-cloud-bbrv3
 if [ -n "$driver" ]; then set -- "$@" "linux-luft-cloud-bbrv3-nvidia-$driver"; fi
+if [ "$amdgpu" = yes ]; then set -- "$@" linux-luft-cloud-bbrv3-amdgpu; fi
 case "$family" in
     deb)
-        mkdir -p /etc/apt/keyrings
+        mkdir -p /etc/apt/keyrings /etc/apt/sources.list.d
         install -m 644 "$tmp/key" /etc/apt/keyrings/kvmnet.asc
         cat > /etc/apt/sources.list.d/kvmnet.sources <<EOF
 Types: deb
@@ -122,7 +130,7 @@ EOF
         apt-get update -o APT::Update::Error-Mode=any
         DEBIAN_FRONTEND=noninteractive apt-get -y --no-remove install "$@" ;;
     rpm)
-        mkdir -p /etc/pki/rpm-gpg
+        mkdir -p /etc/pki/rpm-gpg /etc/yum.repos.d
         install -m 644 "$tmp/key" /etc/pki/rpm-gpg/KVMNET
         cat > /etc/yum.repos.d/kvmnet.repo <<EOF
 [kvmnet]
@@ -132,7 +140,7 @@ enabled=1
 gpgcheck=1
 repo_gpgcheck=1
 gpgkey=file:///etc/pki/rpm-gpg/KVMNET
-includepkgs=linux-luft-cloud-bbrv3,linux-luft-cloud-bbrv3-nvidia-*,kvmnet-image-*,kvmnet-nvidia-*
+includepkgs=linux-luft-cloud-bbrv3,linux-luft-cloud-bbrv3-nvidia-*,linux-luft-cloud-bbrv3-amdgpu,kvmnet-image-*,kvmnet-drm-*,kvmnet-nvidia-*,kvmnet-amdgpu-*
 metadata_expire=1h
 EOF
         dnf -y --refresh install "$@" ;;
@@ -148,6 +156,12 @@ EOF
 esac
 if [ -n "$driver" ]; then
     [ "$(cat /usr/share/kvmnet/nvidia-version)" = "$driver" ] || die 'Missing NVIDIA tracking package'
+fi
+if [ "$amdgpu" = yes ]; then
+    [ -s /usr/share/kvmnet/amdgpu-abi ] || die 'Missing AMDGPU tracking package'
+    if [ ! -d /lib/firmware/amdgpu ]; then
+        echo 'kvmnet: install AMD GPU firmware for this device before rebooting' >&2
+    fi
 fi
 /usr/sbin/kvmnet enable
 echo 'Default updated. Reboot from the provider console, then run kvmnet status.'

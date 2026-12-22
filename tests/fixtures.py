@@ -55,7 +55,9 @@ def generated_config(arch: Arch, fmt: PackageFormat, name: str = "bbr3") -> str:
     elif fmt != "apk":
         selected.append("KEXEC_IMAGE_VERIFY_SIG")
     if fmt != "apk":
-        selected.extend(["DMA_SHARED_BUFFER", "HMM_MIRROR", "DEVICE_MIGRATION"])
+        selected.extend(
+            ["DMA_SHARED_BUFFER", "HMM_MIRROR", "DEVICE_MIGRATION", "DRM_AMDGPU_USERPTR"]
+        )
     for algo in ("AES", "GF128HASH", "SHA256", "SHA512", "CHACHA", "POLY1305"):
         selected.append(f"CRYPTO_LIB_{algo}_ARCH")
     implicit: str = "".join(f"CONFIG_{symbol}=y\n" for symbol in selected)
@@ -68,12 +70,20 @@ def generated_config(arch: Arch, fmt: PackageFormat, name: str = "bbr3") -> str:
     )
 
 
-def driver_fixture(root: Path, abi: str) -> None:
+def driver_fixture(root: Path, abi: str, fmt: PackageFormat) -> None:
     modules: Path = root.parent / "nvidia/lib/modules" / abi / "updates/nvidia"
     modules.mkdir(parents=True)
     for name in ("nvidia", "nvidia-uvm"):
         (modules / f"{name}.ko").write_bytes(b"fixture")
     (root.parent / "nvidia/COPYING").write_text("fixture")
+    drm: Path = root.parent / "amdgpu/lib/modules" / abi / "kernel/drivers/gpu/drm"
+    (drm / "amd/amdgpu").mkdir(parents=True)
+    (drm / "amd/amdgpu/amdgpu.ko").write_bytes(b"fixture")
+    (drm / "drm.ko").write_bytes(b"fixture")
+    prefix: str = "doc/linux" if fmt == "deb" else "licenses/kvmnet"
+    doc: Path = root / "usr/share" / f"{prefix}-image-{abi}"
+    doc.mkdir(parents=True, exist_ok=True)
+    (doc / "copyright").write_text("fixture")
 
 
 def build_result(arch: Arch, fmt: PackageFormat) -> BuildResult:
@@ -93,4 +103,5 @@ def build_result(arch: Arch, fmt: PackageFormat) -> BuildResult:
     }
     if fmt != "apk":
         result["nvidia"] = {"version": NVIDIA_VERSION, "commit": NVIDIA_COMMIT, "payload_bytes": 14}
+        result["amdgpu"] = {"module_count": 2, "payload_bytes": 14, "shared_drm_bytes": 7}
     return result

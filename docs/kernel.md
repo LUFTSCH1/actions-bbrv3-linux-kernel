@@ -90,7 +90,7 @@ DEB 和 RPM 适用于能自行引导内核、使用本地系统盘的无头机�
 
 常规包允许挂载旧版 XFS。用 `xfs_info 挂载点` 检查格式，`crc=0` 表示 v4。上游已[弃用 v4](https://github.com/torvalds/linux/blob/v7.4/fs/xfs/Kconfig)，请备份并验证数据，重建为 v5 后恢复。不要依赖后续内核继续支持旧格式。
 
-DEB 和 RPM 可以加载原始、XZ 或 Zstd 压缩的固件。[NVIDIA 计算模块](nvidia.md)单独安装，大小见 `builds[].nvidia.payload_bytes`，不计入普通安装的 `payload_bytes`。
+DEB 和 RPM 可以加载原始、XZ 或 Zstd 压缩的固件。[AMD](amdgpu.md) 和 [NVIDIA](nvidia.md) 计算模块单独安装，均不计入普通安装的 `payload_bytes`。签名清单中 `builds[].amdgpu.payload_bytes` 包含共享的 `drm.ko`，其中 `shared_drm_bytes` 是该文件的大小。仅装 NVIDIA 时，将 `nvidia.payload_bytes` 加上 `amdgpu.shared_drm_bytes`。同时安装时共享模块只算一次。
 
 1. 安装前用 `lspci -nnk`、`lsblk`、`findmnt /` 和 `ethtool -i 网卡名` 确认系统盘、RAID、管理网卡及其驱动。对照本次发布的 `kernel.config`。模块需要的固件由发行版提供。
 2. 首次重启前，用 `modprobe -S 新内核版本 -n -v 驱动名` 核对模块依赖。用 `lsinitramfs` 或 `lsinitrd` 检查启动所需的非内置驱动和固件。检查未通过时按[恢复文档](recovery.md)重新选择原内核。
@@ -120,8 +120,9 @@ ss -tin
 1. 构建程序检查源码中的 BBR v3 版本、注册名称、Kbuild 目标、默认算法与实际内核版本。关键功能缺失即失败。
 2. [启动测试](../tests/boot.sh) 在 QEMU TCG 中以 512 MiB 或 192 MiB 引导生成的镜像和小型 initramfs，检查 VirtIO 设备、BTF、TUN、双栈 TCP 和 [kTLS AES-128-GCM 收发](../tests/tcp.c)以及 nftables 转发规则。使用 iproute2 的 `tc` 设置并回读 `eth0` 的根队列，确认 `fq` 生效。采集内存数据后，依次加载 `sch_pie` 和 `sch_fq_pie` 模块，检查[模块签名异常标记](https://docs.kernel.org/admin-guide/tainted-kernels.html)，再切换到 `fq_pie`。结果保存在 `boot.log`。amd64 还要用单 vCPU 的 `qemu64` 模型重跑整套检查，`boot-qemu64.log` 须显示未暴露 AES、AVX 和 AVX2。
 3. [来宾程序](../tests/init.sh)验证用户命名空间和子 cgroup 的 I/O 权重读写，使用 `runc` 启动[最小 OCI 容器](../tests/oci.json)，检查 OverlayFS 写时复制、PID 隔离和 seccomp，再通过 veth 和网桥测试跨网络命名空间通信。
-4. [仓库测试](../tests/repositories.sh) 在五个发行版的容器内读取签名索引并检查各架构的包。它不会修改容器引导项。
-5. 推广前在同类备用 VPS 上完成一次安装、重启、再次升级和手动回退。按[实机对照方法](benchmark.md)与原厂内核、参考项目比较。
+4. DEB 和 RPM 各自再用 `max` 模型启动，强制模块验签，加载 AMDGPU 及其依赖，检查 `/dev/kfd` 和拓扑目录。结果写入 `boot-amdgpu.log`。这次启动不参与普通内存采样，也无法验证物理显卡或 ROCm 运算。
+5. [仓库测试](../tests/repositories.sh) 在五个发行版的容器内读取签名索引并检查各架构的包。它不会修改容器引导项。
+6. 推广前在同类备用 VPS 上完成一次安装、重启、再次升级和手动回退。按[实机对照方法](benchmark.md)与原厂内核、参考项目比较。
 
 QEMU 直接引导不覆盖真实 GRUB、BLS、Extlinux、发行版 initramfs、云厂商网卡、全套用户空间或高并发压力。成功启动无法证明业务在 192 MiB 下始终有足够余量。
 

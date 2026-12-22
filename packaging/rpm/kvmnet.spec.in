@@ -27,9 +27,20 @@ AutoReqProv: no
 %description -n kvmnet-image-%{abi}
 Versioned image and modules for %{abi}.
 
+%package -n kvmnet-drm-%{abi}
+Summary: Shared DRM core for %{abi}
+Requires: kvmnet-image-%{abi} = %{version}-%{release}
+Requires(post): kmod
+Requires(postun): kmod
+AutoReqProv: no
+
+%description -n kvmnet-drm-%{abi}
+Signed DRM core shared by optional GPU drivers.
+
 %package -n kvmnet-nvidia-%{abi}
 Summary: NVIDIA @NVIDIA_VERSION@ compute modules for %{abi}
 License: MIT OR GPL-2.0-only
+Requires: kvmnet-drm-%{abi} = %{version}-%{release}
 Requires: kvmnet-image-%{abi} = %{version}-%{release}
 Requires(post): kmod
 Requires(postun): kmod
@@ -47,12 +58,35 @@ AutoReqProv: no
 %description -n @NVIDIA_PACKAGE@
 Keep the compute modules and kernel at the same ABI.
 
+%package -n kvmnet-amdgpu-%{abi}
+Summary: AMD GPU compute modules for %{abi}
+Requires: kvmnet-drm-%{abi} = %{version}-%{release}
+Requires: kvmnet-image-%{abi} = %{version}-%{release}
+Requires(post): kmod
+Requires(postun): kmod
+AutoReqProv: no
+
+%description -n kvmnet-amdgpu-%{abi}
+Signed in-tree AMDGPU, KFD and DRM support for compute nodes.
+
+%package -n @AMDGPU_PACKAGE@
+Summary: Track cloud kernels with AMD GPU compute support
+Requires: @PACKAGE@ = %{version}-%{release}
+Requires: kvmnet-amdgpu-%{abi} = %{version}-%{release}
+AutoReqProv: no
+
+%description -n @AMDGPU_PACKAGE@
+Keep AMD GPU modules and the kernel at the same ABI.
+
 %install
 mkdir -p "%{buildroot}"
 cp -a "@ROOT@/." "%{buildroot}/"
 cp -a "@META@/." "%{buildroot}/"
 cp -a "@NVIDIA@/." "%{buildroot}/"
 cp -a "@TRACKING@/." "%{buildroot}/"
+cp -a "@AMDGPU@/." "%{buildroot}/"
+cp -a "@DRM@/." "%{buildroot}/"
+cp -a "@AMDGPU_META@/." "%{buildroot}/"
 
 %post -n kvmnet-image-%{abi}
 set -eu
@@ -76,10 +110,26 @@ if [ "$1" -eq 0 ]; then
     grubby --remove-kernel=/boot/vmlinuz-%{abi} || exit 1
 fi
 
+%post -n kvmnet-drm-%{abi}
+depmod -a %{abi}
+
+%postun -n kvmnet-drm-%{abi}
+if [ -s /boot/System.map-%{abi} ] && [ -d /lib/modules/%{abi} ]; then
+    depmod -a %{abi}
+fi
+
 %post -n kvmnet-nvidia-%{abi}
 depmod -a %{abi}
 
 %postun -n kvmnet-nvidia-%{abi}
+if [ -s /boot/System.map-%{abi} ] && [ -d /lib/modules/%{abi} ]; then
+    depmod -a %{abi}
+fi
+
+%post -n kvmnet-amdgpu-%{abi}
+depmod -a %{abi}
+
+%postun -n kvmnet-amdgpu-%{abi}
 if [ -s /boot/System.map-%{abi} ] && [ -d /lib/modules/%{abi} ]; then
     depmod -a %{abi}
 fi
@@ -99,6 +149,7 @@ fi
 %ghost /boot/initramfs-%{abi}.img
 /usr/lib/modules/%{abi}
 %exclude /usr/lib/modules/%{abi}/updates
+%exclude /usr/lib/modules/%{abi}/kernel/drivers/gpu/drm
 /usr/share/licenses/kvmnet-image-%{abi}
 
 %files -n kvmnet-nvidia-%{abi}
@@ -109,3 +160,18 @@ fi
 %files -n @NVIDIA_PACKAGE@
 %defattr(-,root,root,-)
 /usr/share/kvmnet/nvidia-version
+
+%files -n kvmnet-drm-%{abi}
+%defattr(-,root,root,-)
+/usr/lib/modules/%{abi}/kernel/drivers/gpu/drm/drm.ko
+/usr/share/licenses/kvmnet-drm-%{abi}
+
+%files -n kvmnet-amdgpu-%{abi}
+%defattr(-,root,root,-)
+/usr/lib/modules/%{abi}/kernel/drivers/gpu/drm
+%exclude /usr/lib/modules/%{abi}/kernel/drivers/gpu/drm/drm.ko
+/usr/share/licenses/kvmnet-amdgpu-%{abi}
+
+%files -n @AMDGPU_PACKAGE@
+%defattr(-,root,root,-)
+/usr/share/kvmnet/amdgpu-abi

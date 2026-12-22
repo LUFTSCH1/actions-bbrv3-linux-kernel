@@ -18,7 +18,9 @@ sudo grubby --default-kernel
 sudo grubby --info=ALL
 ```
 
-`/etc/yum.repos.d/kvmnet.repo` 启用软件包与仓库元数据两级验签，仅允许项目内核、[可选 NVIDIA 计算模块](nvidia.md)和各自的跟踪包。普通安装不包含显卡模块。公钥放在 `/etc/pki/rpm-gpg/KVMNET`。DNF 可能分别导入元数据和软件包公钥。RPM 数据库中的公钥信任范围是系统级的。
+`/etc/yum.repos.d/kvmnet.repo` 启用软件包与仓库元数据两级验签，仅允许项目内核、可选 GPU 模块和各自的跟踪包。公钥放在 `/etc/pki/rpm-gpg/KVMNET`。DNF 可能分别导入元数据和软件包公钥。RPM 数据库中的公钥信任范围是系统级的。
+
+普通安装不包含显卡驱动。计算节点可按需加上 [AMD 的 `--amdgpu`](amdgpu.md) 或 [NVIDIA 的 `--nvidia=版本号`](nvidia.md)，两个选项可同时使用。
 
 DNF 使用 Ed25519 验证 RPM 包和仓库元数据。自动更新使用原生验签。下载 Release 附件时可在另一台机器上[同时验证传统签名与后量子签名](signing.md)。
 

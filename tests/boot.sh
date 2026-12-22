@@ -44,7 +44,7 @@ if [ "$1" = --preflight ]; then
     exit 0
 fi
 
-image=$1 ram=$3 abi=$4 cc=$5 payload=$7
+image=$1 ram=$3 abi=$4 cc=$5 payload=$7 format=$8
 # Resolve the installed kernel's dependencies. Ignore the runner's modprobe rules.
 mkdir "$tmp/kmod.d"
 stage_modules() {
@@ -56,8 +56,8 @@ stage_modules() {
     awk '$1 == "insmod" { print $2 }' "$tmp/dependencies" > "$tmp/paths"
     while read -r path; do
         file=${path##*/}
-        # A dependency shared by two groups is loaded with the first one.
-        if [ -f "$root/$file" ]; then continue; fi
+        # The compute boot starts fresh and must load its own dependency list.
+        if [ -f "$root/$file" ] && [ "$group" != amdgpu ]; then continue; fi
         cp "$path" "$root/"
         printf '%s\n' "${file%%.ko*}"
     done < "$tmp/paths" > "$root/$group.modules"
@@ -69,20 +69,31 @@ printf '%s\n' "$abi" > "$root/abi"
 printf '%s\n' "$cc" > "$root/cc"
 # BuildKit can export a runner-owned 0700 directory. In the guest this
 # becomes /, which must remain traversable after unshare(CLONE_NEWUSER).
-(
+pack_initrd() (
     cd "$root"
     chmod 0755 .
     find . -print0 | cpio --null -o -H newc --owner=0:0 --quiet
 ) > "$tmp/initrd"
+boot_guest() {
+    log=$1 expected=$2 args=$3
+    echo "Booting $arch with -cpu $model for $expected"
+    rc=0
+    qemu -m "$ram" -nographic -monitor none -kernel "$image" -initrd "$tmp/initrd" \
+        -append "console=$console panic=1 oops=panic quiet $args" > "$log" 2>&1 || rc=$?
+    cat "$log"
+    test "$rc" -eq 0
+    grep -Fq "$expected" "$log"
+    if grep -Eq 'KVMNET-FAIL|Kernel panic|BUG:|Out of memory:|Oops:' "$log"; then exit 1; fi
+}
+pack_initrd
 for model in $models; do
     log=$6
     if [ "$model" = qemu64 ]; then log=${6%.log}-qemu64.log; fi
-    echo "Booting $arch with -cpu $model"
-    rc=0
-    qemu -m "$ram" -nographic -monitor none -kernel "$image" -initrd "$tmp/initrd" \
-        -append "console=$console panic=1 oops=panic quiet" > "$log" 2>&1 || rc=$?
-    cat "$log"
-    test "$rc" -eq 0
-    grep -Fq "KVMNET-OK $abi $cc" "$log"
-    if grep -Eq 'KVMNET-FAIL|Kernel panic|BUG:|Out of memory:|Oops:' "$log"; then exit 1; fi
+    boot_guest "$log" "KVMNET-OK $abi $cc" ""
 done
+if [ "$format" != apk ]; then
+    stage_modules amdgpu amdgpu
+    pack_initrd
+    model=max
+    boot_guest "${6%.log}-amdgpu.log" "KVMNET-KFD $abi" "module.sig_enforce=1"
+fi

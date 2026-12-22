@@ -61,6 +61,20 @@ load_modules() {
     done < "/$1.modules"
 }
 
+# KFD registers its character device even without an AMD PCI device.
+if [ -s /amdgpu.modules ]; then
+    stage=amdgpu
+    test "$(cat /sys/module/module/parameters/sig_enforce)" = Y
+    load_modules amdgpu
+    test -d /sys/module/amdgpu
+    test -c /dev/kfd
+    test -d /sys/class/kfd/kfd/topology/nodes
+    trap - EXIT
+    echo "KVMNET-KFD $(uname -r)"
+    poweroff -f
+    exit 0
+fi
+
 stage=tcp
 ip link set lo up
 load_modules tls

@@ -21,7 +21,14 @@ kvmnet restore
 
 **先执行 `uname -r`，确认已经从发行版内核启动。** 以下命令在目标系统以 root 执行。逐项检查列出的项目内核，删除时使用查到的完整包名。保留发行版跟踪包与内核。不要用通配符直接卸载内核。
 
-安装过 [NVIDIA 模块](nvidia.md)的节点先按完整包名移除项目的 `linux-luft-cloud-bbrv3-nvidia-<驱动版本>`，再移除对应的 `linux-nvidia-<ABI>` 或 `kvmnet-nvidia-<ABI>`。保留原厂内核所用的固件和用户态库。
+安装过 GPU 模块的节点先移除项目跟踪包，再按完整包名移除对应的版本化模块。DNF 使用 `remove --noautoremove`。保留原厂内核、固件和用户态库。
+
+| 驱动 | 跟踪包 | DEB 模块 | RPM 模块 |
+| --- | --- | --- | --- |
+| [AMD](amdgpu.md) | `linux-luft-cloud-bbrv3-amdgpu` | `linux-amdgpu-<ABI>` | `kvmnet-amdgpu-<ABI>` |
+| [NVIDIA](nvidia.md) | `linux-luft-cloud-bbrv3-nvidia-<驱动版本>` | `linux-nvidia-<ABI>` | `kvmnet-nvidia-<ABI>` |
+
+两种驱动共享 `linux-drm-<ABI>` 或 `kvmnet-drm-<ABI>`。仅在这个 ABI 的两个驱动包都已移除后删除共享包。
 
 ### Debian 与 Ubuntu
 

@@ -93,7 +93,11 @@ EOF
 # Reject replacing a newer pending ABI, mixing vendor flavours, or deleting
 # a running kernel. Do not use a real package manager, even as non-root.
 select_kernel() { [ "$1" = "$abi" ] && [ "$2" = "$fallback" ]; }
-installed_deb() { [ "$1" = linux-nvidia-7.3.10-189-luft-cloud-bbrv3-ffffffffffff ]; }
+installed_deb() {
+    [ "$1" = linux-nvidia-7.3.10-189-luft-cloud-bbrv3-ffffffffffff ] ||
+        [ "$1" = linux-amdgpu-7.3.9-123-luft-cloud-bbrv3-9876543210ab ] ||
+        [ "$1" = linux-drm-7.3.9-123-luft-cloud-bbrv3-9876543210ab ]
+}
 dpkg() {
     case "$1" in
         --compare-versions) [ "$2" != "$4" ] && [ "$(printf '%s\n%s\n' "$2" "$4" | sort -V | tail -1)" = "$2" ] ;;
@@ -117,6 +121,8 @@ fallback=$(printf '%s\n' "$installed" | vendor_versions | newest)
 [ "$fallback" = 6.12.10-cloud-amd64 ]
 prune > "$tmp/mock-actions.log"
 [ "$(cat "$tmp/removed")" = 'linux-image-7.3.9-123-luft-cloud-bbrv3-9876543210ab
+linux-amdgpu-7.3.9-123-luft-cloud-bbrv3-9876543210ab
+linux-drm-7.3.9-123-luft-cloud-bbrv3-9876543210ab
 linux-image-7.3.10-189-luft-cloud-bbrv3-ffffffffffff
 linux-nvidia-7.3.10-189-luft-cloud-bbrv3-ffffffffffff
 linux-image-6.12.9-cloud-amd64' ]
@@ -142,7 +148,9 @@ vendor=$(printf '%s\n' 6.12.0-12.el10.x86_64 6.12.0-9.el10.x86_64 6.13.0-1.el10.
 [ "$vendor" = 6.12.0-12.el10.x86_64 ]
 rpm() {
     case "$1" in
-        -q) [ "$2" = kvmnet-nvidia-7.3.10-189-luft-cloud-bbrv3-ffffffffffff ] ;;
+        -q) [ "$2" = kvmnet-nvidia-7.3.10-189-luft-cloud-bbrv3-ffffffffffff ] ||
+                [ "$2" = kvmnet-amdgpu-7.3.10-189-luft-cloud-bbrv3-ffffffffffff ] ||
+                [ "$2" = kvmnet-drm-7.3.10-189-luft-cloud-bbrv3-ffffffffffff ] ;;
         -e) shift; [ "$1" = --test ] || printf '%s\n' "$@" >> "$tmp/rpm-removed" ;;
         *) die 'Unexpected rpm command' ;;
     esac
@@ -155,6 +163,8 @@ $fallback"
 prune > "$tmp/mock-actions.log"
 [ "$(cat "$tmp/rpm-removed")" = 'kvmnet-image-7.3.10-189-luft-cloud-bbrv3-ffffffffffff
 kvmnet-nvidia-7.3.10-189-luft-cloud-bbrv3-ffffffffffff
+kvmnet-amdgpu-7.3.10-189-luft-cloud-bbrv3-ffffffffffff
+kvmnet-drm-7.3.10-189-luft-cloud-bbrv3-ffffffffffff
 kernel-core-6.12.0-9.el10.x86_64' ]
 family=apk
 original=6.18.2-0-virt
@@ -162,7 +172,7 @@ original=6.18.2-0-virt
 
 # Run the controller with local paths and no access to the host's OpenRC.
 sed 's|^lib=/usr/lib/kvmnet$|lib=.|; s|^state=/etc/kvmnet$|state=.|
-    s|/usr/share/kvmnet/nvidia-version|./nvidia-version|g
+    s|/usr/share/kvmnet/|./|g
     s|/run/kvmnet.lock|./kvmnet.lock|g' setup/kvmnet > "$tmp/kvmnet"
 grep -qxF 'lib=.' "$tmp/kvmnet"
 grep -qxF 'state=.' "$tmp/kvmnet"
@@ -202,8 +212,24 @@ EOF
         '-q) echo 6.12.0-1.el10.x86_64 ;; -qa) echo "kvmnet-image-$(cat abi)" ;; *) exit 1 ;; esac' > rpm
     printf '%s\n' '#!/bin/sh' 'echo "$*" >> calls' > apt-get
     cp apt-get dnf
-    printf '%s\n' '#!/bin/sh' 'test "$*" = "-S $(cat abi) --show-depends nvidia_uvm"' > modprobe
-    printf '%s\n' '#!/bin/sh' 'case "$5" in nvidia|nvidia_uvm) cat module-version ;; *) exit 1 ;; esac' > modinfo
+    cat > modprobe <<'EOF'
+#!/bin/sh
+test "$1 $2 $3" = "-S $(cat abi) --show-depends" || exit 1
+case "$4" in
+    nvidia_uvm) test -f nvidia-version ;;
+    amdgpu) test -f amdgpu-abi && test ! -e missing-dep ;;
+    *) exit 1 ;;
+esac
+EOF
+    cat > modinfo <<'EOF'
+#!/bin/sh
+test "$1 $2 $3" = "-k $(cat abi) -F" || exit 1
+case "$4:$5" in
+    version:nvidia|version:nvidia_uvm) cat module-version ;;
+    intree:amdgpu) cat intree ;;
+    *) exit 1 ;;
+esac
+EOF
     chmod +x uname df dpkg-query rpm apt-get dnf modprobe modinfo
     for format in deb rpm; do
         echo "$format" > family
@@ -219,7 +245,26 @@ EOF
         cp nvidia-version module-version
         sh kvmnet maintain
         grep -q ' linux-luft-cloud-bbrv3 linux-luft-cloud-bbrv3-nvidia-620.85.02$' calls
+        : > calls
+        echo old-abi > amdgpu-abi
+        echo Y > intree
+        if sh kvmnet maintain 2>/dev/null; then die 'Accepted mismatched AMDGPU ABI'; fi
+        cp abi amdgpu-abi
+        echo N > intree
+        if sh kvmnet maintain 2>/dev/null; then die 'Accepted external AMDGPU'; fi
+        echo Y > intree
+        touch missing-dep
+        if sh kvmnet maintain 2>/dev/null; then die 'Accepted missing AMDGPU dependency'; fi
+        [ ! -s calls ] || die 'Updated before checking AMDGPU dependencies'
+        rm missing-dep
+        sh kvmnet maintain
+        grep -q ' linux-luft-cloud-bbrv3 linux-luft-cloud-bbrv3-nvidia-620.85.02 linux-luft-cloud-bbrv3-amdgpu$' calls
         rm nvidia-version
+        : > calls
+        sh kvmnet maintain
+        grep -q ' linux-luft-cloud-bbrv3 linux-luft-cloud-bbrv3-amdgpu$' calls
+        sh kvmnet status | grep -Fxq "amdgpu=$abi"
+        rm amdgpu-abi
     done
 )
 echo 'Boot menu and retention tests passed'

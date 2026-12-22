@@ -19,12 +19,21 @@ installed=$(kernels)
 fallback=$(printf '%s\n' "$installed" | vendor_versions | newest) || die 'No compatible distribution kernel found'
 
 driver=
+amdgpu=no
+if [ -f /usr/share/kvmnet/amdgpu-abi ]; then amdgpu=yes; fi
 if [ "${1:-status}" != restore ] && [ -f /usr/share/kvmnet/nvidia-version ]; then
     driver=$(cat /usr/share/kvmnet/nvidia-version)
     case "$driver" in ''|*[!0-9.]*) die 'Invalid NVIDIA version' ;; esac
 fi
 
 check_driver() {
+    if [ "$amdgpu" = yes ]; then
+        [ "$(cat /usr/share/kvmnet/amdgpu-abi)" = "$1" ] ||
+            die "Expected AMDGPU tracking package for $1"
+        [ "$(modinfo -k "$1" -F intree amdgpu)" = Y ] ||
+            die "Expected in-tree AMDGPU for $1"
+        modprobe -S "$1" --show-depends amdgpu >/dev/null
+    fi
     [ -n "$driver" ] || return 0
     for module in nvidia nvidia_uvm; do
         [ "$(modinfo -k "$1" -F version "$module")" = "$driver" ] ||
@@ -63,6 +72,10 @@ maintain() {
         set -- "$@" "linux-luft-cloud-bbrv3-nvidia-$driver"
         total=262144
     fi
+    if [ "$amdgpu" = yes ]; then
+        set -- "$@" linux-luft-cloud-bbrv3-amdgpu
+        total=$((total + 98304))
+    fi
     [ "$(df -Pk /boot | awk 'END {print $4}')" -ge "$boot" ] &&
         [ "$(df -Pk / | awk 'END {print $4}')" -ge "$total" ] || die 'Insufficient free space'
     case "$family" in
@@ -82,6 +95,7 @@ case "${1:-status}" in
     status)
         printf 'running=%s\ninstalled=%s\nfallback=%s\n' "$running" "$abi" "$fallback"
         if [ -n "$driver" ]; then printf 'nvidia=%s\n' "$driver"; fi
+        if [ "$amdgpu" = yes ]; then printf 'amdgpu=%s\n' "$(cat /usr/share/kvmnet/amdgpu-abi)"; fi
         printf 'tcp_congestion_control=%s\ndefault_qdisc=%s\n' \
             "$(cat /proc/sys/net/ipv4/tcp_congestion_control)" "$(cat /proc/sys/net/core/default_qdisc)"
         if [ -f "$state/enabled" ]; then echo 'maintenance=on'; else echo 'maintenance=off'; fi ;;

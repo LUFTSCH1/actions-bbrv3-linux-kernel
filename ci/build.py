@@ -11,9 +11,10 @@ from email.utils import formatdate
 from pathlib import Path
 from typing import Final
 
-from ci import llvm, nvidia
+from ci import amdgpu, llvm, nvidia
 from ci.models import (
     BBR,
+    AmdgpuModules,
     Arch,
     BuildResult,
     NetworkSizes,
@@ -290,10 +291,16 @@ def main() -> None:
             plan["bbr"]["name"],
             dest / "boot.log",
             root,
+            fmt,
         ],
         check=True,
     )
-    samples: dict[str, dict[str, int]] = boot_samples(dest, arch, abi, plan["bbr"]["name"])
+    samples: dict[str, dict[str, int]] = boot_samples(dest, arch, fmt, abi, plan["bbr"]["name"])
+    amd: AmdgpuModules | None = None
+    if fmt != "apk":
+        amd = amdgpu.split(tree, root, abi)
+        # Ship only the base index. The optional packages run depmod on install.
+        index_modules(root, tree / "System.map", abi, fmt)
     kernel_notices(tree, root, fmt, abi)
     size: int = sum(p.stat().st_size for p in root.rglob("*") if p.is_file())
     package(root, dest, plan, arch, fmt)
@@ -317,6 +324,8 @@ def main() -> None:
         result["network_text_bytes"] = comparison
     if driver:
         result["nvidia"] = driver
+    if amd:
+        result["amdgpu"] = amd
     if "qemu64" in samples:
         result["qemu64_memory_kib"] = samples["qemu64"]
     (dest / "result.json").write_text(json.dumps(result, indent=2) + "\n")

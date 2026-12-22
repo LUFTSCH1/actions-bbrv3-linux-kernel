@@ -87,7 +87,7 @@ gh variable set ENABLE_RELEASES --repo "$REPO" --body true
 
 ## 命名与升级
 
-每个 DEB 和 RPM 仓库包含内核镜像、内核跟踪包、[NVIDIA 计算模块](nvidia.md)和带驱动版本的跟踪包。两种架构共 16 个常规包，另有 2 个 APK。安装内核不会拉取 NVIDIA 模块。
+DEB 和 RPM 每种架构各有七个包，分别为内核镜像、[AMD 计算模块](amdgpu.md)、[NVIDIA 计算模块](nvidia.md)、三者各自的跟踪包以及共享的 DRM 核心模块。两种架构共 28 个常规包，另有 2 个 APK。普通安装只拉取内核及其跟踪包。
 
 [命名规则](../ci/naming.py)对两个架构和三种格式统一生效。以下文件名使用示例版本和摘要。
 
@@ -171,6 +171,12 @@ APK 的 `.ko.gz` 在打包所用的 Alpine 容器环境中用 `kmod` 生成依�
 启动失败时，先查看串口日志中的首个错误和 `KVMNET-FAIL` 的阶段名。已生成的配置和串口日志会保存为 `diagnostics-<格式>-<架构>`，保留一天。
 
 最后一个参数可选 `deb`、`rpm`、`apk`。重放已发布版本时，按[验签说明](signing.md)核对 Linux 源包、`bbr.patch` 和 `manifest.json`，常规包还需 `open-gpu-kernel-modules-<版本>.tar.gz`。将这些文件放入 `out/source/`，检出清单中的项目提交，在 `llvm.ubuntu` 对应版本的 Ubuntu 上用 `--manifest out/source/manifest.json` 安装原版工具链后运行构建命令。旧软件包可能已经从 LLVM 软件源移除。
+
+### AMD 驱动更新
+
+AMDGPU 和 KFD 来自同一份 Linux 源码，随内核更新。每个常规构建先用 QEMU 强制验签并加载 AMDGPU，再[分离 DRM 模块](../ci/amdgpu.py)，保留原路径。两种 GPU 驱动都精确依赖同一修订的 `linux-drm-<ABI>` 或 `kvmnet-drm-<ABI>`，其中只有 `drm.ko` 和许可文件。签名任务复查 `boot-amdgpu.log` 中的内核版本和检查结果。
+
+若出现跨包依赖错误，检查 `modules.dep` 和 NVIDIA 模块的 `modinfo -F depends`。普通服务器需要的依赖保留在基础包，两种 GPU 共用的依赖放入 DRM 包。改动后分别验证基础包、两种单独选装和同时选装。
 
 ### NVIDIA 驱动更新
 

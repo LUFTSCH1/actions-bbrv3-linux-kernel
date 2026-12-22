@@ -38,12 +38,14 @@ IP_SET IP_VS IP_NF_IPTABLES_LEGACY IP6_NF_IPTABLES_LEGACY NETFILTER_XT_MATCH_SOC
 IGB IGC IXGBE I40EVF R8169 USB_HID
 """.split()
 EXCLUDE: Final[list[str]] = (
-    "X86_NATIVE_CPU KVM KEXEC WLAN BT DRM SOUND MEDIA_SUPPORT HIBERNATION KASAN".split()
+    "X86_NATIVE_CPU KVM KEXEC WLAN BT SOUND MEDIA_SUPPORT HIBERNATION KASAN "
+    "DRM_RADEON DRM_NOUVEAU DRM_I915 DRM_XE".split()
 )
 HOST_MODULES: Final[list[str]] = """
 SCSI_AACRAID SCSI_QLA_FC SCSI_LPFC NFSD CEPH_FS BLK_DEV_RBD CHELSIO_T4 QEDE SFC
 INFINIBAND INFINIBAND_USER_ACCESS INFINIBAND_USER_MAD INFINIBAND_IPOIB
 MLX5_INFINIBAND INFINIBAND_BNXT_RE INFINIBAND_EFA NVME_RDMA
+DRM DRM_AMDGPU
 """.split()
 
 
@@ -180,6 +182,11 @@ def check_config(
             HMM_MIRROR="y",
             DMA_SHARED_BUFFER="y",
             INFINIBAND_ON_DEMAND_PAGING="y",
+            DRM_AMD_DC="y",
+            DRM_AMDGPU_USERPTR="y",
+            HSA_AMD="y",
+            HSA_AMD_SVM="y",
+            HSA_AMD_P2P="y",
         )
     required.update(dict.fromkeys(extra[arch] + extra[fmt], "y"))
     problems: list[str] = [
@@ -190,7 +197,17 @@ def check_config(
     available: list[str] = AVAILABLE.copy()
     excluded: list[str] = EXCLUDE.copy()
     if fmt == "apk":
-        excluded.extend(["KEXEC_FILE", "CRASH_DUMP", "ZONE_DEVICE", *HOST_MODULES])
+        excluded.extend(
+            [
+                "KEXEC_FILE",
+                "CRASH_DUMP",
+                "ZONE_DEVICE",
+                "HSA_AMD",
+                "HSA_AMD_SVM",
+                "HSA_AMD_P2P",
+                *HOST_MODULES,
+            ]
+        )
     else:
         available.extend(["I40E", "ICE", "MLX5_CORE", "BNXT", "SCSI_MPT3SAS", "MEGARAID_SAS"])
     problems.extend(f"missing {k}" for k in available if cfg.get(k) not in ("m", "y"))
@@ -212,11 +229,15 @@ def check_config(
     }
 
 
-def check_boot(log: str, abi: str, name: str) -> dict[str, int]:
-    if f"KVMNET-OK {abi} {name}" not in log.splitlines() or re.search(
+def check_guest(log: str, marker: str) -> None:
+    if marker not in log.splitlines() or re.search(
         r"KVMNET-FAIL|Kernel panic|BUG:|Out of memory:|Oops:", log
     ):
         raise ValueError("Guest boot did not complete cleanly")
+
+
+def check_boot(log: str, abi: str, name: str) -> dict[str, int]:
+    check_guest(log, f"KVMNET-OK {abi} {name}")
     # /proc/meminfo reports KiB. Keep the sample separate from image and package sizes.
     sample: dict[str, int] = {
         k: int(v) for k, v in re.findall(r"^(\w+):[ \t]+(\d+) kB\r?$", log, re.M)
@@ -239,7 +260,9 @@ def check_fallback_cpu(log: str) -> None:
         raise ValueError(f"Unexpected fallback CPU flags: {', '.join(sorted(unexpected))}")
 
 
-def boot_samples(directory: Path, arch: Arch, abi: str, name: str) -> dict[str, dict[str, int]]:
+def boot_samples(
+    directory: Path, arch: Arch, fmt: PackageFormat, abi: str, name: str
+) -> dict[str, dict[str, int]]:
     """Read the same evidence before packaging and again before signing."""
     samples: dict[str, dict[str, int]] = {}
     models: tuple[str, ...] = ("max", "qemu64") if arch == "x86_64" else ("max",)
@@ -252,4 +275,7 @@ def boot_samples(directory: Path, arch: Arch, abi: str, name: str) -> dict[str, 
         samples[model] = check_boot(log, abi, name)
         if model == "qemu64":
             check_fallback_cpu(log)
+    if fmt != "apk":
+        log = (directory / "boot-amdgpu.log").read_text(errors="replace")
+        check_guest(log, f"KVMNET-KFD {abi}")
     return samples

@@ -5,6 +5,7 @@
 | 组件 | 由谁提供 |
 | --- | --- |
 | `nvidia.ko`、`nvidia-uvm.ko` | 项目可选包，随每个内核 ABI 编译、剥离调试信息并签名 |
+| `drm.ko` | 项目自动安装的共享核心模块，也由 [AMD 计算模块](amdgpu.md)使用 |
 | GSP 固件、用户态驱动、`nvidia-smi` | NVIDIA，**完整驱动版本必须和模块一致** |
 | CUDA Toolkit、容器工具、NCCL | 根据框架与[驱动兼容矩阵](https://docs.nvidia.com/deploy/cuda-compatibility/)选择 |
 

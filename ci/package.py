@@ -4,10 +4,19 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Final
+from typing import Final, Literal
 
+from ci.amdgpu import DRM
 from ci.models import Arch, PackageFormat, Plan
-from ci.naming import ARCHES, NVIDIA_PACKAGE, NVIDIA_VERSION, PACKAGE, kernel_abi, package_version
+from ci.naming import (
+    AMDGPU_PACKAGE,
+    ARCHES,
+    NVIDIA_PACKAGE,
+    NVIDIA_VERSION,
+    PACKAGE,
+    kernel_abi,
+    package_version,
+)
 
 ALPINE: Final[str] = "alpine:3.23"
 
@@ -48,21 +57,37 @@ def tools(root: Path, fmt: PackageFormat, abi: str) -> None:
             install("packaging/rpm/refresh", root / "etc/kernel/install.d/99-kvmnet.install", 0o755)
 
 
-def nvidia_payload(root: Path, fmt: PackageFormat, abi: str) -> tuple[Path, Path]:
-    driver: Path = root.parent / "nvidia"
-    tracking: Path = root.parent / "nvidia-meta"
-    license_dir: str = (
-        f"doc/linux-nvidia-{abi}" if fmt == "deb" else f"licenses/kvmnet-nvidia-{abi}"
-    )
+def gpu_payload(
+    root: Path, fmt: PackageFormat, abi: str, name: Literal["nvidia", "amdgpu"]
+) -> tuple[Path, Path]:
+    driver: Path = root.parent / name
+    tracking: Path = root.parent / f"{name}-meta"
+    prefix: str = "doc/linux" if fmt == "deb" else "licenses/kvmnet"
     (driver / "usr").mkdir()
     (driver / "lib").rename(driver / "usr/lib")
-    notices: Path = driver / "usr/share" / license_dir
-    notices.mkdir(parents=True)
-    (driver / "COPYING").rename(notices / "copyright")
-    marker: Path = tracking / "usr/share/kvmnet/nvidia-version"
-    marker.parent.mkdir(parents=True)
-    marker.write_text(NVIDIA_VERSION + "\n")
+    notices: Path = driver / "usr/share" / f"{prefix}-{name}-{abi}"
+    marker: Path = tracking / "usr/share/kvmnet"
+    marker.mkdir(parents=True)
+    if name == "nvidia":
+        notices.mkdir(parents=True)
+        (driver / "COPYING").rename(notices / "copyright")
+        (marker / "nvidia-version").write_text(NVIDIA_VERSION + "\n")
+    else:
+        # The AMD modules are part of the Linux source archive.
+        shutil.copytree(root / "usr/share" / f"{prefix}-image-{abi}", notices)
+        (marker / "amdgpu-abi").write_text(abi + "\n")
     return driver, tracking
+
+
+def drm_payload(amd: Path, fmt: PackageFormat, abi: str) -> Path:
+    # The NVIDIA and AMD packages must not own the same file.
+    shared: Path = amd.parent / "drm"
+    relative: Path = Path("usr/lib/modules") / abi / DRM / "drm.ko"
+    (shared / relative).parent.mkdir(parents=True)
+    (amd / relative).rename(shared / relative)
+    prefix: str = "usr/share/doc/linux" if fmt == "deb" else "usr/share/licenses/kvmnet"
+    shutil.copytree(amd / f"{prefix}-amdgpu-{abi}", shared / f"{prefix}-drm-{abi}")
+    return shared
 
 
 def debian(root: Path, meta: Path, dest: Path, plan: Plan, arch: str) -> None:
@@ -70,15 +95,25 @@ def debian(root: Path, meta: Path, dest: Path, plan: Plan, arch: str) -> None:
     version: str = package_version(plan, "deb")
     image: str = f"linux-image-{abi}"
     modules: str = f"linux-nvidia-{abi}"
-    driver, tracking = nvidia_payload(root, "deb", abi)
+    amd_modules: str = f"linux-amdgpu-{abi}"
+    driver, tracking = gpu_payload(root, "deb", abi, "nvidia")
+    amd, amd_tracking = gpu_payload(root, "deb", abi, "amdgpu")
+    drm: str = f"linux-drm-{abi}"
+    gpu_deps: str = f"{image} (= {version}), {drm} (= {version}), kmod"
     owner: str = os.environ.get("GITHUB_REPOSITORY_OWNER", "local-build")
     for path, name, depends, description in (
         (root, image, "kmod, initramfs-tools, debianutils", "Linux with Google TCP BBR v3"),
         (meta, PACKAGE, f"{image} (= {version}), grub-common", "Cloud kernel and boot policy"),
         (
+            drm_payload(amd, "deb", abi),
+            drm,
+            f"{image} (= {version}), kmod",
+            f"Shared DRM core for {abi}",
+        ),
+        (
             driver,
             modules,
-            f"{image} (= {version}), kmod",
+            gpu_deps,
             f"NVIDIA {NVIDIA_VERSION} compute modules for {abi}",
         ),
         (
@@ -86,6 +121,13 @@ def debian(root: Path, meta: Path, dest: Path, plan: Plan, arch: str) -> None:
             NVIDIA_PACKAGE,
             f"{PACKAGE} (= {version}), {modules} (= {version})",
             f"Track cloud kernels with NVIDIA {NVIDIA_VERSION}",
+        ),
+        (amd, amd_modules, gpu_deps, f"AMD GPU compute modules for {abi}"),
+        (
+            amd_tracking,
+            AMDGPU_PACKAGE,
+            f"{PACKAGE} (= {version}), {amd_modules} (= {version})",
+            "Track cloud kernels with AMD GPU compute support",
         ),
     ):
         scripts: Path = path / "DEBIAN"
@@ -105,9 +147,9 @@ Description: {description}
         if name == image:
             for stage in ("preinst", "postinst", "prerm", "postrm"):
                 template("packaging/deb/hook", scripts / stage, ABI=abi, STAGE=stage)
-        elif name == modules:
+        elif name in (drm, modules, amd_modules):
             for stage in ("postinst", "postrm"):
-                template("packaging/deb/nvidia", scripts / stage, ABI=abi)
+                template("packaging/deb/gpu", scripts / stage, ABI=abi)
         elif name == PACKAGE:
             install("packaging/deb/select", scripts / "postinst", 0o755)
         subprocess.run(
@@ -128,7 +170,8 @@ def rpm(root: Path, meta: Path, dest: Path, plan: Plan, arch: Arch) -> None:
     top: Path = Path(f"work/rpmbuild-{arch}").resolve()
     top.mkdir()
     spec: Path = top / "kvmnet.spec"
-    driver, tracking = nvidia_payload(root, "rpm", plan["abi"])
+    driver, tracking = gpu_payload(root, "rpm", plan["abi"], "nvidia")
+    amd, amd_tracking = gpu_payload(root, "rpm", plan["abi"], "amdgpu")
     template(
         "packaging/rpm/kvmnet.spec.in",
         spec,
@@ -142,6 +185,10 @@ def rpm(root: Path, meta: Path, dest: Path, plan: Plan, arch: Arch) -> None:
         TRACKING=tracking.resolve(),
         NVIDIA_PACKAGE=NVIDIA_PACKAGE,
         NVIDIA_VERSION=NVIDIA_VERSION,
+        AMDGPU=amd.resolve(),
+        DRM=drm_payload(amd, "rpm", plan["abi"]).resolve(),
+        AMDGPU_META=amd_tracking.resolve(),
+        AMDGPU_PACKAGE=AMDGPU_PACKAGE,
     )
     # Keep the package readable by Rocky 9 even when testing with RPM 6.
     subprocess.run(

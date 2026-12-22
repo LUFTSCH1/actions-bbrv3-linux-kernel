@@ -68,6 +68,12 @@ class NvidiaModules(TypedDict):
     payload_bytes: int
 
 
+class AmdgpuModules(TypedDict):
+    module_count: int
+    payload_bytes: int
+    shared_drm_bytes: int
+
+
 class BuildResult(TypedDict):
     arch: Arch
     format: PackageFormat
@@ -80,6 +86,7 @@ class BuildResult(TypedDict):
     qemu64_memory_kib: NotRequired[dict[str, int]]
     network_text_bytes: NotRequired[NetworkSizes]
     nvidia: NotRequired[NvidiaModules]
+    amdgpu: NotRequired[AmdgpuModules]
     sections_bytes: dict[str, int]
     payload_bytes: int
     image_bytes: int

@@ -80,7 +80,9 @@ def collect() -> RepositoryManifest:
             result: BuildResult = json.loads((src / "result.json").read_text())
             files: dict[str, str] = package_files(plan, fmt, arch)
             abi = kernel_abi(plan, fmt)
-            samples: dict[str, dict[str, int]] = boot_samples(src, arch, abi, plan["bbr"]["name"])
+            samples: dict[str, dict[str, int]] = boot_samples(
+                src, arch, fmt, abi, plan["bbr"]["name"]
+            )
             config: Path = src / "kernel.config"
             toolchain: Toolchain = check_config(
                 config.read_text(),
@@ -104,7 +106,7 @@ def collect() -> RepositoryManifest:
             ):
                 raise ValueError(f"Incomplete or inconsistent artifact: {label}")
             if fmt == "apk":
-                if "nvidia" in result:
+                if "nvidia" in result or "amdgpu" in result:
                     raise ValueError("Unexpected GPU driver in Alpine build")
                 sizes: NetworkSizes | None = result.get("network_text_bytes")
                 if sizes is None or sizes["delta"] != network_text_delta(
@@ -118,6 +120,12 @@ def collect() -> RepositoryManifest:
                 or result["nvidia"]["payload_bytes"] <= 0
             ):
                 raise ValueError(f"Missing or inconsistent NVIDIA build: {label}")
+            elif (
+                "amdgpu" not in result
+                or result["amdgpu"]["module_count"] < 2
+                or not 0 < result["amdgpu"]["shared_drm_bytes"] < result["amdgpu"]["payload_bytes"]
+            ):
+                raise ValueError(f"Missing or inconsistent AMDGPU build: {label}")
             dest: Path = SITE / folder
             dest.mkdir(parents=True)
             for name in files:
@@ -126,6 +134,8 @@ def collect() -> RepositoryManifest:
             evidence: list[str] = ["boot.log", "kernel.config"]
             if "qemu64" in samples:
                 evidence.append("boot-qemu64.log")
+            if fmt != "apk":
+                evidence.append("boot-amdgpu.log")
             for name in evidence:
                 shutil.copyfile(src / name, ASSETS / f"{label}-{name}")
             results.append({**result, "packages": packages})
@@ -214,7 +224,7 @@ def apt(key: str) -> None:
     for arch in ARCHES.values():
         idx: Path = dist / f"main/binary-{arch}/Packages"
         data: bytes = output("apt-ftparchive", "-a", arch, "packages", f"pool/{arch}", cwd=repo)
-        if data.count(b"Package: ") != 4:
+        if data.count(b"Package: ") != 7:
             raise ValueError(f"APT package count for {arch}")
         save(idx, data)
         save(idx.with_suffix(".gz"), gzip.compress(data, mtime=0))

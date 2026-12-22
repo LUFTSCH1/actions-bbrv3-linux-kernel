@@ -26,6 +26,7 @@ from ci import build, llvm, package, repository
 from ci.models import BBR as BBRInfo
 from ci.models import Arch, BuildResult, RepositoryManifest, Toolchain
 from ci.naming import (
+    AMDGPU_PACKAGE,
     ARCHES,
     FORMATS,
     NVIDIA_PACKAGE,
@@ -77,8 +78,20 @@ class ConfigTests(unittest.TestCase):
                             check_config(broken, arch, fmt, BBR, LLVM_VERSION)
                     with self.assertRaisesRegex(ValueError, "DEFAULT_TCP_CONG"):
                         check_config(base, arch, fmt, BBR3, LLVM_VERSION)
-                    with self.assertRaisesRegex(ValueError, "unwanted DRM"):
+                    with self.assertRaisesRegex(ValueError, "DRM"):
                         check_config(base + "CONFIG_DRM=y\n", arch, fmt, BBR, LLVM_VERSION)
+
+    def test_compute_driver_contract(self) -> None:
+        for arch in build.ARCH:
+            for fmt in FORMATS:
+                base: str = generated_config(arch, fmt)
+                for key in ("DRM_AMDGPU", "HSA_AMD", "HSA_AMD_SVM", "HSA_AMD_P2P"):
+                    with self.subTest(arch=arch, fmt=fmt, key=key):
+                        wrong: str = "y" if fmt == "apk" else "n"
+                        with self.assertRaisesRegex(ValueError, key):
+                            check_config(
+                                base + f"CONFIG_{key}={wrong}\n", arch, fmt, BBR3, LLVM_VERSION
+                            )
 
     def test_x86_runtime_acceleration_and_guest_scheduling(self) -> None:
         config: str = generated_config("x86_64", "apk")
@@ -447,8 +460,12 @@ class ConfigTests(unittest.TestCase):
                 TRACKING="t",
                 NVIDIA_PACKAGE=NVIDIA_PACKAGE,
                 NVIDIA_VERSION=NVIDIA_VERSION,
+                AMDGPU="a",
+                DRM="s",
+                AMDGPU_META="b",
+                AMDGPU_PACKAGE=AMDGPU_PACKAGE,
             )
-            self.assertNotRegex(spec.read_text(), "@[A-Z]+@")
+            self.assertNotRegex(spec.read_text(), "@[A-Z_]+@")
             self.assertIn("kvmnet-image-%{abi}", spec.read_text())
             for stage in ("preinst", "postinst", "prerm", "postrm"):
                 hook: Path = Path(tmp) / stage
@@ -473,7 +490,7 @@ class DebianPackageTests(unittest.TestCase):
             (root / "boot").mkdir(parents=True)
             (root / "boot" / f"vmlinuz-{abi}").write_bytes(b"test fixture")
             package.tools(meta, "deb", abi)
-            driver_fixture(root, abi)
+            driver_fixture(root, abi, "deb")
             package.debian(root, meta, base, PLAN, arch)
             self.assertEqual(
                 {file.name for file in base.glob("*.deb")},
@@ -483,6 +500,8 @@ class DebianPackageTests(unittest.TestCase):
             deps: str = subprocess.check_output(["dpkg-deb", "-f", pkg, "Depends"], text=True)
             self.assertIn(f"{image} (= {PLAN['version']}-{PLAN['serial']})", deps)
             self.assertNotIn("nvidia", deps)
+            self.assertNotIn("amdgpu", deps)
+            self.assertNotIn("linux-drm-", deps)
             tracker: Path = next(base.glob(f"{NVIDIA_PACKAGE}_*.deb"))
             driver: Path = next(base.glob(f"linux-nvidia-{abi}_*.deb"))
             version: str = f"{PLAN['version']}-{PLAN['serial']}"
@@ -498,6 +517,37 @@ class DebianPackageTests(unittest.TestCase):
             self.assertTrue(
                 (base / "optional/usr/lib/modules" / abi / "updates/nvidia/nvidia-uvm.ko").is_file()
             )
+            amd: Path = next(base.glob(f"linux-amdgpu-{abi}_*.deb"))
+            amd_meta: Path = next(base.glob(f"{AMDGPU_PACKAGE}_*.deb"))
+            self.assertEqual(
+                subprocess.check_output(["dpkg-deb", "-f", amd_meta, "Depends"], text=True).strip(),
+                f"{PACKAGE} (= {version}), linux-amdgpu-{abi} (= {version})",
+            )
+            self.assertIn(
+                f"{image} (= {version})",
+                subprocess.check_output(["dpkg-deb", "-f", amd, "Depends"], text=True),
+            )
+            shared: Path = next(base.glob(f"linux-drm-{abi}_*.deb"))
+            for file in (driver, amd):
+                self.assertIn(
+                    f"linux-drm-{abi} (= {version})",
+                    subprocess.check_output(["dpkg-deb", "-f", file, "Depends"], text=True),
+                )
+            for file in (amd, amd_meta, shared):
+                subprocess.run(["dpkg-deb", "-x", file, base / "amd"], check=True)
+            self.assertTrue(
+                (base / "amd/usr/lib/modules" / abi / "kernel/drivers/gpu/drm/drm.ko").is_file()
+            )
+            self.assertEqual((base / "amd/usr/share/kvmnet/amdgpu-abi").read_text().strip(), abi)
+            self.assertTrue(
+                (
+                    base
+                    / "amd/usr/lib/modules"
+                    / abi
+                    / "kernel/drivers/gpu/drm/amd/amdgpu/amdgpu.ko"
+                ).is_file()
+            )
+            self.assertFalse(any((base / "amd").rglob("nvidia*.ko")))
             tree: Path = base / "unpacked"
             subprocess.run(["dpkg-deb", "-x", pkg, tree], check=True)
             self.assertEqual((tree / "usr/lib/kvmnet/abi").read_text().strip(), abi)
@@ -535,13 +585,30 @@ class NativePackageTests(unittest.TestCase):
             (directory / "fixture").touch()
         meta, dest = Path("meta"), Path("out")
         package.tools(meta, "rpm", abi)
-        driver_fixture(self.root, abi)
+        driver_fixture(self.root, abi, "rpm")
         package.rpm(self.root, meta, dest, PLAN, native_arch())
         self.assertEqual(
             {p.name for p in dest.iterdir()}, set(package_files(PLAN, "rpm", native_arch()))
         )
         image: Path = next(dest.glob("kvmnet-image-*.rpm"))
         driver: Path = next(dest.glob("kvmnet-nvidia-*.rpm"))
+        amd: Path = next(dest.glob("kvmnet-amdgpu-*.rpm"))
+        tracker: Path = next(dest.glob(f"{AMDGPU_PACKAGE}-*.rpm"))
+        shared: Path = next(dest.glob("kvmnet-drm-*.rpm"))
+        for file in (driver, amd):
+            self.assertIn(
+                f"kvmnet-drm-{abi} =", subprocess.check_output(["rpm", "-qpR", file], text=True)
+            )
+            self.assertNotIn("/drm.ko", subprocess.check_output(["rpm", "-qpl", file], text=True))
+        self.assertIn("/drm.ko", subprocess.check_output(["rpm", "-qpl", shared], text=True))
+        self.assertNotIn("/gpu/drm", subprocess.check_output(["rpm", "-qpl", image], text=True))
+        self.assertIn("amdgpu.ko", subprocess.check_output(["rpm", "-qpl", amd], text=True))
+        self.assertIn(
+            f"kvmnet-image-{abi} =", subprocess.check_output(["rpm", "-qpR", amd], text=True)
+        )
+        self.assertIn(
+            f"kvmnet-amdgpu-{abi} =", subprocess.check_output(["rpm", "-qpR", tracker], text=True)
+        )
         self.assertNotIn("/updates", subprocess.check_output(["rpm", "-qpl", image], text=True))
         self.assertIn("nvidia-uvm.ko", subprocess.check_output(["rpm", "-qpl", driver], text=True))
         self.assertIn(
@@ -601,6 +668,8 @@ class SigningGate(unittest.TestCase):
                 abi: str = kernel_abi(PLAN, fmt)
                 config: str = generated_config(arch, fmt)
                 (root / "boot.log").write_bytes(boot_log(abi).encode())
+                if fmt != "apk":
+                    (root / "boot-amdgpu.log").write_text(f"KVMNET-KFD {abi}\n")
                 (root / "kernel.config").write_text(config)
                 result: BuildResult = build_result(arch, fmt)
                 if arch == "x86_64":
@@ -644,6 +713,31 @@ class SigningGate(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "NVIDIA|GPU"):
                     repository.collect()
 
+    def test_signer_checks_amdgpu_payload(self) -> None:
+        for fmt in FORMATS:
+            with self.subTest(fmt=fmt), tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+                self.create_fixture()
+                path: Path = Path("out") / f"{fmt}-x86_64/result.json"
+                data: dict[str, object] = json.loads(path.read_text())
+                data["amdgpu"] = {"module_count": 1, "payload_bytes": 0}
+                path.write_text(json.dumps(data))
+                with self.assertRaisesRegex(ValueError, "GPU"):
+                    repository.collect()
+
+    def test_signer_requires_a_clean_kfd_boot_for_the_exact_kernel(self) -> None:
+        for log in (None, "KVMNET-KFD old\n", f"Oops: test\nKVMNET-KFD {PLAN['abi']}\n"):
+            with self.subTest(log=log), tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+                self.create_fixture()
+                path: Path = Path("out/deb-aarch64/boot-amdgpu.log")
+                if log is None:
+                    path.unlink()
+                    with self.assertRaises(FileNotFoundError):
+                        repository.collect()
+                else:
+                    path.write_text(log)
+                    with self.assertRaisesRegex(ValueError, "Guest boot"):
+                        repository.collect()
+
     def test_signer_rejects_unplanned_source_identities(self) -> None:
         for field in ("google_tip", "linux_signer"):
             with self.subTest(field=field), tempfile.TemporaryDirectory() as tmp, chdir(tmp):
@@ -668,10 +762,10 @@ class SigningGate(unittest.TestCase):
                 )
             with patch.object(repository, "detached") as sign:
                 repository.package_assets(result, "key")
-                self.assertEqual(sign.call_count, 8)
+                self.assertEqual(sign.call_count, 14)
             for fmt in FORMATS:
                 files: list[Path] = list(repository.ASSETS.glob(f"*.{fmt}"))
-                self.assertEqual(len(files), 2 if fmt == "apk" else 8)
+                self.assertEqual(len(files), 2 if fmt == "apk" else 14)
                 for path in files:
                     self.assertTrue(
                         path.stem.endswith("-luft-cloud-bbrv3-" + PLAN["identity"][:12])

@@ -89,7 +89,7 @@ def tiny_packages(metadata: SourceManifest) -> RepositoryManifest:
                 abi: str = kernel_abi(metadata, fmt)
                 package.tools(root if fmt == "apk" else meta, fmt, abi)
                 if fmt != "apk":
-                    driver_fixture(root, abi)
+                    driver_fixture(root, abi, fmt)
                 if fmt == "apk":
                     (root / "boot/vmlinuz-kvmnet").write_text(arch)
                     # mkpkg runs as root. Hand the signer fresh user-owned copies, like collect().
@@ -106,7 +106,7 @@ def tiny_packages(metadata: SourceManifest) -> RepositoryManifest:
                         (root / "boot" / f"{name}-{abi}").write_text(arch)
                     for name in (f"lib/modules/{abi}", f"share/licenses/kvmnet-image-{abi}"):
                         directory: Path = root / "usr" / name
-                        directory.mkdir(parents=True)
+                        directory.mkdir(parents=True, exist_ok=True)
                         (directory / "fixture").touch()
                     package.rpm(root, meta, dest, metadata, arch)
             files: dict[str, str] = package_files(metadata, fmt, arch)
