@@ -18,7 +18,23 @@ if [ "$family" = apk ]; then active=kvmnet; fi
 installed=$(kernels)
 fallback=$(printf '%s\n' "$installed" | vendor_versions | newest) || die 'No compatible distribution kernel found'
 
+driver=
+if [ "${1:-status}" != restore ] && [ -f /usr/share/kvmnet/nvidia-version ]; then
+    driver=$(cat /usr/share/kvmnet/nvidia-version)
+    case "$driver" in ''|*[!0-9.]*) die 'Invalid NVIDIA version' ;; esac
+fi
+
+check_driver() {
+    [ -n "$driver" ] || return 0
+    for module in nvidia nvidia_uvm; do
+        [ "$(modinfo -k "$1" -F version "$module")" = "$driver" ] ||
+            die "Expected $module $driver for $1"
+    done
+    modprobe -S "$1" --show-depends nvidia_uvm >/dev/null
+}
+
 enable_policy() {
+    check_driver "$abi"
     select_kernel "$active" "$fallback"
     if [ "$family" = apk ]; then
         rc-update add crond default
@@ -42,22 +58,30 @@ maintain() {
     prune
     # Leave headroom for the package cache, unpack and a fresh initramfs.
     if [ "$family" = apk ]; then boot=32768; total=65536; else boot=65536; total=163840; fi
+    set -- linux-luft-cloud-bbrv3
+    if [ -n "$driver" ]; then
+        set -- "$@" "linux-luft-cloud-bbrv3-nvidia-$driver"
+        total=262144
+    fi
     [ "$(df -Pk /boot | awk 'END {print $4}')" -ge "$boot" ] &&
         [ "$(df -Pk / | awk 'END {print $4}')" -ge "$total" ] || die 'Insufficient free space'
     case "$family" in
         deb)
             export DEBIAN_FRONTEND=noninteractive
             apt-get update -o APT::Update::Error-Mode=any
-            apt-get -y --no-remove install linux-luft-cloud-bbrv3 ;;
-        rpm) dnf -y --refresh upgrade linux-luft-cloud-bbrv3 ;;
+            apt-get -y --no-remove install "$@" ;;
+        rpm) dnf -y --refresh upgrade "$@" ;;
         apk) apk --no-cache add --upgrade linux-luft-cloud-bbrv3@kvmnet ;;
     esac
-    echo "Selected $(cat "$lib/abi"). Running $running."
+    selected=$(cat "$lib/abi")
+    check_driver "$selected"
+    echo "Selected $selected. Running $running."
 }
 
 case "${1:-status}" in
     status)
         printf 'running=%s\ninstalled=%s\nfallback=%s\n' "$running" "$abi" "$fallback"
+        if [ -n "$driver" ]; then printf 'nvidia=%s\n' "$driver"; fi
         printf 'tcp_congestion_control=%s\ndefault_qdisc=%s\n' \
             "$(cat /proc/sys/net/ipv4/tcp_congestion_control)" "$(cat /proc/sys/net/core/default_qdisc)"
         if [ -f "$state/enabled" ]; then echo 'maintenance=on'; else echo 'maintenance=off'; fi ;;
@@ -70,6 +94,7 @@ case "${1:-status}" in
         echo "Reboot into $fallback before removing packages." ;;
     prune|maintain)
         [ -f "$state/enabled" ] || die 'Policy disabled'
+        if [ "$running" = "$abi" ]; then check_driver "$abi"; fi
         mkdir /run/kvmnet.lock 2>/dev/null || die 'Maintenance in progress'
         trap 'rmdir /run/kvmnet.lock' EXIT
         "$1" ;;

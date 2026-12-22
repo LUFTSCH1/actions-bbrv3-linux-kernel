@@ -11,13 +11,31 @@ from pathlib import Path
 from typing import Final
 from unittest.mock import patch
 
-from fixtures import BBR3, LLVM_VERSION, MEMORY, PLAN, SOURCE, build_result, generated_config
+from fixtures import (
+    BBR3,
+    LLVM_VERSION,
+    MEMORY,
+    PLAN,
+    SOURCE,
+    build_result,
+    driver_fixture,
+    generated_config,
+)
 
 from ci import build, llvm, package, repository
 from ci.models import BBR as BBRInfo
 from ci.models import Arch, BuildResult, RepositoryManifest, Toolchain
-from ci.naming import ARCHES, FORMATS, PACKAGE, kernel_abi, native_arch, package_files
-from ci.source import digest
+from ci.naming import (
+    ARCHES,
+    FORMATS,
+    NVIDIA_PACKAGE,
+    NVIDIA_VERSION,
+    PACKAGE,
+    kernel_abi,
+    native_arch,
+    package_files,
+)
+from ci.source import NVIDIA_PATCH, NVIDIA_SOURCE, digest
 from ci.validation import check_boot, check_config, network_cflags
 
 BBR: Final[BBRInfo] = {"name": "bbr", "file": "tcp_bbr.c"}
@@ -102,7 +120,16 @@ class ConfigTests(unittest.TestCase):
                     keys.extend(["MODULE_COMPRESS_GZIP", "MODULE_DECOMPRESS"])
                     self.assertNotIn("CONFIG_ICE=m", config)
                 else:
-                    keys.extend(["NUMA", "MLX5_EN_TLS", "ICE", "SCSI_MPT3SAS"])
+                    keys.extend(
+                        [
+                            "NUMA",
+                            "MLX5_EN_TLS",
+                            "ICE",
+                            "SCSI_MPT3SAS",
+                            "FW_LOADER_COMPRESS_XZ",
+                            "FW_LOADER_COMPRESS_ZSTD",
+                        ]
+                    )
                 for key in keys:
                     with (
                         self.subTest(arch=arch, fmt=fmt, key=key),
@@ -416,6 +443,10 @@ class ConfigTests(unittest.TestCase):
                 PACKAGE=PACKAGE,
                 ROOT="r",
                 META="m",
+                NVIDIA="d",
+                TRACKING="t",
+                NVIDIA_PACKAGE=NVIDIA_PACKAGE,
+                NVIDIA_VERSION=NVIDIA_VERSION,
             )
             self.assertNotRegex(spec.read_text(), "@[A-Z]+@")
             self.assertIn("kvmnet-image-%{abi}", spec.read_text())
@@ -442,6 +473,7 @@ class DebianPackageTests(unittest.TestCase):
             (root / "boot").mkdir(parents=True)
             (root / "boot" / f"vmlinuz-{abi}").write_bytes(b"test fixture")
             package.tools(meta, "deb", abi)
+            driver_fixture(root, abi)
             package.debian(root, meta, base, PLAN, arch)
             self.assertEqual(
                 {file.name for file in base.glob("*.deb")},
@@ -450,6 +482,22 @@ class DebianPackageTests(unittest.TestCase):
             pkg: Path = next(base.glob(f"{PACKAGE}_*_{arch}.deb"))
             deps: str = subprocess.check_output(["dpkg-deb", "-f", pkg, "Depends"], text=True)
             self.assertIn(f"{image} (= {PLAN['version']}-{PLAN['serial']})", deps)
+            self.assertNotIn("nvidia", deps)
+            tracker: Path = next(base.glob(f"{NVIDIA_PACKAGE}_*.deb"))
+            driver: Path = next(base.glob(f"linux-nvidia-{abi}_*.deb"))
+            version: str = f"{PLAN['version']}-{PLAN['serial']}"
+            self.assertEqual(
+                subprocess.check_output(["dpkg-deb", "-f", tracker, "Depends"], text=True).strip(),
+                f"{PACKAGE} (= {version}), linux-nvidia-{abi} (= {version})",
+            )
+            self.assertIn(
+                f"{image} (= {version})",
+                subprocess.check_output(["dpkg-deb", "-f", driver, "Depends"], text=True),
+            )
+            subprocess.run(["dpkg-deb", "-x", driver, base / "optional"], check=True)
+            self.assertTrue(
+                (base / "optional/usr/lib/modules" / abi / "updates/nvidia/nvidia-uvm.ko").is_file()
+            )
             tree: Path = base / "unpacked"
             subprocess.run(["dpkg-deb", "-x", pkg, tree], check=True)
             self.assertEqual((tree / "usr/lib/kvmnet/abi").read_text().strip(), abi)
@@ -487,9 +535,17 @@ class NativePackageTests(unittest.TestCase):
             (directory / "fixture").touch()
         meta, dest = Path("meta"), Path("out")
         package.tools(meta, "rpm", abi)
+        driver_fixture(self.root, abi)
         package.rpm(self.root, meta, dest, PLAN, native_arch())
         self.assertEqual(
             {p.name for p in dest.iterdir()}, set(package_files(PLAN, "rpm", native_arch()))
+        )
+        image: Path = next(dest.glob("kvmnet-image-*.rpm"))
+        driver: Path = next(dest.glob("kvmnet-nvidia-*.rpm"))
+        self.assertNotIn("/updates", subprocess.check_output(["rpm", "-qpl", image], text=True))
+        self.assertIn("nvidia-uvm.ko", subprocess.check_output(["rpm", "-qpl", driver], text=True))
+        self.assertIn(
+            f"kvmnet-image-{abi} =", subprocess.check_output(["rpm", "-qpR", driver], text=True)
         )
 
     def test_signed_apk_repositories(self) -> None:
@@ -532,6 +588,8 @@ class SigningGate(unittest.TestCase):
         source: Path = Path("out/source")
         source.mkdir(parents=True)
         (source / "manifest.json").write_text(json.dumps(SOURCE))
+        (source / NVIDIA_SOURCE).write_bytes(b"open driver fixture")
+        self.enterContext(patch("ci.source.NVIDIA_SHA256", digest(source / NVIDIA_SOURCE)))
         for file in ("linux-7.3.10.tar.xz", "linux-7.3.10.tar.sign", "bbr.patch"):
             (source / file).touch()
         repository.SITE.mkdir()
@@ -570,6 +628,22 @@ class SigningGate(unittest.TestCase):
                 with self.assertRaises(FileNotFoundError):
                     repository.collect()
 
+    def test_signer_checks_compute_source_and_version(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            self.create_fixture()
+            (Path("out/source") / NVIDIA_SOURCE).write_bytes(b"unexpected")
+            with self.assertRaisesRegex(ValueError, "NVIDIA source"):
+                repository.collect()
+        for fmt in FORMATS:
+            with self.subTest(fmt=fmt), tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+                self.create_fixture()
+                path: Path = Path("out") / f"{fmt}-aarch64/result.json"
+                data: dict[str, object] = json.loads(path.read_text())
+                data["nvidia"] = {"version": "wrong"}
+                path.write_text(json.dumps(data))
+                with self.assertRaisesRegex(ValueError, "NVIDIA|GPU"):
+                    repository.collect()
+
     def test_signer_rejects_unplanned_source_identities(self) -> None:
         for field in ("google_tip", "linux_signer"):
             with self.subTest(field=field), tempfile.TemporaryDirectory() as tmp, chdir(tmp):
@@ -584,6 +658,7 @@ class SigningGate(unittest.TestCase):
             self.create_fixture()
             result: RepositoryManifest = repository.collect()
             self.assertEqual(len(result["builds"]), 6)
+            self.assertEqual(digest(repository.ASSETS / NVIDIA_PATCH.name), digest(NVIDIA_PATCH))
             for item in result["builds"]:
                 label: str = f"{item['format']}-{item['arch']}"
                 directory: Path = Path("out") / label
@@ -593,10 +668,10 @@ class SigningGate(unittest.TestCase):
                 )
             with patch.object(repository, "detached") as sign:
                 repository.package_assets(result, "key")
-                self.assertEqual(sign.call_count, 4)
+                self.assertEqual(sign.call_count, 8)
             for fmt in FORMATS:
                 files: list[Path] = list(repository.ASSETS.glob(f"*.{fmt}"))
-                self.assertEqual(len(files), 2 if fmt == "apk" else 4)
+                self.assertEqual(len(files), 2 if fmt == "apk" else 8)
                 for path in files:
                     self.assertTrue(
                         path.stem.endswith("-luft-cloud-bbrv3-" + PLAN["identity"][:12])

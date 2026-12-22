@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+abi='@ABI@'
+case "$1" in
+    configure) depmod -a "$abi" ;;
+    remove|abort-install|abort-upgrade)
+        if [ -s "/boot/System.map-$abi" ] && [ -d "/lib/modules/$abi" ]; then
+            depmod -a "$abi"
+        fi ;;
+esac

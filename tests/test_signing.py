@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Final
 from unittest.mock import patch
 
-from fixtures import SOURCE, build_result
+from fixtures import SOURCE, build_result, driver_fixture
 
 from ci import package, repository
 from ci.models import PackagedBuild, ReleaseManifest, RepositoryManifest, SourceManifest
@@ -88,6 +88,8 @@ def tiny_packages(metadata: SourceManifest) -> RepositoryManifest:
                 (root / "boot").mkdir(parents=True)
                 abi: str = kernel_abi(metadata, fmt)
                 package.tools(root if fmt == "apk" else meta, fmt, abi)
+                if fmt != "apk":
+                    driver_fixture(root, abi)
                 if fmt == "apk":
                     (root / "boot/vmlinuz-kvmnet").write_text(arch)
                     # mkpkg runs as root. Hand the signer fresh user-owned copies, like collect().

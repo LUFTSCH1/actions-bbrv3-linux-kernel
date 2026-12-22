@@ -11,8 +11,17 @@ from email.utils import formatdate
 from pathlib import Path
 from typing import Final
 
-from ci import llvm
-from ci.models import BBR, Arch, BuildResult, NetworkSizes, PackageFormat, SourceManifest, Toolchain
+from ci import llvm, nvidia
+from ci.models import (
+    BBR,
+    Arch,
+    BuildResult,
+    NetworkSizes,
+    NvidiaModules,
+    PackageFormat,
+    SourceManifest,
+    Toolchain,
+)
 from ci.naming import BRAND, FORMATS, kernel_abi, native_arch, package_files
 from ci.package import ALPINE, kernel_notices, package
 from ci.source import algorithm, digest, linux_archive
@@ -152,8 +161,8 @@ def index_modules(root: Path, symbols: Path, abi: str, fmt: PackageFormat) -> No
 
 
 def build(
-    tree: Path, root: Path, plan: SourceManifest, arch: Arch, fmt: PackageFormat
-) -> tuple[Path, Toolchain, NetworkSizes | None]:
+    src: Path, tree: Path, root: Path, plan: SourceManifest, arch: Arch, fmt: PackageFormat
+) -> tuple[Path, Toolchain, NetworkSizes | None, NvidiaModules | None]:
     karch, filename = ARCH[arch]
     fragment: Path = tree.parent / "guest.config"
     fragment.write_text(config_inputs(arch, fmt) + configure_bbr(tree, plan["bbr"]))
@@ -233,9 +242,11 @@ def build(
     image: Path = boot / f"vmlinuz-{suffix}"
     shutil.copyfile(tree / filename, image)
     shutil.copyfile(config, boot / f"config-{suffix}")
+    driver: NvidiaModules | None = None
     if fmt != "apk":
         shutil.copyfile(tree / "System.map", boot / f"System.map-{suffix}")
-    return image, toolchain, comparison
+        driver = nvidia.build(src, tree, root, abi, env)
+    return image, toolchain, comparison, driver
 
 
 def elf_sections(binary: Path, tools: Path) -> dict[str, int]:
@@ -262,7 +273,7 @@ def main() -> None:
     dest.mkdir(parents=True)
     unpack(src, tree, plan)
     try:
-        image, toolchain, comparison = build(tree, root, plan, arch, fmt)
+        image, toolchain, comparison, driver = build(src, tree, root, plan, arch, fmt)
     finally:
         if (tree / ".config").is_file():
             shutil.copyfile(tree / ".config", dest / "kernel.config")
@@ -304,6 +315,8 @@ def main() -> None:
     }
     if comparison:
         result["network_text_bytes"] = comparison
+    if driver:
+        result["nvidia"] = driver
     if "qemu64" in samples:
         result["qemu64_memory_kib"] = samples["qemu64"]
     (dest / "result.json").write_text(json.dumps(result, indent=2) + "\n")

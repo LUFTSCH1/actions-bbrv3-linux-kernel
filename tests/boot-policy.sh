@@ -93,12 +93,12 @@ EOF
 # Reject replacing a newer pending ABI, mixing vendor flavours, or deleting
 # a running kernel. Do not use a real package manager, even as non-root.
 select_kernel() { [ "$1" = "$abi" ] && [ "$2" = "$fallback" ]; }
-installed_deb() { return 1; }
+installed_deb() { [ "$1" = linux-nvidia-7.3.10-189-luft-cloud-bbrv3-ffffffffffff ]; }
 dpkg() {
     case "$1" in
         --compare-versions) [ "$2" != "$4" ] && [ "$(printf '%s\n%s\n' "$2" "$4" | sort -V | tail -1)" = "$2" ] ;;
         --no-act) return 0 ;;
-        --purge) printf '%s\n' "$2" >> "$tmp/removed" ;;
+        --purge) shift; printf '%s\n' "$@" >> "$tmp/removed" ;;
         *) die 'Unexpected invocation' ;;
     esac
 }
@@ -118,6 +118,7 @@ fallback=$(printf '%s\n' "$installed" | vendor_versions | newest)
 prune > "$tmp/mock-actions.log"
 [ "$(cat "$tmp/removed")" = 'linux-image-7.3.9-123-luft-cloud-bbrv3-9876543210ab
 linux-image-7.3.10-189-luft-cloud-bbrv3-ffffffffffff
+linux-nvidia-7.3.10-189-luft-cloud-bbrv3-ffffffffffff
 linux-image-6.12.9-cloud-amd64' ]
 if (remove_version "$fallback") 2>/dev/null; then die 'Erased fallback'; fi
 if (remove_version "$running") 2>/dev/null; then die 'Erased active ABI'; fi
@@ -141,8 +142,8 @@ vendor=$(printf '%s\n' 6.12.0-12.el10.x86_64 6.12.0-9.el10.x86_64 6.13.0-1.el10.
 [ "$vendor" = 6.12.0-12.el10.x86_64 ]
 rpm() {
     case "$1" in
-        -q) return 1 ;;
-        -e) [ "$2" = --test ] || printf '%s\n' "$2" >> "$tmp/rpm-removed" ;;
+        -q) [ "$2" = kvmnet-nvidia-7.3.10-189-luft-cloud-bbrv3-ffffffffffff ] ;;
+        -e) shift; [ "$1" = --test ] || printf '%s\n' "$@" >> "$tmp/rpm-removed" ;;
         *) die 'Unexpected rpm command' ;;
     esac
 }
@@ -153,13 +154,16 @@ installed="$abi
 $fallback"
 prune > "$tmp/mock-actions.log"
 [ "$(cat "$tmp/rpm-removed")" = 'kvmnet-image-7.3.10-189-luft-cloud-bbrv3-ffffffffffff
+kvmnet-nvidia-7.3.10-189-luft-cloud-bbrv3-ffffffffffff
 kernel-core-6.12.0-9.el10.x86_64' ]
 family=apk
 original=6.18.2-0-virt
 [ "$(printf '%s\n' lts virt | vendor_versions | newest)" = virt ]
 
 # Run the controller with local paths and no access to the host's OpenRC.
-sed 's|^lib=/usr/lib/kvmnet$|lib=.|; s|^state=/etc/kvmnet$|state=.|' setup/kvmnet > "$tmp/kvmnet"
+sed 's|^lib=/usr/lib/kvmnet$|lib=.|; s|^state=/etc/kvmnet$|state=.|
+    s|/usr/share/kvmnet/nvidia-version|./nvidia-version|g
+    s|/run/kvmnet.lock|./kvmnet.lock|g' setup/kvmnet > "$tmp/kvmnet"
 grep -qxF 'lib=.' "$tmp/kvmnet"
 grep -qxF 'state=.' "$tmp/kvmnet"
 cp setup/lib/retain.sh "$tmp"
@@ -185,5 +189,37 @@ EOF
     sh kvmnet enable
     sh kvmnet enable
     [ -f enabled ] && [ "$(cat started)" = start ] || die 'Unexpected crond startup'
+
+    # Simulate maintenance with and without a compute subscription. Both
+    # package managers must retain the selected driver across kernel upgrades.
+    echo "$abi" > abi
+    echo 'select_kernel() { test "$1" = "$(cat abi)"; }' > boot.sh
+    printf '%s\n' '#!/bin/sh' 'if [ "$1" = -r ]; then cat abi; else echo x86_64; fi' > uname
+    printf '%s\n' '#!/bin/sh' 'echo header; echo "disk 1 1 999999"' > df
+    printf '%s\n' '#!/bin/sh' 'echo "installed linux-image-$(cat abi)"' \
+        'echo "installed linux-image-6.12.9-cloud-amd64"' > dpkg-query
+    printf '%s\n' '#!/bin/sh' 'case "$1" in' \
+        '-q) echo 6.12.0-1.el10.x86_64 ;; -qa) echo "kvmnet-image-$(cat abi)" ;; *) exit 1 ;; esac' > rpm
+    printf '%s\n' '#!/bin/sh' 'echo "$*" >> calls' > apt-get
+    cp apt-get dnf
+    printf '%s\n' '#!/bin/sh' 'test "$*" = "-S $(cat abi) --show-depends nvidia_uvm"' > modprobe
+    printf '%s\n' '#!/bin/sh' 'case "$5" in nvidia|nvidia_uvm) cat module-version ;; *) exit 1 ;; esac' > modinfo
+    chmod +x uname df dpkg-query rpm apt-get dnf modprobe modinfo
+    for format in deb rpm; do
+        echo "$format" > family
+        if [ "$format" = deb ]; then echo 6.12.9-cloud-amd64; else echo 6.12.0-1.el10.x86_64; fi > original
+        : > calls
+        sh kvmnet maintain
+        grep -q ' linux-luft-cloud-bbrv3$' calls
+        echo 620.85.02 > nvidia-version
+        echo 620.00.01 > module-version
+        : > calls
+        if sh kvmnet maintain 2>/dev/null; then die 'Accepted a mismatched compute driver'; fi
+        [ ! -s calls ] || die 'Updated before checking the installed driver'
+        cp nvidia-version module-version
+        sh kvmnet maintain
+        grep -q ' linux-luft-cloud-bbrv3 linux-luft-cloud-bbrv3-nvidia-620.85.02$' calls
+        rm nvidia-version
+    done
 )
 echo 'Boot menu and retention tests passed'

@@ -90,6 +90,8 @@ DEB 和 RPM 适用于能自行引导内核、使用本地系统盘的无头机�
 
 常规包允许挂载旧版 XFS。用 `xfs_info 挂载点` 检查格式，`crc=0` 表示 v4。上游已[弃用 v4](https://github.com/torvalds/linux/blob/v7.4/fs/xfs/Kconfig)，请备份并验证数据，重建为 v5 后恢复。不要依赖后续内核继续支持旧格式。
 
+DEB 和 RPM 可以加载原始、XZ 或 Zstd 压缩的固件。[NVIDIA 计算模块](nvidia.md)单独安装，大小见 `builds[].nvidia.payload_bytes`，不计入普通安装的 `payload_bytes`。
+
 1. 安装前用 `lspci -nnk`、`lsblk`、`findmnt /` 和 `ethtool -i 网卡名` 确认系统盘、RAID、管理网卡及其驱动。对照本次发布的 `kernel.config`。模块需要的固件由发行版提供。
 2. 首次重启前，用 `modprobe -S 新内核版本 -n -v 驱动名` 核对模块依赖。用 `lsinitramfs` 或 `lsinitrd` 检查启动所需的非内置驱动和固件。检查未通过时按[恢复文档](recovery.md)重新选择原内核。
 3. 用带外控制台验证新内核和发行版备用内核均可启动。先检查磁盘、网卡、温度、CPU 调频及 NUMA 拓扑，再做[性能对照](benchmark.md)。虚拟机测试不覆盖真实硬件。

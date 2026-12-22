@@ -87,6 +87,8 @@ gh variable set ENABLE_RELEASES --repo "$REPO" --body true
 
 ## 命名与升级
 
+每个 DEB 和 RPM 仓库包含内核镜像、内核跟踪包、[NVIDIA 计算模块](nvidia.md)和带驱动版本的跟踪包。两种架构共 16 个常规包，另有 2 个 APK。安装内核不会拉取 NVIDIA 模块。
+
 [命名规则](../ci/naming.py)对两个架构和三种格式统一生效。以下文件名使用示例版本和摘要。
 
 ```text
@@ -168,7 +170,19 @@ APK 的 `.ko.gz` 在打包所用的 Alpine 容器环境中用 `kmod` 生成依�
 
 启动失败时，先查看串口日志中的首个错误和 `KVMNET-FAIL` 的阶段名。已生成的配置和串口日志会保存为 `diagnostics-<格式>-<架构>`，保留一天。
 
-最后一个参数可选 `deb`、`rpm`、`apk`。重放已发布版本时，先按[验签说明](signing.md)核对源包、`bbr.patch` 和 `manifest.json`，再用这三个文件填充 `out/source/`，检出清单中的项目提交，在 `llvm.ubuntu` 对应版本的 Ubuntu 上用 `--manifest out/source/manifest.json` 安装原版工具链后运行构建命令。旧软件包可能已经从 LLVM 软件源移除。
+最后一个参数可选 `deb`、`rpm`、`apk`。重放已发布版本时，按[验签说明](signing.md)核对 Linux 源包、`bbr.patch` 和 `manifest.json`，常规包还需 `open-gpu-kernel-modules-<版本>.tar.gz`。将这些文件放入 `out/source/`，检出清单中的项目提交，在 `llvm.ubuntu` 对应版本的 Ubuntu 上用 `--manifest out/source/manifest.json` 安装原版工具链后运行构建命令。旧软件包可能已经从 LLVM 软件源移除。
+
+### NVIDIA 驱动更新
+
+[驱动版本](../ci/naming.py)、[上游提交和源包 SHA-256](../ci/source.py)属于构建配方。更新时核对 [NVIDIA 官方发布](https://github.com/NVIDIA/open-gpu-kernel-modules/tags)、固件和用户态包的可用性，同步修改版本、提交、摘要和安装示例。源包只下载一次，编译和归档前分别核对摘要。GitHub 重新生成归档导致字节变化时，先对照固定提交的文件树再更新摘要。
+
+[模块构建](../ci/nvidia.py)使用完整的 [Kbuild 导出符号表](https://docs.kernel.org/kbuild/modules.html)和同一套 LLVM。资源管理器单独编译，从本轮的 `sch_pie` 编译记录中提取 [x86](https://github.com/torvalds/linux/blob/v7.4/arch/x86/Makefile) 或 [arm64](https://github.com/torvalds/linux/blob/v7.4/arch/arm64/Makefile) 分支保护选项，并保留内核处理空指针检查和有符号溢出的选项。
+
+[UVM 补丁](../patches/nvidia/uvm-620.85.02.patch)让显存块和点对点映射复用同一份页面记录。补丁随源包归档。升级驱动时检查上游是否已修复，再决定移除补丁和应用步骤，或针对新版本重新验证。不要跳过应用失败的补丁。
+
+安装阶段核对模块集合、版本、ABI、依赖，再用本轮内核证书[验证剥离后的模块签名](../ci/verify-modules.sh)。发布签名任务不执行驱动源码。四个常规构建中任一项不兼容都会停止发布。升级驱动前须给使用旧跟踪包的节点安排维护窗口。
+
+### BBR 移植冲突
 
 遇到移植冲突时检查 `work/linux` 的未合并索引和实际变更。只处理相应 Linux 系列与 Google 提交的冲突，使用目标原版源码生成完整、可干净应用的 Git 差异，放入 `patches/<主版本.次版本>/<Google完整SHA>.patch`。这个文件替换自动差异，必须覆盖整套 v3 变更。下次 Google 提交变更即失效。遇到新基线、路径、算法注册方式或 Kconfig 改名时，应先确认上游演进，更新检查和测试后重新试跑。不要忽略冲突或取消启动检查。
 

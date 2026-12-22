@@ -1,12 +1,13 @@
 """Small, deterministic manifests shared by source, packaging and signing tests."""
 
+from pathlib import Path
 from typing import Final
 
 from ci import build
 from ci.models import BBR, Arch, BuildPlan, BuildResult, PackageFormat, SourceManifest
-from ci.naming import FORMATS, kernel_abi
+from ci.naming import FORMATS, NVIDIA_VERSION, kernel_abi
 from ci.plan import plan
-from ci.source import SIGNERS
+from ci.source import NVIDIA_COMMIT, SIGNERS
 from ci.validation import check_config
 
 BBR3: Final[BBR] = {"name": "bbr3", "file": "tcp_bbr3.c"}
@@ -67,9 +68,17 @@ def generated_config(arch: Arch, fmt: PackageFormat, name: str = "bbr3") -> str:
     )
 
 
+def driver_fixture(root: Path, abi: str) -> None:
+    modules: Path = root.parent / "nvidia/lib/modules" / abi / "updates/nvidia"
+    modules.mkdir(parents=True)
+    for name in ("nvidia", "nvidia-uvm"):
+        (modules / f"{name}.ko").write_bytes(b"fixture")
+    (root.parent / "nvidia/COPYING").write_text("fixture")
+
+
 def build_result(arch: Arch, fmt: PackageFormat) -> BuildResult:
     config: str = generated_config(arch, fmt)
-    return {
+    result: BuildResult = {
         "arch": arch,
         "format": fmt,
         "identity": PLAN["identity"],
@@ -82,3 +91,6 @@ def build_result(arch: Arch, fmt: PackageFormat) -> BuildResult:
         "payload_bytes": 0,
         "image_bytes": 0,
     }
+    if fmt != "apk":
+        result["nvidia"] = {"version": NVIDIA_VERSION, "commit": NVIDIA_COMMIT, "payload_bytes": 14}
+    return result

@@ -1,0 +1,25 @@
+UVM stores the GPU chunk and P2P mapping in one coherent-page record.
+Reuse the existing record when setting the second field. Otherwise both
+setters can use an uninitialized pointer after skipping allocation.
+
+diff --git a/kernel-open/nvidia-uvm/uvm_devmem.h b/kernel-open/nvidia-uvm/uvm_devmem.h
+--- a/kernel-open/nvidia-uvm/uvm_devmem.h
++++ b/kernel-open/nvidia-uvm/uvm_devmem.h
+@@ -195,5 +195,5 @@ static void page_set_zone_device_p2p_data(struct page *page, uvm_device_p2p_mem_t *p2p_mem)
+     if (is_device_coherent_page(page)) {
+-        uvm_coherent_devmem_page_t *coherent_devmem_page;
+-
+-        if (!page->zone_device_data) {
++        uvm_coherent_devmem_page_t *coherent_devmem_page = page->zone_device_data;
++
++        if (!coherent_devmem_page) {
+             coherent_devmem_page = kmem_cache_zalloc(g_uvm_coherent_devmem_page_cache, NV_UVM_GFP_FLAGS);
+@@ -229,5 +229,5 @@ static void page_set_zone_device_chunk_data(struct page *page, uvm_gpu_chunk_t *gpu_chunk)
+     if (is_device_coherent_page(page)) {
+-        uvm_coherent_devmem_page_t *coherent_devmem_page;
+-
+-        if (!page->zone_device_data) {
++        uvm_coherent_devmem_page_t *coherent_devmem_page = page->zone_device_data;
++
++        if (!coherent_devmem_page) {
+             coherent_devmem_page = kmem_cache_zalloc(g_uvm_coherent_devmem_page_cache, NV_UVM_GFP_FLAGS);

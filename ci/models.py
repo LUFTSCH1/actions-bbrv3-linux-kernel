@@ -62,6 +62,12 @@ NetworkSizes = TypedDict(
 )
 
 
+class NvidiaModules(TypedDict):
+    version: str
+    commit: str
+    payload_bytes: int
+
+
 class BuildResult(TypedDict):
     arch: Arch
     format: PackageFormat
@@ -73,6 +79,7 @@ class BuildResult(TypedDict):
     boot_memory_kib: dict[str, int]
     qemu64_memory_kib: NotRequired[dict[str, int]]
     network_text_bytes: NotRequired[NetworkSizes]
+    nvidia: NotRequired[NvidiaModules]
     sections_bytes: dict[str, int]
     payload_bytes: int
     image_bytes: int

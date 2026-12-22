@@ -19,6 +19,8 @@ sudo kvmnet status
 
 安装脚本创建 `/etc/apt/sources.list.d/kvmnet.sources`。`Signed-By` 仅指向 `/etc/apt/keyrings/kvmnet.asc`。APT 先验证 InRelease，再按索引校验包。跟踪包 `linux-luft-cloud-bbrv3` 精确依赖配套的 `linux-image-<ABI>`，内核钩子生成 initramfs。GRUB 按实际菜单项选择镜像，同时检查备用项。
 
+[NVIDIA 计算节点](nvidia.md)可在安装时指定驱动版本。普通安装不包含显卡模块。
+
 APT 使用 Ed25519 验证仓库。自动更新使用原生验签。下载 Release 附件时可在另一台机器上[同时验证传统签名与后量子签名](signing.md)。
 
 ## 重启与更新

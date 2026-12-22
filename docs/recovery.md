@@ -21,6 +21,8 @@ kvmnet restore
 
 **先执行 `uname -r`，确认已经从发行版内核启动。** 以下命令在目标系统以 root 执行。逐项检查列出的项目内核，删除时使用查到的完整包名。保留发行版跟踪包与内核。不要用通配符直接卸载内核。
 
+安装过 [NVIDIA 模块](nvidia.md)的节点先按完整包名移除项目的 `linux-luft-cloud-bbrv3-nvidia-<驱动版本>`，再移除对应的 `linux-nvidia-<ABI>` 或 `kvmnet-nvidia-<ABI>`。保留原厂内核所用的固件和用户态库。
+
 ### Debian 与 Ubuntu
 
 ```sh

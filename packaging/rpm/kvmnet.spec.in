@@ -27,10 +27,32 @@ AutoReqProv: no
 %description -n kvmnet-image-%{abi}
 Versioned image and modules for %{abi}.
 
+%package -n kvmnet-nvidia-%{abi}
+Summary: NVIDIA @NVIDIA_VERSION@ compute modules for %{abi}
+License: MIT OR GPL-2.0-only
+Requires: kvmnet-image-%{abi} = %{version}-%{release}
+Requires(post): kmod
+Requires(postun): kmod
+AutoReqProv: no
+
+%description -n kvmnet-nvidia-%{abi}
+Signed open NVIDIA kernel modules for compute and unified memory.
+
+%package -n @NVIDIA_PACKAGE@
+Summary: Track cloud kernels with NVIDIA @NVIDIA_VERSION@
+Requires: @PACKAGE@ = %{version}-%{release}
+Requires: kvmnet-nvidia-%{abi} = %{version}-%{release}
+AutoReqProv: no
+
+%description -n @NVIDIA_PACKAGE@
+Keep the compute modules and kernel at the same ABI.
+
 %install
 mkdir -p "%{buildroot}"
 cp -a "@ROOT@/." "%{buildroot}/"
 cp -a "@META@/." "%{buildroot}/"
+cp -a "@NVIDIA@/." "%{buildroot}/"
+cp -a "@TRACKING@/." "%{buildroot}/"
 
 %post -n kvmnet-image-%{abi}
 set -eu
@@ -54,6 +76,14 @@ if [ "$1" -eq 0 ]; then
     grubby --remove-kernel=/boot/vmlinuz-%{abi} || exit 1
 fi
 
+%post -n kvmnet-nvidia-%{abi}
+depmod -a %{abi}
+
+%postun -n kvmnet-nvidia-%{abi}
+if [ -s /boot/System.map-%{abi} ] && [ -d /lib/modules/%{abi} ]; then
+    depmod -a %{abi}
+fi
+
 %files
 %defattr(-,root,root,-)
 /usr/sbin/kvmnet
@@ -68,4 +98,14 @@ fi
 /boot/System.map-%{abi}
 %ghost /boot/initramfs-%{abi}.img
 /usr/lib/modules/%{abi}
+%exclude /usr/lib/modules/%{abi}/updates
 /usr/share/licenses/kvmnet-image-%{abi}
+
+%files -n kvmnet-nvidia-%{abi}
+%defattr(-,root,root,-)
+/usr/lib/modules/%{abi}/updates
+/usr/share/licenses/kvmnet-nvidia-%{abi}
+
+%files -n @NVIDIA_PACKAGE@
+%defattr(-,root,root,-)
+/usr/share/kvmnet/nvidia-version

@@ -8,6 +8,8 @@ from ci.models import Arch, PackageFormat, Plan
 
 BRAND: Final[str] = "luft-cloud-bbrv3"
 PACKAGE: Final[str] = f"linux-{BRAND}"
+NVIDIA_VERSION: Final[str] = "620.85.02"
+NVIDIA_PACKAGE: Final[str] = f"{PACKAGE}-nvidia-{NVIDIA_VERSION}"
 FORMATS: Final[tuple[PackageFormat, ...]] = ("deb", "rpm", "apk")
 ARCHES: Final[dict[Arch, str]] = {"x86_64": "amd64", "aarch64": "arm64"}
 TAG: Final[re.Pattern[str]] = re.compile(
@@ -52,11 +54,15 @@ def package_files(plan: Plan, fmt: PackageFormat, arch: Arch) -> dict[str, str]:
         return {
             f"linux-image-{abi}_{version}_{deb_arch}.deb": f"linux-image-{deb_arch}-{abi}.deb",
             f"{PACKAGE}_{version}_{deb_arch}.deb": f"linux-meta-{deb_arch}-{abi}.deb",
+            f"linux-nvidia-{abi}_{version}_{deb_arch}.deb": f"linux-nvidia-{deb_arch}-{abi}.deb",
+            f"{NVIDIA_PACKAGE}_{version}_{deb_arch}.deb": f"linux-nvidia-meta-{deb_arch}-{abi}.deb",
         }
     if fmt == "rpm":
         return {
             f"kvmnet-image-{abi}-{version}.{arch}.rpm": f"linux-image-{arch}-{abi}.rpm",
             f"{PACKAGE}-{version}.{arch}.rpm": f"linux-meta-{arch}-{abi}.rpm",
+            f"kvmnet-nvidia-{abi}-{version}.{arch}.rpm": f"linux-nvidia-{arch}-{abi}.rpm",
+            f"{NVIDIA_PACKAGE}-{version}.{arch}.rpm": f"linux-nvidia-meta-{arch}-{abi}.rpm",
         }
     if fmt == "apk":
         return {f"{PACKAGE}-{version}.apk": f"linux-image-{arch}-{abi}.apk"}

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Final
 
 from ci.models import BBR, BuildPlan, SourceManifest
+from ci.naming import NVIDIA_VERSION
 from ci.plan import GOOGLE, version_key
 from ci.ports import resolve_overlap
 
@@ -20,6 +21,14 @@ SIGNERS: Final[dict[str, str]] = {
     "E27E5D8A3403A2EF66873BBCDEA66FF797772CDC": "sashal",
 }
 HISTORY_DEPTH: Final[int] = 128
+# Keep the compute driver in the reviewed recipe. Its firmware and user space
+# must match the complete driver version, including the patch component.
+NVIDIA_COMMIT: Final[str] = "f6913565e860631c94879f463d0f3e0a7e7da9e2"
+NVIDIA_SHA256: Final[str] = "9080b037628855914531017babc5e66d04ce77cf32383fd11ce20de7c53daecb"
+NVIDIA_SOURCE: Final[str] = f"open-gpu-kernel-modules-{NVIDIA_VERSION}.tar.gz"
+NVIDIA_PATCH: Final[Path] = (
+    Path(__file__).resolve().parents[1] / "patches/nvidia" / f"uvm-{NVIDIA_VERSION}.patch"
+)
 # Exclude upstream documentation, experiments and deployment scripts.
 SOURCE_PATHS: Final[tuple[str, ...]] = ("net/", "include/", "kernel/bpf/", "tools/include/")
 ALLOWED: Final[re.Pattern[str]] = re.compile(
@@ -31,6 +40,13 @@ ALLOWED: Final[re.Pattern[str]] = re.compile(
 def digest(path: Path) -> str:
     with path.open("rb") as handle:
         return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def nvidia_archive(directory: Path) -> Path:
+    archive: Path = directory / NVIDIA_SOURCE
+    if digest(archive) != NVIDIA_SHA256:
+        raise ValueError("NVIDIA source differs from the pinned archive")
+    return archive
 
 
 def linux_archive(directory: Path, manifest: SourceManifest) -> Path:
@@ -277,6 +293,21 @@ def main() -> None:
     target: Path = Path("out/source")
     target.mkdir(parents=True, exist_ok=True)
     archive, signer = download(plan, target)
+    subprocess.run(
+        [
+            "curl",
+            "-fsSL",
+            "--proto",
+            "=https",
+            "--retry",
+            "4",
+            "-o",
+            target / NVIDIA_SOURCE,
+            f"https://codeload.github.com/NVIDIA/open-gpu-kernel-modules/tar.gz/{NVIDIA_COMMIT}",
+        ],
+        check=True,
+    )
+    nvidia_archive(target)
     tree: Path = Path("work/linux")
     tree.mkdir()
     subprocess.run(["tar", "-xJf", archive, "--strip-components=1", "-C", tree], check=True)

@@ -4,7 +4,25 @@ set -eu
 export LC_ALL=C
 die() { echo "kvmnet: $*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || die 'Run as root'
-[ "$#" = 2 ] || die 'Expected repository URL and public key SHA-256'
+[ "$#" = 2 ] || [ "$#" = 3 ] || die 'Expected URL, public key SHA-256 and optional --nvidia=VERSION'
+driver=
+if [ -f /usr/share/kvmnet/nvidia-version ]; then
+    driver=$(cat /usr/share/kvmnet/nvidia-version)
+    [ -n "$driver" ] || die 'Empty NVIDIA version'
+fi
+if [ "$#" = 3 ]; then
+    case "$3" in
+        --nvidia=?*) requested=${3#--nvidia=} ;;
+        *) die 'Expected --nvidia=VERSION' ;;
+    esac
+    [ -z "$driver" ] || [ "$driver" = "$requested" ] ||
+        die 'Remove the old NVIDIA tracking package before changing driver versions'
+    driver=$requested
+fi
+if [ -n "$driver" ]; then
+    case "$driver" in *[!0-9.]*) die 'Invalid NVIDIA version' ;; esac
+    printf '%s\n' "$driver" | grep -Eq '^[0-9]+\.[0-9]+(\.[0-9]+)?$' || die 'Invalid NVIDIA version'
+fi
 base=${1%/}
 case "$base" in
     https://?*) ;;
@@ -39,6 +57,7 @@ case "$ID" in
         command -v grubby >/dev/null || die 'Install grubby first'
         grubby --default-kernel >/dev/null || die 'Working grubby configuration required' ;;
     alpine)
+        [ -z "$driver" ] || die 'NVIDIA compute modules require DEB or RPM'
         family=apk
         apk --version | grep -Eq 'apk-tools 3\.|apk-tools version 3\.' || die 'apk-tools 3 required'
         [ -s /boot/grub/grub.cfg ] || [ -s /etc/update-extlinux.conf ] || die 'GRUB or Extlinux required'
@@ -71,6 +90,7 @@ if [ "$family" != apk ]; then
 fi
 free_kib() { df -Pk "$1" | awk 'END {print $4}'; }
 if [ "$family" = apk ]; then boot=32768; total=65536; else boot=65536; total=163840; fi
+if [ -n "$driver" ]; then total=262144; fi
 [ "$(free_kib /boot)" -ge "$boot" ] && [ "$(free_kib /)" -ge "$total" ] || die 'Insufficient free space'
 umask 022
 tmp=$(mktemp -d)
@@ -85,6 +105,8 @@ if [ ! -s /etc/kvmnet/family ]; then
     printf '%s\n' "$running" > /etc/kvmnet/original
 fi
 [ "$(cat /etc/kvmnet/family)" = "$family" ] || die 'Distribution mismatch'
+set -- linux-luft-cloud-bbrv3
+if [ -n "$driver" ]; then set -- "$@" "linux-luft-cloud-bbrv3-nvidia-$driver"; fi
 case "$family" in
     deb)
         mkdir -p /etc/apt/keyrings
@@ -98,7 +120,7 @@ Architectures: $(dpkg --print-architecture)
 Signed-By: /etc/apt/keyrings/kvmnet.asc
 EOF
         apt-get update -o APT::Update::Error-Mode=any
-        DEBIAN_FRONTEND=noninteractive apt-get -y --no-remove install linux-luft-cloud-bbrv3 ;;
+        DEBIAN_FRONTEND=noninteractive apt-get -y --no-remove install "$@" ;;
     rpm)
         mkdir -p /etc/pki/rpm-gpg
         install -m 644 "$tmp/key" /etc/pki/rpm-gpg/KVMNET
@@ -110,10 +132,10 @@ enabled=1
 gpgcheck=1
 repo_gpgcheck=1
 gpgkey=file:///etc/pki/rpm-gpg/KVMNET
-includepkgs=linux-luft-cloud-bbrv3,kvmnet-image-*
+includepkgs=linux-luft-cloud-bbrv3,linux-luft-cloud-bbrv3-nvidia-*,kvmnet-image-*,kvmnet-nvidia-*
 metadata_expire=1h
 EOF
-        dnf -y --refresh install linux-luft-cloud-bbrv3 ;;
+        dnf -y --refresh install "$@" ;;
     apk)
         mkdir -p /etc/apk/keys /etc/apk/repositories.d
         cp "$tmp/key" "/etc/apk/keys/$key"
@@ -124,5 +146,8 @@ EOF
         apk --repositories-file "$repo" --force-refresh update
         apk --no-cache-packages add --upgrade linux-luft-cloud-bbrv3@kvmnet ;;
 esac
+if [ -n "$driver" ]; then
+    [ "$(cat /usr/share/kvmnet/nvidia-version)" = "$driver" ] || die 'Missing NVIDIA tracking package'
+fi
 /usr/sbin/kvmnet enable
 echo 'Default updated. Reboot from the provider console, then run kvmnet status.'

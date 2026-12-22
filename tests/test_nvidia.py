@@ -1,0 +1,82 @@
+"""The optional compute package must match the kernel that passed the boot gate."""
+
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from ci import nvidia
+from ci.naming import NVIDIA_VERSION
+
+
+class ComputeModules(unittest.TestCase):
+    def setUp(self) -> None:
+        self.directory: Path = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.reference: Path = self.directory.parent / "sch_pie.ko"
+        self.abi: str = "7.4.0-test"
+        self.fields: dict[str, dict[str, str]] = {}
+        for name in ("sch_pie", "nvidia", "nvidia-uvm"):
+            self.fields[name] = {
+                "name": name.replace("-", "_"),
+                "version": NVIDIA_VERSION,
+                "sig_key": "ec-key",
+                "sig_hashalgo": "sha384",
+                "vermagic": self.abi + " SMP",
+                "depends": "nvidia" if name == "nvidia-uvm" else "",
+            }
+            if name != "sch_pie":
+                (self.directory / f"{name}.ko").touch()
+        self.enterContext(patch.object(nvidia, "field", side_effect=self.field))
+
+    def field(self, module: Path, name: str) -> str:
+        return self.fields[module.stem][name]
+
+    def test_module_compiler_matches_the_kbuild_release_and_revision(self) -> None:
+        (self.directory / ".config").write_text(
+            'CONFIG_CC_VERSION_TEXT="clang version 23.1.8 (1)"\n'
+        )
+        with patch(
+            "subprocess.check_output", return_value="clang version 23.1.8 (1)\nTarget: x86_64"
+        ):
+            nvidia.check_compiler(self.directory, Path("tools"))
+        with patch("subprocess.check_output", return_value="clang version 23.1.8 (2)\n"):
+            with self.assertRaisesRegex(ValueError, "compiler"):
+                nvidia.check_compiler(self.directory, Path("tools"))
+
+    def test_resource_manager_inherits_the_architecture_branch_protections(self) -> None:
+        record: Path = self.directory / "net/sched/.sch_pie.o.cmd"
+        record.parent.mkdir(parents=True)
+        config: Path = self.directory / ".config"
+        for key, flags in (
+            ("MITIGATION_RETHUNK", "-mretpoline-external-thunk -mfunction-return=thunk-extern"),
+            ("ARM64_BTI_KERNEL", "-mbranch-protection=pac-ret+bti"),
+        ):
+            with self.subTest(key=key):
+                config.write_text(f"CONFIG_{key}=y\n")
+                flags += " -fno-delete-null-pointer-checks -fno-strict-overflow"
+                record.write_text(f"savedcmd := clang -O2 -flto=thin {flags} -mfentry; objtool\n")
+                self.assertEqual(nvidia.resource_flags(self.directory), flags.split())
+                record.write_text("savedcmd := clang -mbranch-protection=none\n")
+                with self.assertRaisesRegex(ValueError, key):
+                    nvidia.resource_flags(self.directory)
+
+    def test_only_the_signed_compute_pair_is_accepted(self) -> None:
+        nvidia.verify(self.directory, self.reference, self.abi)
+        for name, field, value in (
+            ("nvidia", "sig_key", ""),
+            ("nvidia-uvm", "sig_key", "other-key"),
+            ("nvidia", "sig_hashalgo", "unknown"),
+            ("nvidia", "version", "other"),
+            ("nvidia-uvm", "vermagic", "7.4.0-other SMP"),
+            ("nvidia-uvm", "depends", ""),
+            ("sch_pie", "sig_key", ""),
+        ):
+            with (
+                self.subTest(name=name, field=field),
+                patch.dict(self.fields[name], {field: value}),
+                self.assertRaises(ValueError),
+            ):
+                nvidia.verify(self.directory, self.reference, self.abi)
+        (self.directory / "nvidia-drm.ko").touch()
+        with self.assertRaisesRegex(ValueError, "module set"):
+            nvidia.verify(self.directory, self.reference, self.abi)

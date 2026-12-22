@@ -23,9 +23,9 @@ from ci.models import (
     SourceManifest,
     Toolchain,
 )
-from ci.naming import ARCHES, kernel_abi, package_files, release_id
+from ci.naming import ARCHES, NVIDIA_VERSION, kernel_abi, package_files, release_id
 from ci.package import ALPINE
-from ci.source import SIGNERS, digest, linux_archive
+from ci.source import NVIDIA_COMMIT, NVIDIA_PATCH, SIGNERS, digest, linux_archive, nvidia_archive
 from ci.validation import boot_samples, check_config, network_text_delta
 
 SITE: Final[Path] = Path("site")
@@ -64,7 +64,13 @@ def collect() -> RepositoryManifest:
     if plan["linux_signer"] not in SIGNERS:
         raise ValueError("Unrecognized kernel.org signer in manifest")
     archive: Path = linux_archive(source, plan)
-    for path in (archive, archive.with_suffix(".sign"), source / "bbr.patch"):
+    for path in (
+        archive,
+        archive.with_suffix(".sign"),
+        source / "bbr.patch",
+        nvidia_archive(source),
+        NVIDIA_PATCH,
+    ):
         shutil.copyfile(path, ASSETS / path.name)
     results: list[PackagedBuild] = []
     for arch in ARCHES:
@@ -98,11 +104,20 @@ def collect() -> RepositoryManifest:
             ):
                 raise ValueError(f"Incomplete or inconsistent artifact: {label}")
             if fmt == "apk":
+                if "nvidia" in result:
+                    raise ValueError("Unexpected GPU driver in Alpine build")
                 sizes: NetworkSizes | None = result.get("network_text_bytes")
                 if sizes is None or sizes["delta"] != network_text_delta(
                     sizes["-Os"], sizes["-O2"], toolchain["network_cflags"]
                 ):
                     raise ValueError("Inconsistent network code size comparison")
+            elif (
+                "nvidia" not in result
+                or result["nvidia"]["version"] != NVIDIA_VERSION
+                or result["nvidia"]["commit"] != NVIDIA_COMMIT
+                or result["nvidia"]["payload_bytes"] <= 0
+            ):
+                raise ValueError(f"Missing or inconsistent NVIDIA build: {label}")
             dest: Path = SITE / folder
             dest.mkdir(parents=True)
             for name in files:
@@ -199,7 +214,7 @@ def apt(key: str) -> None:
     for arch in ARCHES.values():
         idx: Path = dist / f"main/binary-{arch}/Packages"
         data: bytes = output("apt-ftparchive", "-a", arch, "packages", f"pool/{arch}", cwd=repo)
-        if data.count(b"Package: ") != 2:
+        if data.count(b"Package: ") != 4:
             raise ValueError(f"APT package count for {arch}")
         save(idx, data)
         save(idx.with_suffix(".gz"), gzip.compress(data, mtime=0))
@@ -299,8 +314,14 @@ def package_assets(plan: RepositoryManifest, key: str) -> None:
     packages: dict[str, str] = {
         path: name for build in plan["builds"] for path, name in build["packages"].items()
     }
-    if len(packages) != 10 or len(set(packages.values())) != 10:
-        raise ValueError("Expected ten distinct package files")
+    expected: dict[str, str] = {
+        f"{folder}/{name}": asset
+        for arch in ARCHES
+        for fmt, folder in package_folders(arch).items()
+        for name, asset in package_files(plan, fmt, arch).items()
+    }
+    if packages != expected or len(set(packages.values())) != len(expected):
+        raise ValueError("Expected distinct package files for the entire matrix")
     for path, name in packages.items():
         dest: Path = ASSETS / name
         shutil.copyfile(SITE / path, dest)

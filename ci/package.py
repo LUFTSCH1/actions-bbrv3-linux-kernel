@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Final
 
 from ci.models import Arch, PackageFormat, Plan
-from ci.naming import ARCHES, PACKAGE, kernel_abi, package_version
+from ci.naming import ARCHES, NVIDIA_PACKAGE, NVIDIA_VERSION, PACKAGE, kernel_abi, package_version
 
 ALPINE: Final[str] = "alpine:3.23"
 
@@ -48,14 +48,45 @@ def tools(root: Path, fmt: PackageFormat, abi: str) -> None:
             install("packaging/rpm/refresh", root / "etc/kernel/install.d/99-kvmnet.install", 0o755)
 
 
+def nvidia_payload(root: Path, fmt: PackageFormat, abi: str) -> tuple[Path, Path]:
+    driver: Path = root.parent / "nvidia"
+    tracking: Path = root.parent / "nvidia-meta"
+    license_dir: str = (
+        f"doc/linux-nvidia-{abi}" if fmt == "deb" else f"licenses/kvmnet-nvidia-{abi}"
+    )
+    (driver / "usr").mkdir()
+    (driver / "lib").rename(driver / "usr/lib")
+    notices: Path = driver / "usr/share" / license_dir
+    notices.mkdir(parents=True)
+    (driver / "COPYING").rename(notices / "copyright")
+    marker: Path = tracking / "usr/share/kvmnet/nvidia-version"
+    marker.parent.mkdir(parents=True)
+    marker.write_text(NVIDIA_VERSION + "\n")
+    return driver, tracking
+
+
 def debian(root: Path, meta: Path, dest: Path, plan: Plan, arch: str) -> None:
     abi: str = plan["abi"]
     version: str = package_version(plan, "deb")
     image: str = f"linux-image-{abi}"
+    modules: str = f"linux-nvidia-{abi}"
+    driver, tracking = nvidia_payload(root, "deb", abi)
     owner: str = os.environ.get("GITHUB_REPOSITORY_OWNER", "local-build")
-    for path, name, depends in (
-        (root, image, "kmod, initramfs-tools, debianutils"),
-        (meta, PACKAGE, f"{image} (= {version}), grub-common"),
+    for path, name, depends, description in (
+        (root, image, "kmod, initramfs-tools, debianutils", "Linux with Google TCP BBR v3"),
+        (meta, PACKAGE, f"{image} (= {version}), grub-common", "Cloud kernel and boot policy"),
+        (
+            driver,
+            modules,
+            f"{image} (= {version}), kmod",
+            f"NVIDIA {NVIDIA_VERSION} compute modules for {abi}",
+        ),
+        (
+            tracking,
+            NVIDIA_PACKAGE,
+            f"{PACKAGE} (= {version}), {modules} (= {version})",
+            f"Track cloud kernels with NVIDIA {NVIDIA_VERSION}",
+        ),
     ):
         scripts: Path = path / "DEBIAN"
         scripts.mkdir()
@@ -68,14 +99,16 @@ Priority: optional
 Maintainer: {PACKAGE} <{owner}@users.noreply.github.com>
 Depends: {depends}
 Installed-Size: {size}
-Description: Linux with Google TCP BBR v3 for cloud servers
- Signed repository build for small network servers.
+Description: {description}
 """
         (scripts / "control").write_text(control)
         if name == image:
             for stage in ("preinst", "postinst", "prerm", "postrm"):
                 template("packaging/deb/hook", scripts / stage, ABI=abi, STAGE=stage)
-        else:
+        elif name == modules:
+            for stage in ("postinst", "postrm"):
+                template("packaging/deb/nvidia", scripts / stage, ABI=abi)
+        elif name == PACKAGE:
             install("packaging/deb/select", scripts / "postinst", 0o755)
         subprocess.run(
             [
@@ -95,6 +128,7 @@ def rpm(root: Path, meta: Path, dest: Path, plan: Plan, arch: Arch) -> None:
     top: Path = Path(f"work/rpmbuild-{arch}").resolve()
     top.mkdir()
     spec: Path = top / "kvmnet.spec"
+    driver, tracking = nvidia_payload(root, "rpm", plan["abi"])
     template(
         "packaging/rpm/kvmnet.spec.in",
         spec,
@@ -104,6 +138,10 @@ def rpm(root: Path, meta: Path, dest: Path, plan: Plan, arch: Arch) -> None:
         PACKAGE=PACKAGE,
         ROOT=root.resolve(),
         META=meta.resolve(),
+        NVIDIA=driver.resolve(),
+        TRACKING=tracking.resolve(),
+        NVIDIA_PACKAGE=NVIDIA_PACKAGE,
+        NVIDIA_VERSION=NVIDIA_VERSION,
     )
     # Keep the package readable by Rocky 9 even when testing with RPM 6.
     subprocess.run(

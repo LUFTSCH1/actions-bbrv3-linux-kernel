@@ -164,6 +164,8 @@ def check_config(
             PROC_VMCORE="y",
             MODULE_SIG_ALL="y",
             MODULE_SIG_KEY_TYPE_ECDSA="y",
+            FW_LOADER_COMPRESS_XZ="y",
+            FW_LOADER_COMPRESS_ZSTD="y",
             NUMA="y",
             CHECKPOINT_RESTORE="y",
             USERFAULTFD="y",
