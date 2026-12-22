@@ -78,7 +78,6 @@ gh variable set ENABLE_RELEASES --repo "$REPO" --body true
 - 跟踪 [Google 的 `v3`](https://github.com/google/bbr/blob/v3/README.md) 与最新的日期分支或标签。识别 `bbr-v3-YYYY-MM-DD-NN` 和 `bbrv3-YYYY-MM-DD` 两种命名，同日按序号排序。同名分支和标签指向不同提交时两者都参与检测。剥离附注标签后，先在已获取的历史中排除其他候选的祖先，再按提交时间选择。旧日期分支和实验分支不参与检测。
 - 受监测的 Google 引用、Linux 版本或构建配方变化会触发构建。配方覆盖 `ci/`、`config/`、`packaging/`、`patches/`、`setup/` 和发布工作流。版本附加递增秒级修订号，同一个 Linux 版本换补丁也会更新 ABI。`force=true` 可重新构建相同输入。
 - 试构建和正式发布仅在确定要编译内核时[解析 LLVM](../ci/llvm.py)。以 [LLVM 最新正式发布](https://github.com/llvm/llvm-project/releases/latest)为准，自动跟进新主版本，排除草稿、RC 和开发快照。按计划任务所在 Ubuntu 的发行代号查询 [LLVM 官方源](https://apt.llvm.org/)，选取 amd64 与 arm64 均提供 Clang、LLD 和 LLVM 的最新共同修订号。LLVM 更新本身不触发构建。
-- 若 `plan` 报 `No common LLVM`，检查两个架构的包版本是否都匹配最新正式版。LLVM 官方源按分支每日构建，可能已经换成尚未正式发布的版本。此时 **Checks** 仍可运行，内核构建会停止。待版本一致后重新试跑，已启用调度的仓库会自动复查。
 - `plan` 在 `ubuntu-latest` 上记录本轮 Ubuntu 版本（`llvm.ubuntu`）。六个编译任务按同一版本使用 [GitHub 的原生镜像](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)，amd64 使用 `ubuntu-<版本>`，arm64 使用 `ubuntu-<版本>-arm`。这样即使 `latest` 正在分批切换，也能避免混用不同 Ubuntu 版本的 LLVM 软件包。
 - [准备源码](../ci/source.py) 按 [kernel.org 签名说明](https://www.kernel.org/signature.html) 验证解压后的 tar，校验签名者完整主密钥指纹。通过 HTTPS 获取 Google 仓库，按完整提交 ID 固定版本，并验证[补丁基线](#补丁基线)可从目标 Linux 标签追溯。Google 提交不强制验证 GPG 签名。
 - 提取网络栈相关差异后做三方合并。若上游单独提供 `TCP_CONG_BBR3`，分别检查 Kconfig 的默认选项和算法名映射，按需补齐。实际使用的完整差异保存在 `bbr.patch`，含本项目的兼容调整。内核算法代码、最终配置、验证记录和源包可交叉核对。
@@ -172,6 +171,18 @@ APK 的 `.ko.gz` 在打包所用的 Alpine 容器环境中用 `kmod` 生成依�
 启动失败时，先查看串口日志中的首个错误和 `KVMNET-FAIL` 的阶段名。已生成的配置和串口日志会保存为 `diagnostics-<格式>-<架构>`，保留一天。
 
 最后一个参数可选 `deb`、`rpm`、`apk`。重放已发布版本时，按[验签说明](signing.md)核对 Linux 源包、`bbr.patch` 和 `manifest.json`，常规包还需 `open-gpu-kernel-modules-<版本>.tar.gz`。将这些文件放入 `out/source/`，检出清单中的项目提交，在 `llvm.ubuntu` 对应版本的 Ubuntu 上用 `--manifest out/source/manifest.json` 安装原版工具链后运行构建命令。旧软件包可能已经从 LLVM 软件源移除。
+
+### LLVM 版本与构建中断
+
+[LLVM 软件源按分支更新](https://blog.llvm.org/2017/03/some-news-about-aptllvmorg.html)，可能早于正式发布切换补丁版本，也可能只有一个架构先收到新包。**Checks** 用 Ubuntu 默认工具链验证两个目标能编译和链接。试构建与正式发布使用同一个严格的版本选择规则，`force` 也不会跳过它。
+
+| 现象 | 处理 |
+| --- | --- |
+| `No common LLVM` | 日志列出上游正式版本、Ubuntu 代号及各包的完整修订号。两个架构的 Clang、LLD、LLVM 必须有同一个匹配项。定时任务标记 `Build deferred`，不生成制品，下次轮询重新选择。手动运行会报错，版本对齐后新建运行。 |
+| 索引缺包、格式异常或验签失败 | 检查对应的 Ubuntu 源和架构。读取元数据时，短暂的连接或服务故障最多重试两次。无法确认数据有效时终止运行。 |
+| 计划中的软件包在编译前撤下 | 六个任务都使用 `plan` 冻结的修订号。新建运行以重新解析版本，避免混用两轮制品。 |
+
+在与计划任务相同的 Ubuntu 版本上执行 `python3 -m ci.llvm --latest` 可单独检查候选修订号，无需安装软件或触发构建。
 
 ### AMD 驱动更新
 

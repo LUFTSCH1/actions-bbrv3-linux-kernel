@@ -11,9 +11,9 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Final, TypeAlias, overload
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen
 
 from ci import llvm
+from ci.metadata import read_json
 from ci.models import BuildPlan, Checkout, Inputs, Plan
 from ci.naming import TAG, release_id
 
@@ -24,14 +24,6 @@ KERNEL: Final[str] = "https://www.kernel.org/releases.json"
 GIT_OID: Final[re.Pattern[str]] = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 VERSION: Final[re.Pattern[str]] = re.compile(r"[1-9]\d*\.\d+(?:\.\d+)?")
 DATED: Final[re.Pattern[str]] = re.compile(r"bbr-?v3-(\d{4}-\d{2}-\d{2})(?:-(\d+))?")
-
-
-def read_json(url: str, **headers: str) -> dict[str, object]:
-    with urlopen(Request(url, headers=headers), timeout=45) as response:
-        data: object = json.load(response)
-    if not isinstance(data, dict):
-        raise ValueError(f"Expected a JSON object from {url}")
-    return data
 
 
 def version_key(value: str) -> tuple[int, int, int]:
@@ -215,8 +207,22 @@ def main() -> None:
     build: BuildPlan | None = None
     if request:
         # Resolve LLVM once, after deduplication, so toolchain releases never trigger builds.
-        build = {**request, **project, "llvm": llvm.resolve()}
-        print(json.dumps(build, indent=2))
+        try:
+            build = {**request, **project, "llvm": llvm.resolve()}
+        except llvm.PackagesPending as error:
+            if (
+                not options.publish
+                or options.force
+                or os.environ.get("GITHUB_EVENT_NAME") != "schedule"
+            ):
+                raise SystemExit(str(error)) from error
+            message: str = f"{error} Will check again on the next poll."
+            print(f"::notice title=Build deferred::{message}")
+            if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+                with open(summary, "a", encoding="utf8") as report:
+                    print(f"### Build deferred\n\n{message}", file=report)
+        else:
+            print(json.dumps(build, indent=2))
     else:
         print("Already published")
     if "GITHUB_OUTPUT" in os.environ:

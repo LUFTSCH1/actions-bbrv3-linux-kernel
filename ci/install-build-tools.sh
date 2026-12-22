@@ -34,7 +34,7 @@ llvm_apt() {
     sudo apt-get -o "Dir::Etc::sourcelist=$tmp/sources.list" -o Acquire::Retries=3 "$@"
 }
 llvm_apt update --error-on=any
-sudo apt-get install -y --no-install-recommends build-essential flex bison bc \
+sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends build-essential flex bison bc \
     libelf-dev libssl-dev pkg-config pahole libdw-dev cpio rsync zstd xz-utils \
     python3 kmod rpm dpkg-dev "$@"
 llvm_apt install -y --no-install-recommends \

@@ -56,32 +56,35 @@ class Toolchain(unittest.TestCase):
         arm: str = index("arm64")
         # Both nightly indexes can roll forward before the next patch release.
         ahead: str = PACKAGE.replace("24.1.0", "24.1.1")
-        for x86_index, arm_index, valid in (
-            (amd, arm, True),
-            (amd, amd, False),
-            (amd, index("arm64", tools=("clang", "llvm")), False),
-            (amd, index("arm64", PACKAGE + ".2"), False),
-            (index("amd64", ahead), index("arm64", ahead), False),
+        for x86_index, arm_index, pending in (
+            (amd, arm, False),
+            (amd + "\n\n" + index("amd64", ahead), arm.replace("\n", "\r\n"), False),
+            (amd, index("arm64", PACKAGE + ".2"), True),
+            (amd, arm.replace(PACKAGE, PACKAGE + ".2", 1), True),
+            (index("amd64", ahead), index("arm64", ahead), True),
+            (amd, index("arm64", "1:24.0.9-1"), True),
         ):
             with (
                 self.subTest(amd64=x86_index, arm64=arm_index),
                 patch("platform.freedesktop_os_release", return_value=UBUNTU),
-                patch("ci.llvm.urlopen") as fetch,
+                patch("ci.metadata.urlopen") as fetch,
             ):
                 fetch.side_effect = [
                     io.BytesIO(json.dumps(RELEASE).encode()),
                     io.BytesIO(gzip.compress(x86_index.encode())),
                     io.BytesIO(gzip.compress(arm_index.encode())),
                 ]
-                if valid:
-                    self.assertEqual(llvm.resolve(), PIN)
-                else:
-                    with self.assertRaisesRegex(ValueError, "24.1.0"):
+                if pending:
+                    with self.assertRaisesRegex(llvm.PackagesPending, "24.1.0") as result:
                         llvm.resolve()
+                    self.assertIn("arm64/clang-24", str(result.exception))
+                    self.assertIn("amd64/lld-24", str(result.exception))
+                else:
+                    self.assertEqual(llvm.resolve(), PIN)
                 self.assertEqual(fetch.call_args_list[0].args[0].full_url, llvm.LATEST)
                 for call, arch in zip(fetch.call_args_list[1:], ("amd64", "arm64"), strict=True):
                     self.assertEqual(
-                        call.args[0],
+                        call.args[0].full_url,
                         "https://apt.llvm.org/resolute/dists/llvm-toolchain-resolute-24"
                         f"/main/binary-{arch}/Packages.gz",
                     )
@@ -90,7 +93,7 @@ class Toolchain(unittest.TestCase):
         noble: dict[str, str] = {"ID": "ubuntu", "VERSION_ID": "24.04", "VERSION_CODENAME": "noble"}
         with (
             patch("platform.freedesktop_os_release", return_value=noble),
-            patch("ci.llvm.urlopen") as fetch,
+            patch("ci.metadata.urlopen") as fetch,
         ):
             fetch.side_effect = [
                 io.BytesIO(json.dumps(RELEASE).encode()),
@@ -99,12 +102,24 @@ class Toolchain(unittest.TestCase):
             ]
             self.assertEqual(llvm.resolve()["ubuntu"], "24.04")
             for call in fetch.call_args_list[1:]:
-                self.assertIn("/noble/dists/llvm-toolchain-noble-24/", call.args[0])
+                self.assertIn("/noble/dists/llvm-toolchain-noble-24/", call.args[0].full_url)
+
+    def test_corrupt_or_incomplete_indexes_are_not_a_pending_release(self) -> None:
+        for arm in (
+            "",
+            index("amd64"),
+            index("arm64", tools=("clang", "llvm")),
+            index("arm64").replace("Version:", "Unknown:"),
+            index("arm64", "1:24.1.0~rc1-1"),
+            index("arm64", "1:25.1.0-1"),
+        ):
+            with self.subTest(arm=arm), self.assertRaisesRegex(ValueError, "index for arm64"):
+                llvm.package_versions(arm, "arm64", "24.1.0")
 
     def test_reject_other_versions_even_if_both_indexes_agree(self) -> None:
         for package in ("1:24.1.0~rc1-1", "1:24.1.0~git123-1", "1:24.1.1-1", "1:24.1.00-1"):
             with self.subTest(package=package):
-                self.assertFalse(llvm.package_versions(index("amd64", package), "amd64", "24.1.0"))
+                self.assertFalse(llvm.matches_release(package, "24.1.0"))
 
     @unittest.skipUnless(shutil.which("dpkg"), "requires Debian version comparison")
     def test_latest_common_debian_revision(self) -> None:
@@ -140,6 +155,43 @@ class Toolchain(unittest.TestCase):
             path.write_text(json.dumps({"llvm": PIN | {"version": "25.1.0"}}))
             with patch("sys.argv", args), self.assertRaises(ValueError):
                 llvm.main()
+
+    def test_only_a_scheduled_build_can_wait_for_packages(self) -> None:
+        pending: llvm.PackagesPending = llvm.PackagesPending("No common LLVM 24.1.0")
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.dict(
+                os.environ, GITHUB_OUTPUT=str(Path(tmp) / "output"), GITHUB_REPOSITORY="a/b"
+            ),
+            patch("sys.argv", ["ci.plan", "--publish"]),
+            patch("ci.plan.checkout", return_value={"commit": "1" * 64, "object_format": "sha256"}),
+            patch("ci.plan.read_json", return_value={}),
+            patch("ci.plan.stable", return_value="7.4"),
+            patch("ci.plan.recipe", return_value="recipe"),
+            patch("ci.plan.subprocess.check_output", return_value="1" * 40 + "\trefs/heads/v3"),
+            patch("ci.plan.last_release", return_value=None),
+            patch("ci.llvm.resolve", side_effect=[pending, ValueError("bad index"), pending, PIN]),
+            redirect_stdout(io.StringIO()) as log,
+        ):
+            output: Path = Path(tmp) / "output"
+            summary: Path = Path(tmp) / "summary"
+            os.environ["GITHUB_STEP_SUMMARY"] = str(summary)
+            os.environ["GITHUB_EVENT_NAME"] = "workflow_dispatch"
+            with self.assertRaisesRegex(SystemExit, "No common LLVM"):
+                plan.main()
+            os.environ["GITHUB_EVENT_NAME"] = "schedule"
+            with self.assertRaisesRegex(ValueError, "bad index"):
+                plan.main()
+            self.assertFalse(output.exists())
+            plan.main()
+            self.assertEqual(output.read_text().splitlines(), ["build=false", "plan=null"])
+            self.assertIn("Build deferred", log.getvalue())
+            self.assertIn("No common LLVM 24.1.0", summary.read_text())
+            self.assertNotIn("Already published", log.getvalue())
+            output.unlink()
+            plan.main()
+            self.assertIn("build=true", output.read_text())
+            self.assertIn("ubuntu=26.04", output.read_text())
 
     def test_only_a_requested_build_resolves_llvm(self) -> None:
         tip: str = "a" * 40

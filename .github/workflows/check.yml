@@ -25,10 +25,11 @@ jobs:
       - name: Install Ubuntu LLVM and test tools
         run: |
           sudo apt-get -o Acquire::Retries=3 update --error-on=any
-          sudo apt-get install -y --no-install-recommends \
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
             build-essential clang lld llvm dpkg-dev openssl rpm \
             qemu-system-x86 qemu-system-arm qemu-user
           version=$(/usr/bin/clang -dumpversion)
+          echo "Testing both targets with Ubuntu Clang $version"
           echo "KVMNET_LLVM_VERSION=$version" >> "$GITHUB_ENV"
           docker pull alpine:3.23
       - name: Check both QEMU machines and the native initramfs tools
