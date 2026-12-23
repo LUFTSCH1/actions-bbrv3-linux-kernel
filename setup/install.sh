@@ -88,7 +88,7 @@ case "$ID" in
         apk --version | grep -Eq 'apk-tools 3\.|apk-tools version 3\.' || die 'apk-tools 3 required'
         [ -s /boot/grub/grub.cfg ] || [ -s /etc/update-extlinux.conf ] || die 'GRUB or Extlinux required'
         if [ -f /etc/mkinitfs/mkinitfs.conf ]; then
-            disabled=$(set +u; . /etc/mkinitfs/mkinitfs.conf >/dev/null; printf %s "$disable_trigger")
+            disabled=$(set +u; . /etc/mkinitfs/mkinitfs.conf >/dev/null; printf %s "${disable_trigger:-}")
             case "$disabled" in
                 yes|YES|true|TRUE|1) die 'Enable the mkinitfs trigger before installing' ;;
             esac

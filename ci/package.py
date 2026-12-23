@@ -53,6 +53,7 @@ def tools(root: Path, fmt: PackageFormat, abi: str) -> None:
         modules.mkdir(parents=True, exist_ok=True)
         (modules / "kernel-suffix").write_text("-kvmnet\n", newline="\n")
         install("packaging/apk/daily", root / "etc/periodic/daily/kvmnet", 0o755)
+        install("packaging/apk/refresh", root / "lib/apk/commit_hooks.d/kvmnet", 0o755)
     else:
         install("packaging/50-kvmnet.conf", root / "usr/lib/kvmnet/50-kvmnet.conf")
         units: Path = Path("packaging/systemd")

@@ -9,6 +9,11 @@ check_pair() {
         apk)
             initrd=/boot/initramfs-$1
             if [ "$1" = kvmnet ]; then
+                # apk writes its database even when a trigger fails.
+                for package in mkinitfs linux-luft-cloud-bbrv3; do
+                    [ "$(apk query --installed --fields status "$package")" = 'Status: installed' ] ||
+                        die "Check $package before selecting $abi"
+                done
                 # An old initramfs can still exist under this stable filename.
                 grep -qxF -- '-kvmnet' "/lib/modules/$abi/initramfs-suffix" ||
                     die "No mkinitfs trigger for $abi"

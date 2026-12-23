@@ -2,7 +2,7 @@
 set -eu
 # Prefer the selected kernel again after an official image changes the menu.
 case "$1" in *-luft-cloud-bbrv3-*) exit 0 ;; esac
-if [ -f /etc/kvmnet/enabled ] && [ -x /usr/sbin/kvmnet ]; then
+if [ -s /etc/kvmnet/selected ] && [ -x /usr/sbin/kvmnet ]; then
     # The new distribution image is still half-configured here. Let its
     # remaining hooks (including zz-update-grub) finish first.
     if [ -n "${DPKG_MAINTSCRIPT_PACKAGE:-}" ]; then

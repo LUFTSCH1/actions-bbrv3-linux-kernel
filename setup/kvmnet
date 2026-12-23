@@ -9,10 +9,55 @@ state=/etc/kvmnet
 # shellcheck source=setup/lib/retain.sh
 . "$lib/retain.sh"
 [ "$(id -u)" = 0 ] || die 'Run as root'
-family=$(cat "$state/family")
-original=$(cat "$state/original")
+
+check_host() {
+    case "$family" in
+        deb|rpm) local_image=$running ;;
+        apk) local_image=${running##*-} ;;
+        *) die 'Unsupported package format' ;;
+    esac
+    if [ ! -s "/boot/vmlinuz-$local_image" ] || [ -f /.dockerenv ] || [ -d /proc/vz ]; then
+        echo 'kvmnet: No local distribution boot detected. Skipping boot selection.' >&2
+        exit 0
+    fi
+    if [ -f /etc/fstab ] && awk '$2=="/boot" && $1!~/^#/ {found=1} END {exit !found}' /etc/fstab; then
+        grep -q ' /boot ' /proc/mounts || die 'Separate /boot is not mounted'
+    fi
+    if [ -d /sys/firmware/efi ]; then
+        secure=/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c
+        [ -r "$secure" ] && [ "$(od -An -t u1 -j4 -N1 "$secure" | tr -d ' ')" = 0 ] ||
+            die 'Check that Secure Boot is disabled'
+    fi
+    [ -z "$(find /var/lib/dkms -name dkms.conf -print 2>/dev/null || :)" ] || die 'DKMS detected'
+    if command -v dkms >/dev/null && [ -n "$(dkms status)" ]; then die 'DKMS detected'; fi
+    rootfs=$(awk '$2=="/" {fs=$3} END {print fs}' /proc/mounts)
+    case "$rootfs:$family" in
+        ext[234]:*|xfs:*|btrfs:deb|btrfs:rpm) ;;
+        *) die "Unsupported root filesystem $rootfs" ;;
+    esac
+}
+
 abi=$(cat "$lib/abi")
 running=$(uname -r)
+action=${1:-status}
+fresh=no
+if [ "$action" = configure ] && [ ! -e "$state/family" ]; then
+    # Direct package install. The standalone installer records its own
+    # preflight result and explicitly enables scheduled maintenance later.
+    [ ! -e "$state/original" ] || die 'Incomplete boot policy'
+    family=$2
+    original=$running
+    fresh=yes
+    check_host
+else
+    family=$(cat "$state/family")
+    original=$(cat "$state/original")
+    if [ "$action" = configure ]; then
+        [ "$family" = "$2" ] || die 'Distribution mismatch'
+        # The installer calls enable itself. Explicit restore survives upgrades.
+        [ -s "$state/selected" ] || exit 0
+    fi
+fi
 active=$abi
 if [ "$family" = apk ]; then active=kvmnet; fi
 installed=$(kernels)
@@ -21,7 +66,7 @@ fallback=$(printf '%s\n' "$installed" | vendor_versions | newest) || die 'No com
 driver=
 amdgpu=no
 if [ -f /usr/share/kvmnet/amdgpu-abi ]; then amdgpu=yes; fi
-if [ "${1:-status}" != restore ] && [ -f /usr/share/kvmnet/nvidia-version ]; then
+if [ "$action" != restore ] && [ -f /usr/share/kvmnet/nvidia-version ]; then
     driver=$(cat /usr/share/kvmnet/nvidia-version)
     case "$driver" in ''|*[!0-9.]*) die 'Invalid NVIDIA version' ;; esac
 fi
@@ -42,9 +87,31 @@ check_driver() {
     modprobe -S "$1" --show-depends nvidia_uvm >/dev/null
 }
 
-enable_policy() {
+select_project() {
     check_driver "$abi"
+    if [ "$fresh" = yes ]; then
+        printf '%s\n' "$installed" | vendor_versions | grep -Fxq "$local_image" ||
+            die 'Boot a distribution kernel before installing'
+        mkdir -p "$state"
+    fi
+    # Alpine replaces the image under the same name. A failed trigger can
+    # leave that name referring to an old initramfs and a new kernel.
+    if [ "$family" = apk ] && [ "$action" = configure ] && [ -s "$state/selected" ] &&
+        [ "$(cat "$state/selected")" != "$fallback" ] && ! (check_pair kvmnet); then
+        select_kernel "$fallback" "$fallback"
+        printf '%s\n' "$fallback" > "$state/selected"
+        die "Selected $fallback until the project initramfs is repaired"
+    fi
     select_kernel "$active" "$fallback"
+    if [ "$fresh" = yes ]; then
+        printf '%s\n' "$original" > "$state/original"
+        printf '%s\n' "$family" > "$state/family"
+    fi
+    printf '%s\n' "$abi" > "$state/selected"
+}
+
+enable_policy() {
+    select_project
     if [ "$family" = apk ]; then
         rc-update add crond default
         rc-service --ifnotstarted crond start
@@ -88,39 +155,44 @@ maintain() {
             # Unlike versioned packages, this replaces the boot files in place.
             check_pair "$fallback"
             if [ -f /etc/mkinitfs/mkinitfs.conf ]; then
-                disabled=$(set +u; . /etc/mkinitfs/mkinitfs.conf >/dev/null; printf %s "$disable_trigger")
+                disabled=$(set +u; . /etc/mkinitfs/mkinitfs.conf >/dev/null; printf %s "${disable_trigger:-}")
                 case "$disabled" in
                     yes|YES|true|TRUE|1) die 'Enable the mkinitfs trigger before upgrading' ;;
                 esac
             fi
             apk --no-cache add --upgrade linux-luft-cloud-bbrv3@kvmnet ;;
     esac
-    selected=$(cat "$lib/abi")
-    if [ "$family" = apk ] && [ "$selected" != "$abi" ]; then
-        # apk has now completed its triggers. Read the newly installed ABI.
-        /usr/sbin/kvmnet select
+    target=$(cat "$lib/abi")
+    # A successful transaction alone does not guarantee that its last
+    # hook succeeded. Retry with the new code unless the user restored.
+    if [ "$target" != "$abi" ]; then
+        [ -f "$state/enabled" ] && [ -s "$state/selected" ] || die 'Boot selection disabled'
+        [ "$(cat "$state/selected")" = "$target" ] || /usr/sbin/kvmnet select
     fi
-    check_driver "$selected"
-    echo "Selected $selected. Running $running."
+    check_driver "$target"
+    echo "Selected $target. Running $running."
 }
 
-case "${1:-status}" in
+case "$action" in
     status)
         printf 'running=%s\ninstalled=%s\nfallback=%s\n' "$running" "$abi" "$fallback"
         if [ -n "$driver" ]; then printf 'nvidia=%s\n' "$driver"; fi
         if [ "$amdgpu" = yes ]; then printf 'amdgpu=%s\n' "$(cat /usr/share/kvmnet/amdgpu-abi)"; fi
         printf 'tcp_congestion_control=%s\ndefault_qdisc=%s\n' \
             "$(cat /proc/sys/net/ipv4/tcp_congestion_control)" "$(cat /proc/sys/net/core/default_qdisc)"
+        if [ -s "$state/selected" ]; then printf 'selected=%s\n' "$(cat "$state/selected")"; fi
         if [ -f "$state/enabled" ]; then echo 'maintenance=on'; else echo 'maintenance=off'; fi ;;
     # Distribution hooks may run under debconf. Keep its descriptors private.
-    select)
+    select|configure)
         exec </dev/null >&2
-        check_driver "$abi"
-        select_kernel "$active" "$fallback" ;;
+        select_project ;;
     enable) enable_policy ;;
     restore)
-        rm -f "$state/enabled"
-        if [ "$family" != apk ]; then systemctl disable --now kvmnet.timer; fi
+        rm -f "$state/selected"
+        if [ -f "$state/enabled" ]; then
+            rm -f "$state/enabled"
+            if [ "$family" != apk ]; then systemctl disable --now kvmnet.timer; fi
+        fi
         select_kernel "$fallback" "$fallback"
         echo "Reboot into $fallback before removing packages." ;;
     prune|maintain)

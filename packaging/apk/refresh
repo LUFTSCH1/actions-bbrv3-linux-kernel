@@ -1,0 +1,9 @@
+#!/bin/sh
+# apk runs post-commit after mkinitfs and database writes, even on failure.
+set -eu
+[ "$1" = post-commit ] || exit 0
+if [ -e /etc/kvmnet/family ]; then
+    [ -s /etc/kvmnet/selected ] || exit 0
+    cmp -s /usr/lib/kvmnet/abi /etc/kvmnet/selected && exit 0
+fi
+exec /usr/sbin/kvmnet configure apk

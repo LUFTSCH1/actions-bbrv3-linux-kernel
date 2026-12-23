@@ -450,6 +450,8 @@ class ConfigTests(unittest.TestCase):
                 self.assertTrue((root / "usr/lib/kvmnet/menu.awk").is_file())
                 units: Path = root / "usr/lib/systemd/system"
                 default: Path = root / "usr/lib/kvmnet/50-kvmnet.conf"
+                apk_hook: Path = root / "lib/apk/commit_hooks.d/kvmnet"
+                self.assertEqual(apk_hook.is_file(), fmt == "apk")
                 self.assertFalse((root / "usr/lib/sysctl.d").exists())
                 self.assertFalse((root / "etc/sysctl.d").exists())
                 release: Path = root / "usr/share/kernel/kvmnet/kernel.release"
@@ -491,6 +493,7 @@ class ConfigTests(unittest.TestCase):
             )
             self.assertNotRegex(spec.read_text(), "@[A-Z_]+@")
             self.assertIn("kvmnet-image-%{abi}", spec.read_text())
+            self.assertIn("%posttrans\n/usr/sbin/kvmnet configure rpm", spec.read_text())
             for stage in ("preinst", "postinst", "prerm", "postrm"):
                 hook: Path = Path(tmp) / stage
                 package.template("packaging/deb/hook", hook, ABI=PLAN["abi"], STAGE=stage)

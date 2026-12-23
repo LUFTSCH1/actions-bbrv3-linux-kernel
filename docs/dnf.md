@@ -6,7 +6,9 @@
 
 先通过服务商控制台确认可以选择原厂启动项。当前系统须从发行版 `kernel-core` 启动。检查 [模块与驱动取舍](drivers.md)，尤其是 Secure Boot、第三方 kmod 与内核 ABI。为根分区预留至少 160 MiB，为 `/boot` 预留至少 64 MiB。dracut 及 DNF 缓存可能需要更多空间。
 
-从可信项目版本取得 [安装脚本](../setup/install.sh)。`BASE` 为 Pages 根地址，`PIN` 为维护者独立公布的 `archive.asc` 文件 SHA-256。
+已配好项目签名源的系统可直接运行 `sudo dnf install linux-luft-cloud-bbrv3`。跟踪包会记录原厂内核并设置默认启动项。仅装包不会开启定时升级和清理。需要这两项功能时运行 `sudo kvmnet enable`。
+
+首次配置软件源并启用定时维护，请从可信项目版本取得 [安装脚本](../setup/install.sh)。`BASE` 为 Pages 根地址，`PIN` 为维护者独立公布的 `archive.asc` 文件 SHA-256。
 
 ```sh
 sudo dnf install -y ca-certificates curl grubby dracut
@@ -48,12 +50,12 @@ sudo journalctl -u kvmnet.service -n 40
 
 `running` 和 `installed` 应相同。`fallback` 应仍是发行版提供的内核。核对 [网络设置](kernel.md)。
 
-启用维护后，项目跟踪包在 RPM 事务末尾选择新内核。原厂内核更新时，[kernel-install](https://man7.org/linux/man-pages/man8/kernel-install.8.html) 按文件名执行插件，`99-kvmnet.install` 在发行版更新 BLS 后重新选择项目内核。保留发行版的 `UPDATEDEFAULT` 设置。
+项目跟踪包通过 [`%posttrans`](https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7) 在 RPM 事务末尾选择新内核。原厂内核更新时，[kernel-install](https://man7.org/linux/man-pages/man8/kernel-install.8.html) 按文件名执行插件，`99-kvmnet.install` 在发行版更新 BLS 后重新选择项目内核。保留发行版的 `UPDATEDEFAULT` 设置。执行 `sudo kvmnet restore` 后，两个钩子都会停止选择项目内核。
 
 选中前检查项目与备用条目的镜像、initramfs 和已订阅的项目驱动。更新后运行 `sudo grubby --default-kernel`。返回路径应为 `/boot/vmlinuz-<installed>`，版本取自 `sudo kvmnet status`。若脚本报错，先用 `sudo grubby --info=ALL` 核对两套启动文件，修复后执行 `sudo kvmnet select` 再复查。
 
 原厂包继续随 DNF 更新。`installonly_limit` 的最小有效正数为 2，脚本保留系统配置。项目定时器在启动确认后使用 `rpm -e --test` 检查同版本的 kernel、kernel-core 和模块包，依赖允许时再精确移除。救援项、其他内核风味和第三方 kmod 不参与清理。
 
-`sudo kvmnet maintain` 可立即执行一次维护。只安装项目更新可用 `sudo dnf upgrade --refresh linux-luft-cloud-bbrv3`。有新内核等待重启时，项目定时器暂停下一次更新。
+启用定时维护后，`sudo kvmnet maintain` 可立即执行一次维护。只安装项目更新可用 `sudo dnf upgrade --refresh linux-luft-cloud-bbrv3`。有新内核等待重启时，项目定时器暂停下一次更新。
 
 [启动失败或卸载](recovery.md) · [维护自己的仓库](release.md) · [首页](../README.md)

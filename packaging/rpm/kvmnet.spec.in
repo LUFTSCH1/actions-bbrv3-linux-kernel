@@ -113,9 +113,7 @@ fi
 grubby --info=/boot/vmlinuz-%{abi} | grep -q '^kernel='
 
 %posttrans
-if [ -f /etc/kvmnet/enabled ]; then
-    /usr/sbin/kvmnet select
-fi
+/usr/sbin/kvmnet configure rpm
 
 %preun -n kvmnet-image-%{abi}
 if [ "$1" -eq 0 ]; then

@@ -1,7 +1,6 @@
 #!/bin/sh
 set -eu
-[ -f /etc/kvmnet/enabled ] || exit 0
 case "$1" in
     configure) dpkg-trigger --no-await kvmnet-select ;;
-    triggered) kvmnet select ;;
+    triggered) kvmnet configure deb ;;
 esac

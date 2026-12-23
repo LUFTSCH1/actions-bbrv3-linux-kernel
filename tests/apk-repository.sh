@@ -36,6 +36,7 @@ for image in alpine:3.23 alpine:3.24; do
             mkdir root
             apk extract --keys-dir /public --destination root ./*.apk
             test -s root/boot/vmlinuz-kvmnet
+            test -x root/lib/apk/commit_hooks.d/kvmnet
             notices=root/usr/share/licenses/linux-luft-cloud-bbrv3
             cmp /project-license "$notices/MIT"
             for file in copyright GPL-2.0 Linux-syscall-note; do test -s "$notices/$file"; done

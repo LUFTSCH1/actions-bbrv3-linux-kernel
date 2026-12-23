@@ -176,8 +176,8 @@ EOF
 # Exercise the packaged hooks with a private state directory and command stubs.
 (
     mkdir "$tmp/events"
-    for script in deb/refresh deb/select rpm/refresh; do
-        sed 's|/etc/kvmnet/|./|g; s|/usr/sbin/kvmnet|./kvmnet|g' \
+    for script in deb/refresh deb/select rpm/refresh apk/refresh; do
+        sed 's|/etc/kvmnet/|./|g; s|/usr/sbin/kvmnet|./kvmnet|g; s|/usr/lib/kvmnet/|./|g' \
             "packaging/$script" > "$tmp/events/${script%/*}-${script#*/}"
     done
     cd "$tmp/events"
@@ -186,21 +186,31 @@ EOF
     chmod +x dpkg-trigger kvmnet
     export PATH="$PWD:$PATH" DPKG_MAINTSCRIPT_PACKAGE=linux-image-test
     sh deb-refresh vendor
-    sh deb-select configure
     sh rpm-refresh add vendor
-    touch enabled
+    sh apk-refresh pre-commit
+    sh apk-refresh post-commit
+    [ "$(cat trace)" = 'run configure apk' ] || die 'Missed first apk install'
+    rm trace
+    echo "$abi" > abi
+    touch family
+    sh apk-refresh post-commit
+    cp abi selected
+    sh apk-refresh post-commit
     sh deb-refresh "$abi"
     sh rpm-refresh remove vendor
     [ ! -e trace ] || die 'Unexpected boot selection'
+    echo changed > abi
+    sh apk-refresh post-commit
     sh deb-refresh vendor
     sh deb-select configure
     sh deb-select triggered kvmnet-select
     sh rpm-refresh add vendor
     unset DPKG_MAINTSCRIPT_PACKAGE
     sh deb-refresh vendor
-    [ "$(cat trace)" = 'trigger --no-await kvmnet-select
+    [ "$(cat trace)" = 'run configure apk
 trigger --no-await kvmnet-select
-run select
+trigger --no-await kvmnet-select
+run configure deb
 run select
 run select' ] || die 'Unexpected trigger sequence'
 )
@@ -289,7 +299,12 @@ original=6.18.2-0-virt
 # local even when the test runs as root.
 cat > "$tmp/kvmnet" <<'EOF'
 id() { echo 0; }
-uname() { if [ "$1" = -r ]; then cat abi; else echo x86_64; fi; }
+uname() {
+    if [ "$1" != -r ]; then echo x86_64
+    elif [ -f running ]; then cat running
+    else cat abi
+    fi
+}
 df() { echo header; echo "disk 1 1 999999"; }
 rpm() { ./rpm "$@"; }
 modprobe() { ./modprobe "$@"; }
@@ -297,7 +312,9 @@ modinfo() { ./modinfo "$@"; }
 EOF
 cp "$tmp/kvmnet" "$tmp/preflight"
 sed 's|^lib=/usr/lib/kvmnet$|lib=.|; s|^state=/etc/kvmnet$|state=.|
-    s|/usr/share/kvmnet/|./|g
+    s|/usr/share/kvmnet/|./|g; s|/boot/|./boot/|g
+    s|/etc/fstab|./fstab|g; s|/sys/firmware/|./firmware/|g; s|/proc/mounts|./mounts|g; s|/proc/vz|./vz|g
+    s|/var/lib/dkms|./dkms-db|g; s|/\.dockerenv|./.dockerenv|g
     s|/etc/mkinitfs/|./mkinitfs/|g; s|/usr/sbin/kvmnet|./new-kvmnet|g
     s|/run/kvmnet.lock|./kvmnet.lock|g' setup/kvmnet >> "$tmp/kvmnet"
 grep -qxF 'lib=.' "$tmp/kvmnet"
@@ -344,6 +361,8 @@ EOF
 case "$*" in
     --version) echo 'apk-tools 3.0' ;;
     'info -e linux-virt'|'info -e linux-lts') test -f "$3" ;;
+    'query --installed --fields status '*)
+        if [ -e broken ]; then echo 'Status: installed broken-script'; else echo 'Status: installed'; fi ;;
     *)
         echo "$*" >> calls
         if [ -s upgrade ]; then cp upgrade abi; fi
@@ -404,7 +423,7 @@ abi=$(cat abi)
 . ./boot.sh
 [ "$1" = select ]
 check_pair kvmnet
-echo "$abi" > selected
+echo "$abi" > test-selection
 EOF
     chmod +x new-kvmnet
     if sh kvmnet maintain 2>/dev/null; then die 'Accepted the old initramfs'; fi
@@ -413,11 +432,21 @@ EOF
     echo "$abi-kvmnet" > abi
     touch trigger-failed
     if sh kvmnet maintain; then die 'Ignored failed apk transaction'; fi
-    [ ! -e selected ] || die 'Selected after failed apk transaction'
+    [ ! -e test-selection ] || die 'Selected after failed apk transaction'
     rm trigger-failed
     echo "$abi-kvmnet" > abi
     sh kvmnet maintain
-    [ "$(cat selected)" = new-kvmnet ] || die 'Missed the new kernel'
+    [ "$(cat test-selection)" = new-kvmnet ] || die 'Missed the new kernel'
+
+    # The mkinitfs marker can precede an unsuccessful trigger. A fixed
+    # Alpine filename must not boot the new kernel with an old initramfs.
+    echo 'select_kernel() { echo "$*" > menu-target; }' >> boot.sh
+    touch broken
+    if sh kvmnet configure apk 2>/dev/null; then die 'Ignored broken mkinitfs'; fi
+    [ "$(cat menu-target)" = 'virt virt' ] && [ "$(cat selected)" = virt ] || die 'Lost fallback'
+    rm broken
+    sh kvmnet configure apk
+    [ "$(cat menu-target)" = 'kvmnet virt' ] && cmp abi selected || die 'Failed to reselect'
 
     # Simulate maintenance with and without a compute subscription. Both
     # package managers must retain the selected driver across kernel upgrades.
@@ -449,8 +478,41 @@ esac
 EOF
     chmod +x dpkg-query rpm apt-get dnf modprobe modinfo
     for format in deb rpm; do
-        echo "$format" > family
-        if [ "$format" = deb ]; then echo 6.12.9-cloud-amd64; else echo 6.12.0-1.el10.x86_64; fi > original
+        if [ "$format" = deb ]; then stock=6.12.9-cloud-amd64; else stock=6.12.0-1.el10.x86_64; fi
+        # First native install selects the project without arming a timer.
+        # A restore remains in force on the next package transaction.
+        rm -f family original selected enabled menu-target
+        echo "$stock" > running
+        echo image > "boot/vmlinuz-$stock"
+        echo 'select_kernel() { echo "$*" > menu-target; }' > boot.sh
+        touch .dockerenv
+        sh kvmnet configure "$format" 2>/dev/null
+        [ ! -e family ] && [ ! -e menu-target ] || die 'Selected in a container'
+        rm .dockerenv
+        echo 'disk2 /boot ext4 defaults 0 2' > fstab
+        if sh kvmnet configure "$format" 2>/dev/null; then die 'Ignored missing boot mount'; fi
+        : > fstab
+        mkdir -p firmware/efi
+        if sh kvmnet configure "$format" 2>/dev/null; then die 'Ignored unknown Secure Boot state'; fi
+        rmdir firmware/efi
+        mkdir -p dkms-db
+        touch dkms-db/dkms.conf
+        if sh kvmnet configure "$format" 2>/dev/null; then die 'Bypassed DKMS check'; fi
+        rm dkms-db/dkms.conf
+        [ ! -e family ] && [ ! -e menu-target ] || die 'Selected before preflight'
+        sh kvmnet configure "$format"
+        [ "$(cat family)" = "$format" ] && cmp running original || die 'Missing distribution state'
+        [ "$(cat menu-target)" = "$abi $stock" ] && cmp abi selected || die 'Missing boot selection'
+        [ ! -e enabled ] || die 'Unexpected scheduled maintenance'
+        if sh kvmnet prune 2>/dev/null; then die 'Allowed unrequested removal'; fi
+        sh kvmnet restore
+        sh kvmnet configure "$format"
+        [ "$(cat menu-target)" = "$stock $stock" ] && [ ! -e selected ] || die 'Lost restore'
+        rm running
+        sh kvmnet select
+        cmp abi selected
+        touch enabled
+        echo 'select_kernel() { test "$1" = "$(cat abi)"; }' > boot.sh
         : > calls
         sh kvmnet maintain
         grep -q ' linux-luft-cloud-bbrv3$' calls
