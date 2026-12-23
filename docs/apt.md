@@ -42,6 +42,10 @@ sudo journalctl -u kvmnet.service -n 40
 
 镜像包按 [Debian 内核手册](https://kernel-team.pages.debian.net/kernel-handbook/ch-update-hooks.html) 调用系统钩子。优先使用 [linux-run-hooks](https://manpages.debian.org/trixie/linux-base/linux-run-hooks.1.en.html)，旧系统通过 `run-parts` 调用已有目录下的钩子。钩子失败或缺少对应的 initramfs 时，先修复报错，再完成包配置和重启。
 
+启用维护后，跟踪包和原厂内核更新通过 [dpkg 触发器](https://manpages.debian.org/trixie/dpkg-dev/deb-triggers.5.en.html) 请求重新选择启动项。这样可以先完成镜像配置和 `zz-update-grub`，再按实际菜单核对项目内核、同风味最新原厂内核和两份 initramfs。已订阅 GPU 驱动时还会校验新 ABI 的模块。受管的 `/etc/grub.d/09_kvmnet` 按菜单路径选择内核，并保留 [`grub-reboot` 的单次选择](https://manpages.debian.org/trixie/grub2-common/grub-reboot.8.en.html)。
+
+重启前确认 APT 已处理完触发器。若配置中断，排除错误后运行 `sudo dpkg --configure -a`，再用 `sudo kvmnet status` 核对 `installed` 和 `fallback`。已停用维护时，更新不会重新选择项目内核。
+
 跟踪包的 `/etc/kernel/postinst.d/kvmnet` 由 dpkg 作为配置文件管理。本地改过此文件的系统升级时可能需要确认差异。镜像、驱动和跟踪包的来源与变更记录位于各自的 `/usr/share/doc/包名/` 目录。
 
 [启动失败或卸载](recovery.md) · [维护自己的仓库](release.md) · [首页](../README.md)

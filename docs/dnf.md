@@ -48,6 +48,10 @@ sudo journalctl -u kvmnet.service -n 40
 
 `running` 和 `installed` 应相同。`fallback` 应仍是发行版提供的内核。核对 [网络设置](kernel.md)。
 
+启用维护后，项目跟踪包在 RPM 事务末尾选择新内核。原厂内核更新时，[kernel-install](https://man7.org/linux/man-pages/man8/kernel-install.8.html) 按文件名执行插件，`99-kvmnet.install` 在发行版更新 BLS 后重新选择项目内核。保留发行版的 `UPDATEDEFAULT` 设置。
+
+选中前检查项目与备用条目的镜像、initramfs 和已订阅的项目驱动。更新后运行 `sudo grubby --default-kernel`。返回路径应为 `/boot/vmlinuz-<installed>`，版本取自 `sudo kvmnet status`。若脚本报错，先用 `sudo grubby --info=ALL` 核对两套启动文件，修复后执行 `sudo kvmnet select` 再复查。
+
 原厂包继续随 DNF 更新。`installonly_limit` 的最小有效正数为 2，脚本保留系统配置。项目定时器在启动确认后使用 `rpm -e --test` 检查同版本的 kernel、kernel-core 和模块包，依赖允许时再精确移除。救援项、其他内核风味和第三方 kmod 不参与清理。
 
 `sudo kvmnet maintain` 可立即执行一次维护。只安装项目更新可用 `sudo dnf upgrade --refresh linux-luft-cloud-bbrv3`。有新内核等待重启时，项目定时器暂停下一次更新。

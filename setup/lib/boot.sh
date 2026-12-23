@@ -21,17 +21,21 @@ grub_select() (
     set -eu
     dir=/boot/grub
     hook=/etc/grub.d/09_kvmnet
+    [ ! -L "$hook" ] || die "Unexpected symlink at $hook"
+    if [ -e "$hook" ]; then
+        grep -q '^# Managed by kvmnet$' "$hook" || die "Unexpected owner of $hook"
+    fi
     scratch=$(mktemp -d "$dir/kvmnet.XXXXXX")
     trap 'rm -rf "$scratch"' EXIT
     grub-mkconfig -o "$scratch/grub.cfg"
     choice=$(grub_entry "$1" "$scratch/grub.cfg") || die "GRUB has no entry for $1"
     grub_entry "$2" "$scratch/grub.cfg" >/dev/null || die "No GRUB fallback for $2"
-    if [ -e "$hook" ]; then
-        grep -q '^# Managed by kvmnet$' "$hook" || die "Unexpected owner of $hook"
-        cp -p "$hook" "$scratch/old"
-    fi
+    # Stage the hook on its own filesystem. /boot can be a separate mount.
+    stage=$(mktemp -d "${hook%/*}/.kvmnet.XXXXXX")
+    trap 'rm -rf "$scratch" "$stage"' EXIT
+    if [ -e "$hook" ]; then cp -p "$hook" "$stage/old"; fi
     # A late default in 09_* keeps grub-reboot and all distro menu generators intact.
-    cat > "$hook.new" <<EOF
+    cat > "$stage/new" <<EOF
 #!/bin/sh
 # Managed by kvmnet
 cat <<'GRUB'
@@ -40,17 +44,17 @@ if [ -z "\${boot_once}" ]; then
 fi
 GRUB
 EOF
-    chmod 755 "$hook.new"
-    mv -f "$hook.new" "$hook"
+    chmod 755 "$stage/new"
+    mv -f "$stage/new" "$hook"
     if grub-mkconfig -o "$scratch/final" &&
         grep -Fq "set default='$choice'" "$scratch/final" &&
         [ "$(grub_entry "$1" "$scratch/final")" = "$choice" ] &&
-        grub_entry "$2" "$scratch/final" >/dev/null; then
-        mv -f "$scratch/final" "$dir/grub.cfg"
-    else
-        if [ -e "$scratch/old" ]; then cp -p "$scratch/old" "$hook"; else rm -f "$hook"; fi
-        die 'GRUB regeneration failed'
+        grub_entry "$2" "$scratch/final" >/dev/null &&
+        mv -f "$scratch/final" "$dir/grub.cfg"; then
+        exit 0
     fi
+    if [ -e "$stage/old" ]; then mv -f "$stage/old" "$hook"; else rm -f "$hook"; fi
+    die 'GRUB regeneration failed'
 )
 
 extlinux_entries() {
@@ -94,13 +98,31 @@ extlinux_select() (
     die 'Extlinux did not produce both entries'
 )
 
+bls_entry() (
+    entry=$(grubby --info="/boot/vmlinuz-$1") || exit 1
+    # grubby may include early microcode and $tuned_initrd in the list.
+    printf '%s\n' "$entry" | awk -v abi="$1" '
+        /^kernel=/ {
+            sub(/^kernel=/, ""); gsub(/"/, "")
+            kernels++
+            image=($0 == "/boot/vmlinuz-" abi)
+        }
+        /^initrd=/ {
+            sub(/^initrd=/, ""); gsub(/"/, "")
+            for (i=1; i<=NF; i++)
+                if ($i == "/boot/initramfs-" abi ".img") initrd=1
+        }
+        END { exit !(kernels == 1 && image && initrd) }
+    '
+)
+
 select_kernel() {
     check_pair "$1"
     check_pair "$2"
     case "$family" in
         rpm)
-            grubby --info="/boot/vmlinuz-$2" | grep -q '^kernel=' || die 'Missing BLS fallback'
-            grubby --info="/boot/vmlinuz-$1" | grep -q '^kernel=' || die 'Missing BLS entry'
+            bls_entry "$2" || die "Invalid BLS fallback for $2"
+            bls_entry "$1" || die "Invalid BLS entry for $1"
             grubby --set-default="/boot/vmlinuz-$1"
             [ "$(grubby --default-kernel)" = "/boot/vmlinuz-$1" ] || die 'BLS default mismatch' ;;
         apk)

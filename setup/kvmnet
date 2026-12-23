@@ -113,7 +113,10 @@ case "${1:-status}" in
             "$(cat /proc/sys/net/ipv4/tcp_congestion_control)" "$(cat /proc/sys/net/core/default_qdisc)"
         if [ -f "$state/enabled" ]; then echo 'maintenance=on'; else echo 'maintenance=off'; fi ;;
     # Distribution hooks may run under debconf. Keep its descriptors private.
-    select) select_kernel "$active" "$fallback" </dev/null >&2 ;;
+    select)
+        exec </dev/null >&2
+        check_driver "$abi"
+        select_kernel "$active" "$fallback" ;;
     enable) enable_policy ;;
     restore)
         rm -f "$state/enabled"

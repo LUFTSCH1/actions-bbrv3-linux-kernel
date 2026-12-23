@@ -90,6 +90,121 @@ EOF
     extlinux_entries kvmnet virt menu
 )
 
+# Simulate menu regeneration after an update, including a changed submenu ID.
+(
+    export PATH="$tmp:$PATH"
+    lib=$PWD/setup/lib
+    sed 's|dir=/boot/grub$|dir=grubdir|; s|hook=/etc/grub.d/|hook=hooks/|' \
+        setup/lib/boot.sh > "$tmp/boot-test"
+    cd "$tmp"
+    grep -qx '    dir=grubdir' boot-test
+    grep -qx '    hook=hooks/09_kvmnet' boot-test
+    . ./boot-test
+    mkdir grubdir hooks
+    cat > grub-mkconfig <<'EOF'
+#!/bin/sh
+set -eu
+[ "$1" = -o ]
+{
+    if [ -x hooks/09_kvmnet ]; then sh hooks/09_kvmnet; fi
+    case "$2" in
+        */final) if [ -f fail ]; then exit 1; fi ;;
+    esac
+    cat grub
+} > "$2"
+EOF
+    chmod +x grub-mkconfig
+    backup=6.12.10-cloud-amd64
+    grub_select "$abi" "$backup"
+    grep -Fq "set default='gnulinux-advanced-disk>new-id'" grubdir/grub.cfg
+    grep -Fq '${boot_once}' grubdir/grub.cfg
+    sed 's/new-id/next-id/g; s/6.12.10-/6.12.11-/g' grub > updated
+    mv updated grub
+    backup=6.12.11-cloud-amd64
+    grub_select "$abi" "$backup"
+    grep -Fq "set default='gnulinux-advanced-disk>next-id'" grubdir/grub.cfg
+    cp hooks/09_kvmnet saved-hook
+    cp grubdir/grub.cfg saved-menu
+    touch fail
+    if grub_select "$backup" "$backup" 2>/dev/null; then die 'Ignored GRUB failure'; fi
+    cmp saved-hook hooks/09_kvmnet
+    cmp saved-menu grubdir/grub.cfg
+    rm fail
+    grub_select "$backup" "$backup"
+    grep -Fq "set default='gnulinux-advanced-disk>stock-id'" grubdir/grub.cfg
+    echo unmanaged > hooks/09_kvmnet
+    if grub_select "$abi" "$backup" 2>/dev/null; then die 'Overwrote an unmanaged hook'; fi
+    grep -qx unmanaged hooks/09_kvmnet
+    rm hooks/09_kvmnet
+    ln -s ../saved-hook hooks/09_kvmnet
+    if grub_select "$abi" "$backup" 2>/dev/null; then die 'Replaced a GRUB symlink'; fi
+    [ -L hooks/09_kvmnet ]
+)
+
+# Simulate the distribution changing the BLS default after a kernel upgrade.
+(
+    family=rpm
+    check_pair() { :; }
+    grubby() {
+        case "$1" in
+            --info=*)
+                version=${1#--info=/boot/vmlinuz-}
+                printf 'kernel="/boot/vmlinuz-%s"\n' "$version"
+                if [ "$version" = "$bad" ]; then version=wrong; fi
+                printf 'initrd="/boot/ucode.img /boot/initramfs-%s.img $tuned_initrd"\n' "$version" ;;
+            --set-default=*) echo "${1#--set-default=}" > "$tmp/default" ;;
+            --default-kernel)
+                if [ "$bad" = readback ]; then echo wrong; else cat "$tmp/default"; fi ;;
+            *) exit 1 ;;
+        esac
+    }
+    backup=6.12.0-2.el10.x86_64
+    echo "/boot/vmlinuz-$backup" > "$tmp/default"
+    for bad in "$abi" "$backup"; do
+        if (select_kernel "$abi" "$backup") 2>/dev/null; then die 'Accepted wrong BLS initrd'; fi
+        [ "$(cat "$tmp/default")" = "/boot/vmlinuz-$backup" ]
+    done
+    bad=readback
+    if (select_kernel "$abi" "$backup") 2>/dev/null; then die 'Ignored wrong BLS default'; fi
+    bad=
+    select_kernel "$abi" "$backup"
+    [ "$(cat "$tmp/default")" = "/boot/vmlinuz-$abi" ]
+    select_kernel "$backup" "$backup"
+    [ "$(cat "$tmp/default")" = "/boot/vmlinuz-$backup" ]
+)
+
+# Exercise the packaged hooks with a private state directory and command stubs.
+(
+    mkdir "$tmp/events"
+    for script in deb/refresh deb/select rpm/refresh; do
+        sed 's|/etc/kvmnet/|./|g; s|/usr/sbin/kvmnet|./kvmnet|g' \
+            "packaging/$script" > "$tmp/events/${script%/*}-${script#*/}"
+    done
+    cd "$tmp/events"
+    printf '%s\n' '#!/bin/sh' 'echo "trigger $*" >> trace' > dpkg-trigger
+    printf '%s\n' '#!/bin/sh' 'echo "run $*" >> trace' > kvmnet
+    chmod +x dpkg-trigger kvmnet
+    export PATH="$PWD:$PATH" DPKG_MAINTSCRIPT_PACKAGE=linux-image-test
+    sh deb-refresh vendor
+    sh deb-select configure
+    sh rpm-refresh add vendor
+    touch enabled
+    sh deb-refresh "$abi"
+    sh rpm-refresh remove vendor
+    [ ! -e trace ] || die 'Unexpected boot selection'
+    sh deb-refresh vendor
+    sh deb-select configure
+    sh deb-select triggered kvmnet-select
+    sh rpm-refresh add vendor
+    unset DPKG_MAINTSCRIPT_PACKAGE
+    sh deb-refresh vendor
+    [ "$(cat trace)" = 'trigger --no-await kvmnet-select
+trigger --no-await kvmnet-select
+run select
+run select
+run select' ] || die 'Unexpected trigger sequence'
+)
+
 # Reject replacing a newer pending ABI, mixing vendor flavours, or deleting
 # a running kernel. Do not use a real package manager, even as non-root.
 select_kernel() { [ "$1" = "$abi" ] && [ "$2" = "$fallback" ]; }
@@ -342,6 +457,7 @@ EOF
         echo 620.85.02 > nvidia-version
         echo 620.00.01 > module-version
         : > calls
+        if sh kvmnet select 2>/dev/null; then die 'Selected a mismatched NVIDIA driver'; fi
         if sh kvmnet maintain 2>/dev/null; then die 'Accepted a mismatched compute driver'; fi
         [ ! -s calls ] || die 'Updated before checking the installed driver'
         cp nvidia-version module-version
@@ -356,6 +472,7 @@ EOF
         if sh kvmnet maintain 2>/dev/null; then die 'Accepted external AMDGPU'; fi
         echo Y > intree
         touch missing-dep
+        if sh kvmnet select 2>/dev/null; then die 'Selected an incomplete AMDGPU stack'; fi
         if sh kvmnet maintain 2>/dev/null; then die 'Accepted missing AMDGPU dependency'; fi
         [ ! -s calls ] || die 'Updated before checking AMDGPU dependencies'
         rm missing-dep

@@ -1,5 +1,7 @@
 #!/bin/sh
 set -eu
-if [ "$1" = configure ] && [ -f /etc/kvmnet/enabled ]; then
-    kvmnet select
-fi
+[ -f /etc/kvmnet/enabled ] || exit 0
+case "$1" in
+    configure) dpkg-trigger --no-await kvmnet-select ;;
+    triggered) kvmnet select ;;
+esac

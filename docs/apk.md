@@ -70,7 +70,7 @@ cat /sys/fs/cgroup/cgroup.controllers
 
 手动更新和每日任务都用 `kvmnet maintain`。安装脚本和维护命令会在替换项目内核前检查备用包、镜像和 initramfs。若检查失败，先按 `/etc/kvmnet/original` 中记录的风味修复原厂内核，确认启动菜单后再试。
 
-日常 `apk upgrade` 仍负责系统及原厂内核更新。直接用 apk 更新项目包会绕过上述预检查。
+日常 `apk upgrade` 仍负责系统及原厂内核更新。直接用 apk 更新项目包会绕过上述预检查。Extlinux 根据 `/etc/update-extlinux.conf` 的 `default=kvmnet` [重新生成菜单](https://gitlab.alpinelinux.org/alpine/aports/-/blob/master/main/syslinux/update-extlinux)，GRUB 使用 `/etc/grub.d/09_kvmnet`。两个引导器都使用固定风味名。更新后按上文检查默认项及原厂备用项。
 
 `uname -r` 以 `-luft-cloud-bbrv3-<12 位摘要>-kvmnet` 结尾。[mkinitfs 触发脚本](https://gitlab.alpinelinux.org/alpine/aports/-/blob/master/main/mkinitfs/mkinitfs.trigger) 读取模块目录中的 `kernel-suffix`，固定写入 `/boot/initramfs-kvmnet`。安装、更新和卸载都由发行版触发器处理。安装脚本和 `kvmnet maintain` 要求 `/etc/mkinitfs/mkinitfs.conf` 未禁用触发器。apk 成功返回后，先核对新 ABI 目录里的 `initramfs-suffix` 和镜像，再选择启动项。`initramfs-suffix` 在生成镜像前写入，单凭标记不能判定生成成功。
 

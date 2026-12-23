@@ -607,6 +607,9 @@ class DebianPackageTests(unittest.TestCase):
             self.assertEqual(
                 (base / "meta-control/conffiles").read_text(), "/etc/kernel/postinst.d/kvmnet\n"
             )
+            self.assertEqual(
+                (base / "meta-control/triggers").read_text(), "interest-noawait kvmnet-select\n"
+            )
             deps: str = subprocess.check_output(["dpkg-deb", "-f", pkg, "Depends"], text=True)
             self.assertIn(f"{image} (= {PLAN['version']}-{PLAN['serial']})", deps)
             self.assertNotIn("nvidia", deps)

@@ -144,6 +144,7 @@ def debian(root: Path, meta: Path, dest: Path, plan: Plan, arch: str) -> None:
                 template("packaging/deb/gpu", scripts / stage, ABI=abi)
         elif name == PACKAGE:
             (scripts / "conffiles").write_text("/etc/kernel/postinst.d/kvmnet\n")
+            (scripts / "triggers").write_text("interest-noawait kvmnet-select\n")
             install("packaging/deb/select", scripts / "postinst", 0o755)
         subprocess.run(
             [
