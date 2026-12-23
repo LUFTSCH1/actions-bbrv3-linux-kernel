@@ -1,0 +1,99 @@
+"""Check license scope and the source files offered with binary downloads."""
+
+import os
+import tarfile
+import tempfile
+import unittest
+from contextlib import chdir
+from pathlib import Path
+from unittest.mock import patch
+
+from fixtures import SOURCE
+
+from ci import licenses, repository
+from ci.models import SourceManifest
+from ci.naming import ARCHES, FORMATS
+from ci.source import NVIDIA_PATCH, NVIDIA_SOURCE, git
+
+
+class Notices(unittest.TestCase):
+    def test_drm_headers_retain_distinct_disclaimers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            files: list[Path] = [Path(tmp) / f"{i}.h" for i in range(3)]
+            for path, author in zip(files, ("One", "One", "Two"), strict=True):
+                path.write_text(f"/* Copyright {author}. Permission from {author}. */\nint x;\n")
+            notices: bytes = licenses.source_notices(files)
+            self.assertEqual(notices.count(b"Copyright One"), 1)
+            self.assertIn(b"Copyright Two", notices)
+            self.assertNotIn(b"int x;", notices)
+            self.assertEqual(notices, licenses.source_notices(reversed(files)))
+            with self.assertRaisesRegex(ValueError, "source license"):
+                licenses.source_notices([])
+
+    def test_nvidia_includes_bundled_code(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root: Path = Path(tmp)
+            (root / "COPYING").write_bytes(b"Upstream terms")
+            source: Path = root / "src/nvidia"
+            source.mkdir(parents=True)
+            (source / "helper.c").write_text(
+                "/* Copyright NVIDIA, Olivier Gay, Jean-loup Gailly, Rich Felker, Simon Kallweit */\n"
+                "/* Redistribution and use in source and binary forms */\nint y;\n"
+            )
+            vendor: Path = source / "vendor.h"
+            vendor.write_text("// SPDX-License-Identifier: MIT\n// Copyright SciTech Software\n")
+            notice: bytes = licenses.nvidia_notice(root)
+            self.assertIn(b"Upstream terms", notice)
+            self.assertIn(b"Redistribution and use", notice)
+            self.assertIn(b"// Copyright SciTech Software", notice)
+            self.assertNotIn(b"int y;", notice)
+            vendor.write_text("/* new terms */")
+            with self.assertRaisesRegex(ValueError, "SciTech Software"):
+                licenses.nvidia_notice(root)
+
+
+class CorrespondingSource(unittest.TestCase):
+    def test_only_the_committed_project_and_selected_inputs_are_offered(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            project: Path = Path(tmp)
+            git(project, "init", "-q", "--object-format=sha256")
+            Path("LICENSE").write_bytes(licenses.PROJECT.read_bytes())
+            git(project, "add", "LICENSE")
+            git(
+                project,
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "fixture",
+            )
+            commit: str = git(project, "rev-parse", "HEAD").strip()
+            plan: SourceManifest = {**SOURCE, "commit": commit}
+            Path("untracked").write_text("local file")
+            repository.ASSETS.mkdir()
+            repository.SITE.mkdir()
+            sources: list[str] = [
+                *plan["source_sha256"],
+                NVIDIA_SOURCE,
+                NVIDIA_PATCH.name,
+                *(f"{fmt}-{arch}-kernel.config" for fmt in FORMATS for arch in ARCHES),
+            ]
+            for name in sources:
+                (repository.ASSETS / name).write_text(name)
+            with patch.dict(os.environ, GITHUB_SHA=commit):
+                with self.assertRaisesRegex(ValueError, "release plan"):
+                    repository.stage_sources(SOURCE)
+                repository.stage_sources(plan)
+            site: Path = repository.SITE / "source"
+            for name in [*sources, "project-source.tar.gz"]:
+                self.assertEqual(
+                    (site / name).read_bytes(), (repository.ASSETS / name).read_bytes()
+                )
+                self.assertIn(f'href="{name}"', (site / "index.html").read_text())
+            with tarfile.open(site / "project-source.tar.gz") as archive:
+                self.assertIn("project/LICENSE", archive.getnames())
+                self.assertNotIn("project/untracked", archive.getnames())

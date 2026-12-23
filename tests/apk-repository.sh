@@ -5,6 +5,7 @@ abi=${1:?expected Alpine kernel release}
 site=$(cd site && pwd)
 for image in alpine:3.23 alpine:3.24; do
     docker run --rm --network=none -e ABI="$abi" \
+        -v "$site/LICENSE:/project-license:ro" \
         -v "$site/apk:/repo:ro" -v "$site/keys/kvmnet.ec.pub:/public/kvmnet.ec.pub:ro" \
         "$image" sh -ec '
         echo "v3 /repo" > /tmp/repositories
@@ -20,6 +21,7 @@ for image in alpine:3.23 alpine:3.24; do
             apk verify --keys-dir /public ./*.apk
             apk adbdump --keys-dir /public ./*.apk > manifest
             grep -Eq "^[[:space:]]+origin: linux-luft-cloud-bbrv3$" manifest
+            grep -Eq "^[[:space:]]+license: GPL-2[.]0-only AND MIT$" manifest
             grep -Eq "^[[:space:]]+- mkinitfs$" manifest
             if grep -q "^scripts:" manifest; then
                 echo "Expected the native mkinitfs trigger to own initramfs" >&2
@@ -34,6 +36,9 @@ for image in alpine:3.23 alpine:3.24; do
             mkdir root
             apk extract --keys-dir /public --destination root ./*.apk
             test -s root/boot/vmlinuz-kvmnet
+            notices=root/usr/share/licenses/linux-luft-cloud-bbrv3
+            cmp /project-license "$notices/MIT"
+            for file in copyright GPL-2.0 Linux-syscall-note; do test -s "$notices/$file"; done
             printf "%s\n" "$ABI" > expected
             cmp expected root/usr/lib/kvmnet/abi
             cmp expected root/usr/share/kernel/kvmnet/kernel.release

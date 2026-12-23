@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Final
 from unittest.mock import patch
 
-from fixtures import SOURCE, build_result, driver_fixture
+from fixtures import SOURCE, build_result, driver_fixture, kernel_fixture
 
 from ci import package, repository
 from ci.models import PackagedBuild, ReleaseManifest, RepositoryManifest, SourceManifest
@@ -91,6 +91,7 @@ def tiny_packages(metadata: SourceManifest) -> RepositoryManifest:
                 if fmt != "apk":
                     driver_fixture(root, abi, fmt)
                 if fmt == "apk":
+                    kernel_fixture(root, abi, fmt)
                     (root / "boot/vmlinuz-kvmnet").write_text(arch)
                     # mkpkg runs as root. Hand the signer fresh user-owned copies, like collect().
                     unsigned: Path = Path(tmp) / "unsigned"
@@ -179,10 +180,17 @@ class SigningIntegration(unittest.TestCase):
                 pins["kvmnet.mldsa.pub"],
             ]
             subprocess.run(cmd, check=True)
-            subprocess.run([*cmd, "manifest.json"], check=True)
+            subprocess.run([*cmd, "manifest.json", "LICENSE"], check=True)
+            self.assertEqual(Path("LICENSE").read_bytes(), Path("../site/LICENSE").read_bytes())
             for args in ([*cmd[:3], "0" * 64], [*cmd, "absent.deb"], [*cmd, "../manifest.json"]):
                 self.assertNotEqual(subprocess.run(args, capture_output=True).returncode, 0)
-            for name in ("SHA256SUMS.asc", "SHA256SUMS.mldsa", "SHA256SUMS", "manifest.json"):
+            for name in (
+                "SHA256SUMS.asc",
+                "SHA256SUMS.mldsa",
+                "SHA256SUMS",
+                "manifest.json",
+                "LICENSE",
+            ):
                 with self.subTest(name=name):
                     file: Path = Path(name)
                     data: bytes = file.read_bytes()

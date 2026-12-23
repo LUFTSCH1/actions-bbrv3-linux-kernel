@@ -1,0 +1,135 @@
+"""Keep upstream notices with their payload and the project license with its tools."""
+
+import mmap
+import re
+from collections.abc import Iterable
+from pathlib import Path
+from typing import Final
+
+from ci.models import PackageFormat
+from ci.naming import PACKAGE, homepage
+from ci.source import NVIDIA_COMMIT
+
+PROJECT: Final[Path] = Path(__file__).resolve().parents[1] / "LICENSE"
+LINUX_FILES: Final[tuple[str, ...]] = (
+    "LICENSES/preferred/GPL-2.0",
+    "LICENSES/exceptions/Linux-syscall-note",
+)
+
+
+def install(
+    root: Path, fmt: PackageFormat, name: str, upstream: bytes = b"", *, linux: Path | None = None
+) -> None:
+    """Use one uncompressed Debian copyright file or individual RPM/APK license files."""
+    directory: str = "doc" if fmt == "deb" else "licenses"
+    doc: Path = root / "usr/share" / directory / name
+    doc.mkdir(parents=True, exist_ok=True)
+    project: bytes = PROJECT.read_bytes()
+    if fmt == "deb":
+        upstream = (
+            f"Project files and packaging: {homepage()}\n\n".encode() + project + b"\n" + upstream
+        )
+    else:
+        (doc / "MIT").write_bytes(project)
+    if linux is not None:
+        for path in LINUX_FILES:
+            license_file: Path = linux / path
+            if fmt == "deb":
+                upstream += b"\n" + license_file.read_bytes()
+            else:
+                (doc / license_file.name).write_bytes(license_file.read_bytes())
+    if upstream:
+        (doc / "copyright").write_bytes(upstream)
+
+
+COMMENT: Final[re.Pattern[bytes]] = re.compile(
+    rb"\s*(/\*.*?\*/|//[^\n]*(?:\n[ \t]*//[^\n]*)*)", re.DOTALL
+)
+NOTICE: Final[re.Pattern[bytes]] = re.compile(
+    rb"copyright|permission (?:is |to )|redistribution and use|you can do whatever", re.I
+)
+
+
+def source_notices(files: Iterable[Path]) -> bytes:
+    """Keep verbatim notice blocks, including distinct vendor disclaimers."""
+    notices: set[bytes] = set()
+    for path in files:
+        if path.suffix not in (".c", ".h") or not path.is_file() or not path.stat().st_size:
+            continue
+        # Map large generated headers so only the leading comments are read.
+        with (
+            path.open("rb") as handle,
+            mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as data,
+        ):
+            offset: int = 0
+            while match := COMMENT.match(data, offset):
+                if NOTICE.search(match[1]):
+                    notices.add(match[1])
+                offset = match.end()
+    if not notices:
+        raise ValueError("Missing source license notices")
+    joined: bytes = b"\n\n".join(sorted(notices)) + b"\n"
+    joined.decode("utf8")  # Debian copyright files must be UTF-8.
+    return joined
+
+
+def nvidia_notice(driver: Path) -> bytes:
+    # The linked modules and individual sources have different terms.
+    # Include notices from the resource manager, UVM and shared headers.
+    directories: tuple[str, ...] = (
+        "kernel-open/common",
+        "kernel-open/nvidia",
+        "kernel-open/nvidia-uvm",
+        "src/common/inc",
+        "src/common/src",
+        "src/common/uproc/os",
+        "src/nvidia",
+    )
+    notices: bytes = source_notices(
+        path for directory in directories for path in (driver / directory).rglob("*")
+    )
+    # Review changes to the pinned source list and its third-party terms
+    # before accepting a driver update.
+    for credit in (
+        b"NVIDIA",
+        b"Olivier Gay",
+        b"SciTech Software",
+        b"Jean-loup Gailly",
+        b"Rich Felker",
+        b"Simon Kallweit",
+    ):
+        if credit not in notices:
+            raise ValueError(f"Missing NVIDIA source credit for {credit.decode()}")
+    source: str = f"https://github.com/NVIDIA/open-gpu-kernel-modules/tree/{NVIDIA_COMMIT}"
+    return b"\n".join(
+        [
+            f"NVIDIA open kernel modules: {source}\n".encode(),
+            (driver / "COPYING").read_bytes(),
+            notices,
+        ]
+    )
+
+
+def kernel_notices(tree: Path, root: Path, fmt: PackageFormat, abi: str) -> None:
+    linux: bytes = b"Linux: https://www.kernel.org/\n\n" + (tree / "COPYING").read_bytes()
+    bbr: bytes = b"Google TCP BBR: https://github.com/google/bbr\n\n"
+    if fmt == "apk":
+        install(root, fmt, PACKAGE, bbr + linux, linux=tree)
+        return
+    prefix: str = "linux" if fmt == "deb" else "kvmnet"
+    install(root, fmt, f"{prefix}-image-{abi}", bbr + linux, linux=tree)
+    drm: Path = tree / "drivers/gpu/drm"
+    common: bytes = source_notices([*drm.iterdir(), *(tree / "include/drm").glob("*.h")])
+    amd: bytes = source_notices(
+        path
+        for subdir in ("amd", "clients", "display", "scheduler", "ttm")
+        for path in (drm / subdir).rglob("*")
+    )
+    for name, notices in (("drm", common), ("amdgpu", amd)):
+        install(
+            root.parent / name,
+            fmt,
+            f"{prefix}-{name}-{abi}",
+            linux + b"\n" + notices,
+            linux=tree,
+        )

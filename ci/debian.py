@@ -8,8 +8,7 @@ from email.utils import formatdate
 from pathlib import Path
 
 from ci.models import Plan
-from ci.naming import NVIDIA_PACKAGE, PACKAGE, homepage, package_version
-from ci.source import NVIDIA_COMMIT
+from ci.naming import PACKAGE, homepage, package_version
 
 
 def binary_control(
@@ -30,13 +29,6 @@ def binary_control(
     (doc / "changelog.Debian.gz").write_bytes(
         gzip.compress(changelog.encode(), compresslevel=9, mtime=0)
     )
-    notice: Path = doc / "copyright"
-    upstream: str = (
-        f"NVIDIA open kernel modules: https://github.com/NVIDIA/open-gpu-kernel-modules/tree/{NVIDIA_COMMIT}"
-        if name == NVIDIA_PACKAGE or name.startswith("linux-nvidia-")
-        else f"Linux {plan['linux']}: https://www.kernel.org/\nGoogle BBR: https://github.com/google/bbr"
-    )
-    notice.write_bytes(f"Packaging: {homepage()}\n{upstream}\n\n".encode() + notice.read_bytes())
     control: str = f"""Source: {PACKAGE}
 Section: kernel
 Priority: optional

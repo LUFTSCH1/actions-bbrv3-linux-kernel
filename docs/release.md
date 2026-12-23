@@ -14,14 +14,14 @@ git rev-parse --show-object-format
 
 1. 默认分支使用 `main`。检查与发布跟随 GitHub 托管的 [`ubuntu-latest`](https://github.com/actions/runner-images#available-images)。等待 **Checks** 通过。该工作流用 [Ubuntu 默认的 LLVM](https://ubuntu.com/developers/docs/reference/availability/llvm/) 编译和链接两种架构的小样本，检查 QEMU 设备、宿主架构的 initramfs 工具及 DEB、RPM、APK 打包。独立的签名检查用临时密钥签署两种架构的小样本，在五个发行版中验包，并检查漏签、篡改和错误的公钥哈希都会导致失败。整个过程无需编译内核。
 2. 打开 **Actions → Kernel release → Run workflow**，选择 `main`，关闭 `publish` 和 `force`。测试修复时需新建运行，**Re-run jobs** 会沿用原提交。试跑会验签源码、移植补丁、完成六组原生编译和 QEMU 启动检查，再用临时密钥签名并测试五个发行版的软件源。无需配置生产密钥和 Pages，也不会创建 Release。
-3. 在 Actions 制品中查看各组的 `boot.log`、`kernel.config` 和 `result.json`。amd64 另有 `boot-qemu64.log`。`trial-report` 提供临时公钥、签名清单和校验和。六个构建任务上传的是签名前的包，签名后的 RPM 和 APK 校验值会变化。可用 `builds[].unsigned_sha256` 核对签名前的制品。制品保留 1 天。请勿在服务器上信任试跑密钥。
+3. 在 Actions 制品中查看各组的 `boot.log`、`kernel.config` 和 `result.json`。amd64 另有 `boot-qemu64.log`。`trial-report` 提供临时公钥、签名清单、校验和、项目许可证和对应提交的 `project-source.tar.gz`。六个构建任务上传的是签名前的包，签名后的 RPM 和 APK 校验值会变化。可用 `builds[].unsigned_sha256` 核对签名前的制品。制品保留 1 天。请勿在服务器上信任试跑密钥。
 
 ## 首发前的安装验证
 
 QEMU 直接加载内核和测试用 initramfs，在来宾里运行最小 OCI 容器。[仓库测试](../tests/repositories.sh)在 Debian 13、Ubuntu 24.04、Fedora 44、Rocky Linux 9 和 10、Alpine 3.23 和 3.24 中检查签名、索引和软件包。实际引导菜单、安装钩子和[容器引擎](kernel.md#docker-与-podman)仍需在目标系统上验证。
 
 1. 在 `main` 上手动试跑，关闭 `publish`，开启 `trial_repository`。下载同一次运行的 `trial-repository` 和 `trial-report`。完整测试源只保留一天，默认不上传。
-2. 按[试跑验签说明](signing.md)核对报告。将 `trial-repository` 解压到隔离的 HTTPS 站点，根目录应直接包含 `apt/`、`rpm/`、`apk/` 和 `keys/`。测试机使用该站点作为 `BASE`，从已核对的报告取得 `archive.asc` 或 `kvmnet.ec.pub` 的 SHA-256 作为 `PIN`。每次试跑都会生成新密钥，禁止将测试公钥用作生产信任根。
+2. 按[试跑验签说明](signing.md)核对报告。将 `trial-repository` 解压到隔离的 HTTPS 站点，根目录应直接包含 `apt/`、`rpm/`、`apk/`、`keys/` 和 `source/`。测试机使用该站点作为 `BASE`，从已核对的报告取得 `archive.asc` 或 `kvmnet.ec.pub` 的 SHA-256 作为 `PIN`。每次试跑都会生成新密钥，禁止将测试公钥用作生产信任根。
 3. 在有快照和控制台的 KVM 客户机上，按 [APT](apt.md)、[DNF](dnf.md)、[APK](apk.md) 的说明安装。覆盖两种架构及实际使用的引导器。按目标内存测试，Alpine 为 192 MiB，其余为 512 MiB。记录安装和生成 initramfs 时的可用空间及内存，检查有无 OOM。
 4. 首次重启后核对 `uname -r`、`kvmnet status`、[网络设置](kernel.md)和远程连通性。再通过控制台实际启动发行版备用内核，确认[恢复步骤](recovery.md)可用。
 5. 首次正式发布先保持调度关闭。用同一套正式密钥验证下一版升级，核对包管理器的版本排序、重启前后的保留策略和回退能力。试跑密钥每次不同，重新导入测试公钥无法验证持续信任。
@@ -76,7 +76,7 @@ gh variable set ENABLE_RELEASES --repo "$REPO" --body true
 - 官方 Actions 跟踪维护者的[主版本标签](https://docs.github.com/en/actions/how-tos/create-and-publish-actions/release-and-maintain-actions)。同一主版本可随标签更新。标签可移动，[安全性与固定提交不同](https://docs.github.com/en/actions/reference/security/secure-use)。依赖主版本升级由 Dependabot 提议，签名凭据只传给正式签名步骤。
 - [检测程序](../ci/plan.py) 只跟踪 [kernel.org](https://www.kernel.org/releases.json) 的 `latest_stable.version`。新发布的正式版即使仍标为 `mainline` 也会入选。LTS 和 RC 的更新不会触发构建。字段缺失、版本无效、明细不符或版本回退时，停止本轮发布，等待下次轮询。源码版本 `7.4` 对应包版本 `7.4.0`。
 - 跟踪 [Google 的 `v3`](https://github.com/google/bbr/blob/v3/README.md) 与最新的日期分支或标签。识别 `bbr-v3-YYYY-MM-DD-NN` 和 `bbrv3-YYYY-MM-DD` 两种命名，同日按序号排序。同名分支和标签指向不同提交时两者都参与检测。剥离附注标签后，先在已获取的历史中排除其他候选的祖先，再按提交时间选择。旧日期分支和实验分支不参与检测。
-- 受监测的 Google 引用、Linux 版本或构建配方变化会触发构建。配方覆盖 `ci/`、`config/`、`packaging/`、`patches/`、`setup/` 和发布工作流。版本附加递增秒级修订号，同一个 Linux 版本换补丁也会更新 ABI。`force=true` 可重新构建相同输入。
+- 受监测的 Google 引用、Linux 版本或构建配方变化会触发构建。配方覆盖 `LICENSE`、`ci/`、`config/`、`packaging/`、`patches/`、`setup/` 和发布工作流。版本附加递增秒级修订号，同一个 Linux 版本换补丁也会更新 ABI。`force=true` 可重新构建相同输入。
 - 试构建和正式发布仅在确定要编译内核时[解析 LLVM](../ci/llvm.py)。以 [LLVM 最新正式发布](https://github.com/llvm/llvm-project/releases/latest)为准，自动跟进新主版本，排除草稿和预发布版本。六个任务使用[同一个正式标签和工具链来源](#llvm-版本与构建中断)。LLVM 更新本身不触发构建。
 - `plan` 在 `ubuntu-latest` 上记录本轮 Ubuntu 版本（`llvm.ubuntu`）。六个编译任务按同一版本使用 [GitHub 的原生镜像](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)，amd64 使用 `ubuntu-<版本>`，arm64 使用 `ubuntu-<版本>-arm`。这样即使 `latest` 正在分批切换，也能避免混用不同代的 Ubuntu 构建环境。
 - [准备源码](../ci/source.py) 按 [kernel.org 签名说明](https://www.kernel.org/signature.html) 验证解压后的 tar，校验签名者完整主密钥指纹。通过 HTTPS 获取 Google 仓库，按完整提交 ID 固定版本，并验证[补丁基线](#补丁基线)可从目标 Linux 标签追溯。Google 提交不强制验证 GPG 签名。
@@ -121,6 +121,12 @@ linux-image-aarch64-7.3.10-1797700000-luft-cloud-bbrv3-a1b2c3d4e5f6.apk
 [验签步骤与兼容范围](signing.md)包括完整发布、单个附件和试跑报告的验证方法。首次正式发布前如已生成 RSA 密钥，按上文重新生成三套密钥并更新 `signing` 环境。工作流会拒绝旧算法或不匹配的公钥。
 
 换钥前先用旧信任链分发新指纹。若站点已切换，客户端应先取得可信的新公钥哈希，再运行安装脚本更新本地信任。禁止临时关闭验签。Pages 仅保留当前快照，客户端使用旧缓存遇到 404 或哈希不匹配时应刷新索引并重试。
+
+## 许可证与源码归档
+
+发布前核对[许可证与对应源码](licensing.md)。签名任务用 `git archive` 从计划指定的提交生成项目源码包。Pages 的 `source/` 与 Release 提供相同的源码、补丁及最终配置，均可按 `SHA256SUMS` 验证。源码占用站点空间，不随包安装。保留完整的 Release，避免旧版对应源码随 Pages 更新而失去下载入口。
+
+升级驱动或改变模块拆分时，根据源文件头和构建清单复核 [DEB 版权文件](https://www.debian.org/doc/debian-policy/ch-docs.html#copyright-information)、[RPM 分包许可](https://docs.fedoraproject.org/en-US/legal/license-field/) 和 [APK 许可表达式](https://github.com/alpinelinux/abuild/blob/master/APKBUILD.5.scd)。[通知收集脚本](../ci/licenses.py)保留上游注释，不能替代新增依赖的许可审查。
 
 ## 补丁基线
 

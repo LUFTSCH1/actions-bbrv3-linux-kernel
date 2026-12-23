@@ -9,7 +9,7 @@ Name: @PACKAGE@
 Version: @VERSION@
 Release: @SERIAL@
 URL: @URL@
-License: GPL-2.0-only
+License: MIT
 Summary: Linux with Google TCP BBR v3 for cloud servers
 Requires: kvmnet-image-%{abi} = %{version}-%{release}
 Requires: grubby, systemd
@@ -19,6 +19,7 @@ AutoReqProv: no
 Kernel tracking package and boot policy for cloud servers.
 
 %package -n kvmnet-image-%{abi}
+License: GPL-2.0-only AND MIT
 Summary: Cloud kernel image and modules
 Requires: kmod, dracut, grubby
 Requires(post): kmod, dracut, grubby
@@ -29,6 +30,7 @@ AutoReqProv: no
 Versioned image and modules for %{abi}.
 
 %package -n kvmnet-drm-%{abi}
+License: GPL-2.0-only AND MIT
 Summary: Shared DRM core for %{abi}
 Requires: kvmnet-image-%{abi} = %{version}-%{release}
 Requires(post): kmod
@@ -40,7 +42,7 @@ Signed DRM core shared by optional GPU drivers.
 
 %package -n kvmnet-nvidia-%{abi}
 Summary: NVIDIA @NVIDIA_VERSION@ compute modules for %{abi}
-License: MIT OR GPL-2.0-only
+License: (MIT OR GPL-2.0-only) AND MIT AND BSD-3-Clause AND HPND-sell-variant AND Zlib
 Requires: kvmnet-drm-%{abi} = %{version}-%{release}
 Requires: kvmnet-image-%{abi} = %{version}-%{release}
 Requires(post): kmod
@@ -60,6 +62,7 @@ AutoReqProv: no
 Keep the compute modules and kernel at the same ABI.
 
 %package -n kvmnet-amdgpu-%{abi}
+License: GPL-2.0-only AND MIT
 Summary: AMD GPU compute modules for %{abi}
 Requires: kvmnet-drm-%{abi} = %{version}-%{release}
 Requires: kvmnet-image-%{abi} = %{version}-%{release}
@@ -146,6 +149,7 @@ fi
 
 %files
 %defattr(-,root,root,-)
+%license /usr/share/licenses/@PACKAGE@
 /usr/sbin/kvmnet
 /usr/lib/kvmnet
 %dir /usr/share/kvmnet
@@ -171,6 +175,7 @@ fi
 %files -n @NVIDIA_PACKAGE@
 %defattr(-,root,root,-)
 /usr/share/kvmnet/nvidia-version
+%license /usr/share/licenses/@NVIDIA_PACKAGE@
 
 %files -n kvmnet-drm-%{abi}
 %defattr(-,root,root,-)
@@ -187,3 +192,4 @@ fi
 %files -n @AMDGPU_PACKAGE@
 %defattr(-,root,root,-)
 /usr/share/kvmnet/amdgpu-abi
+%license /usr/share/licenses/@AMDGPU_PACKAGE@

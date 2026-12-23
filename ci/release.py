@@ -50,6 +50,10 @@ Source `{plan["object_format"]}:{plan["commit"]}`
 
 OpenPGP `{plan["fingerprint"]}`
 
+The project tools use the MIT license in `LICENSE`. The Linux and NVIDIA archives
+retain their upstream terms. Corresponding source includes `project-source.tar.gz`,
+the upstream archives, both patches and the six final kernel configurations.
+
 Verify both Ed25519 and ML-DSA-65 signatures on `SHA256SUMS` using independently pinned keys.
 
 <!-- kvmnet:{plan["identity"]} -->

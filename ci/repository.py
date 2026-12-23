@@ -12,9 +12,11 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Final
 
+from ci.licenses import PROJECT
 from ci.models import (
     Arch,
     BuildResult,
+    Checkout,
     NetworkSizes,
     PackagedBuild,
     PackageFormat,
@@ -23,11 +25,13 @@ from ci.models import (
     SourceManifest,
     Toolchain,
 )
-from ci.naming import ARCHES, NVIDIA_VERSION, kernel_abi, package_files, release_id
+from ci.naming import ARCHES, FORMATS, NVIDIA_VERSION, kernel_abi, package_files, release_id
 from ci.package import ALPINE
+from ci.plan import checkout
 from ci.source import (
     NVIDIA_COMMIT,
     NVIDIA_PATCH,
+    NVIDIA_SOURCE,
     SIGNERS,
     digest,
     linux_archive,
@@ -151,6 +155,49 @@ def collect() -> RepositoryManifest:
                 shutil.copyfile(src / name, ASSETS / f"{label}-{name}")
             results.append({**result, "packages": packages})
     return {**plan, "builds": results}
+
+
+def stage_sources(plan: SourceManifest) -> None:
+    """Offer the corresponding source beside both binary download paths."""
+    project: Checkout = checkout()
+    if project["commit"] != plan["commit"] or project["object_format"] != plan["object_format"]:
+        raise ValueError("Project source differs from the release plan")
+    # Archive the committed tree. The signing workspace also contains
+    # downloaded artifacts that do not belong in the project sources.
+    snapshot: Path = ASSETS / "project-source.tar.gz"
+    run(
+        "git",
+        "archive",
+        "--format=tar.gz",
+        "--prefix=project/",
+        f"--output={snapshot}",
+        project["commit"],
+    )
+    archive: Path = linux_archive(ASSETS, plan)
+    files: list[Path] = [
+        snapshot,
+        archive,
+        archive.with_suffix(".sign"),
+        ASSETS / "bbr.patch",
+        ASSETS / NVIDIA_SOURCE,
+        ASSETS / NVIDIA_PATCH.name,
+        *(ASSETS / f"{fmt}-{arch}-kernel.config" for fmt in FORMATS for arch in ARCHES),
+    ]
+    directory: Path = SITE / "source"
+    directory.mkdir()
+    for path in files:
+        shutil.copyfile(path, directory / path.name)
+    links: str = "".join(f'<li><a href="{path.name}">{path.name}</a></li>' for path in files)
+    save(
+        directory / "index.html",
+        (
+            '<!doctype html><meta charset="utf-8"><title>Corresponding source</title>'
+            f"<h1>Corresponding source for {plan['tag']}</h1>"
+            "<p>Original archives, applied patches, build scripts and final configurations. "
+            'Verify the files against the signed <a href="../SHA256SUMS">SHA256SUMS</a>.</p>'
+            f"<ul>{links}</ul>"
+        ).encode(),
+    )
 
 
 def signing_key(listing: str) -> str:
@@ -384,6 +431,7 @@ def publish_files(plan: RepositoryManifest, key: str, pq: Path) -> ReleaseManife
         "repository_sha256": {name: digest(SITE / name) for name in roots},
     }
     package_assets(plan, key)
+    shutil.copyfile(PROJECT, ASSETS / "LICENSE")
     shutil.copyfile("setup/install.sh", ASSETS / "install.sh")
     save(ASSETS / "manifest.json", (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode())
     detached(ASSETS / "manifest.json", key)
@@ -392,6 +440,7 @@ def publish_files(plan: RepositoryManifest, key: str, pq: Path) -> ReleaseManife
         "manifest.json",
         "manifest.json.asc",
         "install.sh",
+        "LICENSE",
         "SHA256SUMS",
         "SHA256SUMS.asc",
         "SHA256SUMS.mldsa",
@@ -402,6 +451,7 @@ def publish_files(plan: RepositoryManifest, key: str, pq: Path) -> ReleaseManife
         (
             '<!doctype html><meta charset="utf-8"><title>actions-bbrv3-linux-kernel</title>'
             f'<h1>actions-bbrv3-linux-kernel {plan["tag"]}</h1><a href="manifest.json">Manifest</a> · '
+            '<a href="LICENSE">Project license</a> · <a href="source/">Corresponding source</a> · '
             '<a href="SHA256SUMS">SHA-256</a> · <a href="SHA256SUMS.asc">OpenPGP</a>'
             ' · <a href="SHA256SUMS.mldsa">ML-DSA-65</a>'
         ).encode(),
@@ -420,6 +470,7 @@ def main() -> None:
     SITE.mkdir()
     ASSETS.mkdir()
     plan: RepositoryManifest = collect()
+    stage_sources(plan)
     with tempfile.TemporaryDirectory() as tmp:
         home: Path = Path(tmp)
         os.environ["GNUPGHOME"] = tmp

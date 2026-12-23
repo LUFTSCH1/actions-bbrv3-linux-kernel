@@ -21,9 +21,10 @@ from fixtures import (
     build_result,
     driver_fixture,
     generated_config,
+    kernel_fixture,
 )
 
-from ci import build, llvm, package, repository
+from ci import build, licenses, llvm, package, repository
 from ci.models import BBR as BBRInfo
 from ci.models import LLVM, Arch, BuildResult, RepositoryManifest, Toolchain
 from ci.naming import (
@@ -555,7 +556,22 @@ class DebianPackageTests(unittest.TestCase):
                 data: Path = base / name
                 subprocess.run(["dpkg-deb", "-x", file, data], check=True)
                 doc: Path = data / f"usr/share/doc/{name}"
-                self.assertIn(b"fixture", (doc / "copyright").read_bytes())
+                copyright_text: bytes = (doc / "copyright").read_bytes()
+                self.assertIn(licenses.PROJECT.read_bytes(), copyright_text)
+                if name in (PACKAGE, NVIDIA_PACKAGE, AMDGPU_PACKAGE):
+                    self.assertNotIn(b"fixture", copyright_text)
+                elif name.startswith("linux-nvidia-"):
+                    self.assertIn(b"NVIDIA fixture", copyright_text)
+                    self.assertNotIn(b"Linux fixture", copyright_text)
+                else:
+                    for license_file in licenses.LINUX_FILES:
+                        self.assertIn(license_file.encode(), copyright_text)
+                    self.assertEqual(
+                        b"Permission for AMD" in copyright_text, name.startswith("linux-amdgpu-")
+                    )
+                    self.assertEqual(
+                        b"Permission for DRM" in copyright_text, name.startswith("linux-drm-")
+                    )
                 log: bytes = gzip.decompress((doc / "changelog.Debian.gz").read_bytes())
                 self.assertIn(abi.encode(), log)
                 self.assertIn(
@@ -683,11 +699,22 @@ class NativePackageTests(unittest.TestCase):
             self.assertIn(f"g /usr/lib/modules/{abi}/{entry}\n", flags)
         for entry in ("modules.builtin", "modules.order"):
             self.assertIn(f"\n /usr/lib/modules/{abi}/{entry}\n", flags)
-        for payload in (image, shared, driver, amd):
-            licenses: str = subprocess.check_output(
+        for payload in dest.glob("*.rpm"):
+            license_files: str = subprocess.check_output(
                 ["rpm", "-qp", "--licensefiles", payload], text=True
             )
-            self.assertIn("/copyright", licenses)
+            expression: str = subprocess.check_output(
+                ["rpm", "-qp", "--qf", "%{LICENSE}", payload], text=True
+            )
+            self.assertIn("/MIT\n", license_files)
+            if payload in (image, shared, driver, amd):
+                self.assertIn("/copyright\n", license_files)
+                self.assertIn("GPL-2.0-only", expression)
+                self.assertIn("MIT", expression)
+                self.assertEqual("BSD-3-Clause" in expression, payload == driver)
+            else:
+                self.assertEqual(expression, "MIT")
+                self.assertNotIn("/copyright", license_files)
         listing: dict[Path, list[str]] = {
             file: subprocess.check_output(["rpm", "-qpl", file], text=True).splitlines()
             for file in dest.glob("*.rpm")
@@ -722,6 +749,7 @@ class NativePackageTests(unittest.TestCase):
     def test_signed_apk_repositories(self) -> None:
         # Follow the unsigned build -> isolated signer -> fresh client path with tiny packages.
         abi: str = kernel_abi(PLAN, "apk")
+        kernel_fixture(self.root, abi, "apk")
         package.tools(self.root, "apk", abi)
         for arch in ARCHES:
             (self.root / "boot/vmlinuz-kvmnet").write_text(arch)
@@ -751,6 +779,7 @@ class NativePackageTests(unittest.TestCase):
         )
         subprocess.run(["openssl", "pkey", "-in", ec, "-pubout", "-out", public], check=True)
         repository.apk(ec)
+        shutil.copyfile(licenses.PROJECT, repository.SITE / "LICENSE")
         subprocess.run(["sh", self.client, abi], check=True)
 
 

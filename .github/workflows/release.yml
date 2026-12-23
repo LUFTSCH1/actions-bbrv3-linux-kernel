@@ -175,6 +175,8 @@ jobs:
         with:
           name: trial-report
           path: |
+            assets/LICENSE
+            assets/project-source.tar.gz
             assets/manifest.json*
             assets/SHA256SUMS*
             assets/archive.asc

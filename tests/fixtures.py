@@ -4,7 +4,7 @@ import hashlib
 from pathlib import Path
 from typing import Final
 
-from ci import build
+from ci import build, licenses
 from ci.models import BBR, LLVM, Arch, BuildPlan, BuildResult, PackageFormat, SourceManifest
 from ci.naming import FORMATS, NVIDIA_VERSION, kernel_abi
 from ci.plan import plan
@@ -88,20 +88,31 @@ def generated_config(arch: Arch, fmt: PackageFormat, name: str = "bbr3") -> str:
     )
 
 
+def kernel_fixture(root: Path, abi: str, fmt: PackageFormat) -> None:
+    tree: Path = root.parent / "linux"
+    for name in ("COPYING", *licenses.LINUX_FILES):
+        path: Path = tree / name
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_text(f"Linux fixture {name}\n")
+    if fmt != "apk":
+        drm: Path = tree / "drivers/gpu/drm"
+        (drm / "amd").mkdir(parents=True)
+        (drm / "drm_drv.c").write_text("/* Copyright DRM. Permission for DRM. */")
+        (drm / "amd/gpu.c").write_text("/* Copyright AMD. Permission for AMD. */")
+    licenses.kernel_notices(tree, root, fmt, abi)
+
+
 def driver_fixture(root: Path, abi: str, fmt: PackageFormat) -> None:
     modules: Path = root.parent / "nvidia/lib/modules" / abi / "updates/nvidia"
     modules.mkdir(parents=True)
     for name in ("nvidia", "nvidia-uvm"):
         (modules / f"{name}.ko").write_bytes(b"fixture")
-    (root.parent / "nvidia/COPYING").write_text("fixture")
+    (root.parent / "nvidia/COPYING").write_text("NVIDIA fixture")
     drm: Path = root.parent / "amdgpu/lib/modules" / abi / "kernel/drivers/gpu/drm"
     (drm / "amd/amdgpu").mkdir(parents=True)
     (drm / "amd/amdgpu/amdgpu.ko").write_bytes(b"fixture")
     (drm / "drm.ko").write_bytes(b"fixture")
-    prefix: str = "doc/linux" if fmt == "deb" else "licenses/kvmnet"
-    doc: Path = root / "usr/share" / f"{prefix}-image-{abi}"
-    doc.mkdir(parents=True, exist_ok=True)
-    (doc / "copyright").write_text("fixture")
+    kernel_fixture(root, abi, fmt)
 
 
 def build_result(arch: Arch, fmt: PackageFormat) -> BuildResult:

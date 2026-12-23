@@ -1,11 +1,11 @@
 """Build only the open compute modules against a fully linked native kernel."""
 
 import os
-import shutil
 import subprocess
 from pathlib import Path
 from typing import Final
 
+from ci.licenses import nvidia_notice
 from ci.models import NvidiaModules
 from ci.naming import NVIDIA_VERSION
 from ci.source import NVIDIA_COMMIT, NVIDIA_PATCH, nvidia_archive
@@ -143,7 +143,7 @@ def build(source: Path, tree: Path, root: Path, abi: str, env: dict[str, str]) -
     subprocess.run(
         ["sh", "ci/verify-modules.sh", kernel, tree, *sorted(installed.iterdir())], check=True
     )
-    shutil.copyfile(driver / "COPYING", target / "COPYING")
+    (target / "COPYING").write_bytes(nvidia_notice(driver))
     return {
         "version": NVIDIA_VERSION,
         "commit": NVIDIA_COMMIT,

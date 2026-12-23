@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Final
 
 from ci import amdgpu, llvm, nvidia
+from ci.licenses import kernel_notices
 from ci.models import (
     BBR,
     AmdgpuModules,
@@ -24,7 +25,7 @@ from ci.models import (
     Toolchain,
 )
 from ci.naming import BRAND, FORMATS, kernel_abi, native_arch, package_files
-from ci.package import ALPINE, kernel_notices, package
+from ci.package import ALPINE, package
 from ci.source import algorithm, digest, linux_archive, source_hashes
 from ci.validation import boot_samples, check_config, network_cflags, network_text_delta
 
