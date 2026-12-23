@@ -447,12 +447,25 @@ class ConfigTests(unittest.TestCase):
                 package.tools(root, fmt, abi)
                 self.assertEqual((root / "usr/lib/kvmnet/abi").read_bytes(), (abi + "\n").encode())
                 self.assertTrue((root / "usr/lib/kvmnet/menu.awk").is_file())
+                units: Path = root / "usr/lib/systemd/system"
+                default: Path = root / "usr/lib/kvmnet/50-kvmnet.conf"
+                self.assertFalse((root / "usr/lib/sysctl.d").exists())
+                self.assertFalse((root / "etc/sysctl.d").exists())
                 release: Path = root / "usr/share/kernel/kvmnet/kernel.release"
                 suffix: Path = root / "lib/modules" / abi / "kernel-suffix"
                 if fmt == "apk":
                     self.assertEqual(release.read_bytes(), (abi + "\n").encode())
                     self.assertEqual(suffix.read_bytes(), b"-kvmnet\n")
+                    self.assertFalse(units.exists())
+                    self.assertFalse(default.exists())
                 else:
+                    self.assertIn("net.core.default_qdisc = fq", default.read_text())
+                    unit: str = (units / "kvmnet-qdisc.service").read_text()
+                    self.assertIn("Before=systemd-sysctl.service", unit)
+                    self.assertIn("/run/sysctl.d/50-kvmnet.conf", unit)
+                    self.assertIn("ConditionKernelVersion=*-luft-cloud-bbrv3-*", unit)
+                    dropin: Path = units / "systemd-sysctl.service.d/kvmnet.conf"
+                    self.assertIn("Wants=kvmnet-qdisc.service", dropin.read_text())
                     self.assertFalse(release.exists())
                     self.assertFalse(suffix.exists())
             spec: Path = Path(tmp) / "kernel.spec"
@@ -725,6 +738,10 @@ class NativePackageTests(unittest.TestCase):
         }
         for owned_dir, owner in (
             ("/usr/share/kvmnet", policy),
+            ("/usr/lib/systemd/system/systemd-sysctl.service.d", policy),
+            ("/usr/lib/systemd/system/systemd-sysctl.service.d/kvmnet.conf", policy),
+            ("/usr/lib/systemd/system/kvmnet-qdisc.service", policy),
+            ("/usr/lib/kvmnet/50-kvmnet.conf", policy),
             (f"/usr/lib/modules/{abi}/kernel/drivers/gpu/drm", shared),
         ):
             self.assertEqual(

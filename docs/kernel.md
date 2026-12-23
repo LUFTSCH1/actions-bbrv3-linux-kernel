@@ -103,6 +103,10 @@ ss -tin
 
 内核默认队列是 [`fq`](https://man7.org/linux/man-pages/man8/tc-fq.8.html)，可按 TCP 指定的时间发包。BBR v3 也支持 TCP 内部 pacing。检查[实际出口队列](https://docs.kernel.org/admin-guide/sysctl/net.html#default-qdisc)时，多队列网卡要查看 `mq` 下的各个子队列。修改默认值不会替换已有队列。
 
+DEB 和 RPM 的跟踪包在项目内核上启动时，将 `50-kvmnet.conf` 放入 `/run/sysctl.d/`，由 systemd 在 [`50-default.conf`](https://github.com/systemd/systemd/blob/main/sysctl.d/50-default.conf) 之后读取。重启到发行版内核时，临时文件随 `/run` 清空。Alpine 直接使用内核默认值。软件包不会执行 `tc qdisc replace`，也不会改写管理员的 sysctl 文件。
+
+如需其他队列，在 `/etc/sysctl.d/90-local.conf` 指定 `net.core.default_qdisc`。遵循 [sysctl.d 的文件排序](https://man7.org/linux/man-pages/man5/sysctl.d.5.html)，同名的 `/etc/sysctl.d/50-kvmnet.conf` 也可覆盖本项目的值。已在 `/etc/sysctl.d/` 或 `/run/sysctl.d/` 替换 `50-default.conf` 时，项目跳过这一步。
+
 **只有本机作为 TCP 发送端时，BBR 才直接控制发送速率。** 纯 DNAT 或 SNAT 节点不终止 TCP 连接。用户态 QUIC 也由其自身控制拥塞。转发节点应另测 PPS、软中断、丢包和 conntrack。flowtable 可能跳过后续转发钩子，部署计量探针时要核对统计位置。
 
 ## 验证层次

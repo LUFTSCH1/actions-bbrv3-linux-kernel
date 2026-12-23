@@ -54,8 +54,11 @@ def tools(root: Path, fmt: PackageFormat, abi: str) -> None:
         (modules / "kernel-suffix").write_text("-kvmnet\n", newline="\n")
         install("packaging/apk/daily", root / "etc/periodic/daily/kvmnet", 0o755)
     else:
-        for path in Path("packaging/systemd").iterdir():
-            install(path, root / "usr/lib/systemd/system" / path.name)
+        install("packaging/50-kvmnet.conf", root / "usr/lib/kvmnet/50-kvmnet.conf")
+        units: Path = Path("packaging/systemd")
+        for path in units.rglob("*"):
+            if path.is_file():
+                install(path, root / "usr/lib/systemd/system" / path.relative_to(units))
         if fmt == "deb":
             install("packaging/deb/refresh", root / "etc/kernel/postinst.d/kvmnet", 0o755)
         else:

@@ -1,0 +1,13 @@
+[Unit]
+Description=Use FQ by default on the cloud kernel
+DefaultDependencies=no
+Before=systemd-sysctl.service
+ConditionKernelVersion=*-luft-cloud-bbrv3-*
+ConditionVirtualization=!container
+ConditionPathExists=!/etc/sysctl.d/50-default.conf
+ConditionPathExists=!/run/sysctl.d/50-default.conf
+ConditionPathExists=!/run/sysctl.d/50-kvmnet.conf
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/install -DTm 0644 /usr/lib/kvmnet/50-kvmnet.conf /run/sysctl.d/50-kvmnet.conf

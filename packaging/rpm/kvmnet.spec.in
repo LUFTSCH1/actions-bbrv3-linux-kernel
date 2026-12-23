@@ -12,7 +12,7 @@ URL: @URL@
 License: MIT
 Summary: Linux with Google TCP BBR v3 for cloud servers
 Requires: kvmnet-image-%{abi} = %{version}-%{release}
-Requires: grubby, systemd
+Requires: grubby, systemd, /usr/bin/install
 AutoReqProv: no
 
 %description
@@ -154,6 +154,9 @@ fi
 /usr/lib/kvmnet
 %dir /usr/share/kvmnet
 /usr/lib/systemd/system/kvmnet.*
+/usr/lib/systemd/system/kvmnet-qdisc.service
+%dir /usr/lib/systemd/system/systemd-sysctl.service.d
+/usr/lib/systemd/system/systemd-sysctl.service.d/kvmnet.conf
 %config(noreplace) /etc/kernel/install.d/99-kvmnet.install
 
 %files -n kvmnet-image-%{abi} -f depmod.list
