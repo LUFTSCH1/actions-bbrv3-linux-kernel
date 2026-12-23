@@ -17,22 +17,37 @@ from ci.metadata import fetch, read_json
 from ci.models import LLVM, Arch
 from ci.naming import ARCHES, GIT_OID, native_arch
 
+# Nathan Chancellor publishes native slim LLVM archives for kernel builds. Pin his signing
+# fingerprint independently of the downloadable checksum list.
+# https://www.kernel.org/pub/tools/llvm/
+# https://www.kernel.org/category/signatures.html#using-the-web-key-directory
 PROJECT: Final[str] = "https://api.github.com/repos/llvm/llvm-project"
 LATEST: Final[str] = f"{PROJECT}/releases/latest"
 FILES: Final[str] = "https://www.kernel.org/pub/tools/llvm/files"
 SIGNERS: Final[dict[str, str]] = {"2437CB76E544CB6AB3D9DFD399739260CB6CB716": "nathan"}
 VERSION: Final[re.Pattern[str]] = re.compile(r"[1-9][0-9]*\.[0-9]+\.[0-9]+")
 SHA256: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{64}")
+# Recognize the provider's epoch, upstream version, snapshot timestamp, abbreviated Git ID and
+# packaging revision. The snapshot shape is provider-specific.
+# https://apt.llvm.org/
+# https://manpages.debian.org/trixie/dpkg-dev/deb-version.7.en.html#DESCRIPTION
 # apt.llvm.org publishes branch snapshots. Only the tag's own commit is eligible.
 PACKAGE: Final[re.Pattern[str]] = re.compile(
     rf"(?:[0-9]+:)?({VERSION.pattern})~\+\+[0-9]+\+([0-9a-f]{{12,64}})-[0-9][a-zA-Z0-9.+~]*"
 )
 
 
+# Expose provider lag separately so only scheduled polling may postpone a build. Explicit requests
+# and inconsistent inputs must fail.
+# https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule
+# https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#onworkflow_dispatchinputs
 class PackagesPending(ValueError):
     """Neither provider has a complete pair of builds from the release tag."""
 
 
+# Use the latest published non-prerelease. Accept only complete llvmorg release tags and reject
+# unexpected metadata.
+# https://docs.github.com/en/rest/releases/releases#get-the-latest-release
 def stable_version(release: Mapping[str, object]) -> str:
     tag: object = release.get("tag_name")
     match: re.Match[str] | None = (
@@ -43,18 +58,30 @@ def stable_version(release: Mapping[str, object]) -> str:
     return match[1]
 
 
+# Resolve a versioned bin directory before invoking Kbuild to avoid mixing tools from several
+# installed majors.
+# https://docs.kernel.org/kbuild/llvm.html#the-llvm-argument
+# https://apt.llvm.org/
 def bin_dir(version: str) -> Path:
     if not VERSION.fullmatch(version):
         raise ValueError(f"Invalid LLVM version: {version!r}")
     return Path(f"/usr/lib/llvm-{version.split('.')[0]}/bin")
 
 
+# Use the versioned LLVM installation for the selected provider throughout Kbuild. Mixing
+# unqualified PATH tools would weaken the release pin.
+# https://docs.kernel.org/kbuild/llvm.html#the-llvm-argument
+# https://apt.llvm.org/
 def build_tools(llvm: LLVM) -> Path:
     if "package" in llvm:
         return bin_dir(llvm["version"])
     return Path.cwd() / "work" / f"llvm-{llvm['version']}-{native_arch()}" / "bin"
 
 
+# Read one checksum per requested native archive. This parser checks the envelope shape only. The
+# separate tar signature authenticates each toolchain before use.
+# https://www.kernel.org/pub/tools/llvm/
+# https://www.kernel.org/category/signatures.html#kernel-org-checksum-autosigner-and-sha256sums-asc
 def archive_hashes(index: str, version: str) -> dict[Arch, str]:
     # This index selects bytes. Each job verifies the maintainer's signature
     # over its own uncompressed tar before extracting or executing anything.
@@ -79,11 +106,19 @@ def archive_hashes(index: str, version: str) -> dict[Arch, str]:
     return hashes
 
 
+# A branch snapshot can share a point version with the release. Require its embedded revision to
+# match the release commit as well.
+# https://docs.github.com/en/rest/commits/commits#get-a-commit
+# https://apt.llvm.org/
 def matches_release(package: str, version: str, commit: str) -> bool:
     match: re.Match[str] | None = PACKAGE.fullmatch(package)
     return match is not None and match[1] == version and commit.startswith(match[2])
 
 
+# Read only scalar fields in each Packages paragraph. Never combine the version from one
+# architecture with the package name of another.
+# https://www.debian.org/doc/debian-policy/ch-controlfields.html#syntax-of-control-files
+# https://www.debian.org/doc/debian-policy/ch-controlfields.html#architecture
 def package_versions(index: str, arch: str, version: str) -> dict[str, set[str]]:
     """Keep all recognizable revisions for diagnostics, including newer point releases."""
     major: str = version.split(".")[0]
@@ -106,6 +141,10 @@ def package_versions(index: str, arch: str, version: str) -> dict[str, set[str]]
     return tools
 
 
+# Delegate epoch, tilde and revision ordering to dpkg. Exit 1 means false and other nonzero
+# statuses are errors.
+# https://manpages.debian.org/trixie/dpkg-dev/deb-version.7.en.html#Sorting_algorithm
+# https://manpages.debian.org/trixie/dpkg/dpkg.1.en.html#EXIT_STATUS
 def newest_package(versions: Iterable[str]) -> str:
     # Debian revisions don't sort lexically. Normally the pool has just one.
     candidates: Iterator[str] = iter(versions)
@@ -121,6 +160,10 @@ def newest_package(versions: Iterable[str]) -> str:
     return newest
 
 
+# Select the suite from the build runner's machine-readable ID and codename. A package built for
+# another Ubuntu series is not interchangeable.
+# https://docs.python.org/3.11/library/platform.html#platform.freedesktop_os_release
+# https://man7.org/linux/man-pages/man5/os-release.5.html#OPTIONS
 def ubuntu_release() -> dict[str, str]:
     release: dict[str, str] = platform.freedesktop_os_release()
     if release["ID"] != "ubuntu":
@@ -128,6 +171,10 @@ def ubuntu_release() -> dict[str, str]:
     return release
 
 
+# The pool can be temporarily asymmetric. Intersect all three tools on both architectures before
+# choosing a revision. Each installation repeats APT authentication.
+# https://manpages.debian.org/trixie/apt/apt-secure.8.en.html#SIGNED_REPOSITORIES
+# https://apt.llvm.org/
 def apt_revision(suite: str, version: str, commit: str) -> str:
     # These indexes only select a version. APT verifies signed metadata and packages
     # on each runner before installing that exact revision.
@@ -158,26 +205,36 @@ def apt_revision(suite: str, version: str, commit: str) -> str:
     return newest_package(common)
 
 
+# Resolve the version and commit separately. A release's target_commitish can name a moving
+# branch.
+# https://docs.github.com/en/rest/releases/releases#get-the-latest-release
+# https://docs.github.com/en/rest/commits/commits#get-a-commit
 def resolve() -> LLVM:
     release: dict[str, str] = ubuntu_release()
     token: str | None = os.environ.get("GH_TOKEN")
     headers: dict[str, str] = {"Authorization": f"Bearer {token}"} if token else {}
     version: str = stable_version(read_json(LATEST, **headers))
-    # The commits endpoint peels annotated tags. target_commitish may be a branch.
     commit: object = read_json(f"{PROJECT}/commits/llvmorg-{version}", **headers).get("sha")
     if not isinstance(commit, str) or not GIT_OID.fullmatch(commit):
         raise ValueError(f"Invalid commit for llvmorg-{version}")
     result: LLVM = {"ubuntu": release["VERSION_ID"], "version": version, "commit": commit}
+    # Prefer a complete signed native archive pair. Use one provider per release to keep
+    # architecture comparisons meaningful.
+    # https://www.kernel.org/pub/tools/llvm/
+    # https://docs.kernel.org/kbuild/llvm.html#the-llvm-argument
     hashes: dict[Arch, str] = archive_hashes(fetch(f"{FILES}/sha256sums.asc").decode(), version)
     if hashes.keys() == ARCHES.keys():
         result["sha256"] = hashes
     else:
-        # The signed, kernel-specific builds may arrive after the upstream release.
-        # Use APT only for the whole matrix and only for the same tagged source.
+        # apt.llvm.org snapshots may advance past the release during the archive delay.
+        # https://apt.llvm.org/
         result["package"] = apt_revision(release["VERSION_CODENAME"], version, commit)
     return result
 
 
+# Check the provider invariant at runtime too. A JSON document can supply both optional keys or
+# neither.
+# https://docs.python.org/3.11/library/typing.html#typing.NotRequired
 def validate(llvm: LLVM) -> None:
     if not VERSION.fullmatch(llvm["version"]) or not GIT_OID.fullmatch(llvm["commit"]):
         raise ValueError("Invalid LLVM release in manifest")
@@ -192,6 +249,10 @@ def validate(llvm: LLVM) -> None:
             raise ValueError("Invalid LLVM archive checksums in manifest")
 
 
+# Compare each tool's first banner line with the provider's actual revision convention. Check both
+# the compiler and linker to catch PATH drift.
+# https://docs.kernel.org/kbuild/llvm.html#building-with-llvm
+# https://www.kernel.org/pub/tools/llvm/
 def matches_revision(line: str, llvm: LLVM) -> bool:
     # Kbuild records the compiler's first --version line. ClangBuiltLinux
     # embeds the full commit, Ubuntu the package suffix after the first '~'.
@@ -199,6 +260,11 @@ def matches_revision(line: str, llvm: LLVM) -> bool:
     return re.search(rf"[( ]{re.escape(revision)}\)", line) is not None
 
 
+# Verify both compiler and linker banners. A matching Clang version alone cannot establish that
+# LLD came from the same revision.
+# https://docs.kernel.org/kbuild/llvm.html#the-llvm-argument
+# https://github.com/torvalds/linux/blob/v7.4/Makefile#L744-L751
+# https://github.com/torvalds/linux/blob/v7.4/scripts/ld-version.sh#L24-L53
 def check_tools(tools: Path, llvm: LLVM) -> None:
     for binary, banner in (("clang", "clang version"), ("ld.lld", "LLD")):
         output: str = subprocess.check_output([tools / binary, "--version"], text=True)
@@ -207,6 +273,10 @@ def check_tools(tools: Path, llvm: LLVM) -> None:
             raise ValueError(f"{binary} differs from the LLVM release tag: {line}")
 
 
+# Verify before extraction. Stage under the target parent for a same-filesystem rename only after
+# both tools pass.
+# https://www.kernel.org/category/signatures.html#the-scripted-version
+# https://docs.python.org/3.11/library/pathlib.html#pathlib.Path.rename
 def install(llvm: LLVM) -> None:
     validate(llvm)
     if "package" in llvm:
@@ -224,6 +294,10 @@ def install(llvm: LLVM) -> None:
         tree.rename(target)
 
 
+# Separate explicit local discovery from manifest replay. Reject a different host release before
+# installing native binaries.
+# https://docs.python.org/3.11/library/argparse.html#argparse.ArgumentParser.add_mutually_exclusive_group
+# https://man7.org/linux/man-pages/man5/os-release.5.html#OPTIONS
 def main() -> None:
     parser: argparse.ArgumentParser = argparse.ArgumentParser()
     source = parser.add_mutually_exclusive_group(required=True)

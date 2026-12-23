@@ -9,6 +9,10 @@ from ci.llvm import matches_revision
 from ci.llvm import validate as validate_llvm
 from ci.models import BBR, LLVM, Arch, PackageFormat, Toolchain
 
+# Our boot contract requires built-in root, console and networking support even in a minimal
+# guest. Check actual tristates, including dependencies selected indirectly.
+# https://docs.kernel.org/kbuild/kconfig-language.html#menu-attributes
+# https://www.qemu.org/docs/master/system/arm/virt.html#linux-guest-kernel-configuration
 BUILTIN: Final[list[str]] = """
 CC_IS_CLANG LD_IS_LLD MODULES 64BIT SMP EFI EFI_STUB EFI_PARTITION PCI PCI_MSI ACPI DEVTMPFS BLK_DEV_INITRD
 RD_GZIP RD_XZ RD_ZSTD VIRTIO_PCI VIRTIO_BLK VIRTIO_NET VIRTIO_CONSOLE
@@ -30,6 +34,10 @@ NFT_SOCKET NFT_TPROXY NETFILTER_INGRESS NF_FLOW_TABLE NF_FLOW_TABLE_INET
 NFT_FLOW_OFFLOAD NFT_LIMIT NFT_REJECT_INET TLS_DEVICE
 VMGENID HOTPLUG_PCI_PCIE PCI_IOV LRU_GEN LRU_GEN_ENABLED RANDOMIZE_BASE
 """.split()
+# Late services can autoload these features. Accept either built-in or modular support for
+# overlay, firewall, tunnelling and offload users.
+# https://docs.kernel.org/kbuild/kconfig-language.html#menu-attributes
+# https://docs.kernel.org/networking/nf_flowtable.html#example-configuration
 AVAILABLE: Final[list[str]] = """
 WIREGUARD VETH VLAN_8021Q BRIDGE BRIDGE_NETFILTER OVERLAY_FS FUSE_FS ZRAM NET_SCH_CAKE DM_CRYPT
 VXLAN MACVLAN IPVLAN NFT_COMPAT NETFILTER_XT_MATCH_ADDRTYPE NETFILTER_XT_MATCH_CONNTRACK
@@ -39,10 +47,18 @@ CRYPTO_CHACHA20POLY1305 NET_VRF BONDING VIRTIO_VSOCKETS VIRTIO_MEM 9P_FS
 IP_SET IP_VS IP_NF_IPTABLES_LEGACY IP6_NF_IPTABLES_LEGACY NETFILTER_XT_MATCH_SOCKET
 IGB IGC IXGBE I40EVF R8169 USB_HID
 """.split()
+# These exclusions define the supported guest and server profiles. Keep host-specific tuning,
+# legacy graphics and instrumentation outside the default image.
+# https://docs.kernel.org/kbuild/kconfig-language.html#menu-attributes
+# https://docs.kernel.org/dev-tools/kasan.html#usage
 EXCLUDE: Final[list[str]] = (
     "LOCALVERSION_AUTO X86_NATIVE_CPU KVM KEXEC WLAN BT SOUND MEDIA_SUPPORT HIBERNATION KASAN "
     "DRM_RADEON DRM_NOUVEAU DRM_I915 DRM_XE".split()
 )
+# Use loadable server drivers and keep DRM separable. A built-in GPU driver cannot be removed from
+# the base package.
+# https://docs.kernel.org/kbuild/modules.html#module-installation
+# https://github.com/torvalds/linux/blob/v7.4/drivers/gpu/drm/amd/amdgpu/Kconfig#L3-L37
 HOST_MODULES: Final[list[str]] = """
 SCSI_AACRAID SCSI_QLA_FC SCSI_LPFC NFSD CEPH_FS BLK_DEV_RBD CHELSIO_T4 QEDE SFC
 INFINIBAND INFINIBAND_USER_ACCESS INFINIBAND_USER_MAD INFINIBAND_IPOIB
@@ -51,11 +67,19 @@ DRM DRM_AMDGPU
 """.split()
 
 
+# This project targets a short list of networking translation units to bound text growth. No
+# per-file override may change Kbuild's ISA choice.
+# https://docs.kernel.org/kbuild/makefiles.html#compilation-flags
+# https://clang.llvm.org/docs/CommandGuide/clang.html#cmdoption-O3
 # Kbuild controls ISA selection and assembly. Only tune C translation units.
 NETWORK_CORE: Final[tuple[str, ...]] = (
     "drivers/net/virtio_net.c",
     "net/netfilter/nf_flow_table_ip.c",
 )
+# On Alpine keep size optimization globally and measure the trade-off for packet processing,
+# software TLS and crypto hot paths.
+# https://clang.llvm.org/docs/CommandGuide/clang.html#cmdoption-Os
+# https://docs.kernel.org/networking/tls.html#creating-a-tls-connection
 APK_HOT_PATHS: Final[tuple[str, ...]] = (
     "net/core/dev.c",
     "net/core/gro.c",
@@ -79,6 +103,10 @@ AES_GCM_GLUE: Final[dict[Arch, str]] = {
 }
 
 
+# Regular arm64 keeps the baseline. Test O3 for selected x86 objects and O2 for Alpine. Measure
+# throughput before changing these profile choices.
+# https://clang.llvm.org/docs/CommandGuide/clang.html#cmdoption-O2
+# https://clang.llvm.org/docs/CommandGuide/clang.html#cmdoption-O3
 def network_cflags(
     arch: Arch, fmt: PackageFormat, bbr_file: str, sources: Collection[str] | None = None
 ) -> dict[str, str]:
@@ -99,6 +127,9 @@ def network_cflags(
     return flags
 
 
+# Require identical source coverage and positive native text sizes. Store signed byte deltas so
+# shrinkage stays visible.
+# https://llvm.org/docs/CommandGuide/llvm-size.html#options
 def network_text_delta(
     baseline: Mapping[str, int], optimized: Mapping[str, int], sources: Mapping[str, str]
 ) -> int:
@@ -110,6 +141,10 @@ def network_text_delta(
     return sum(optimized.values()) - sum(baseline.values())
 
 
+# Check resolved output again when signing. Match the single public TCP registration and exact
+# built-in versus module choices for the boot probes.
+# https://docs.kernel.org/kbuild/kconfig.html#environment-variables
+# https://github.com/torvalds/linux/blob/v7.4/net/ipv4/tcp_cong.c#L93-L116
 def check_config(
     text: str,
     arch: Arch,
@@ -134,6 +169,9 @@ def check_config(
         NET_SCH_PIE="m",
         NET_SCH_FQ_PIE="m",
     )
+    # Check hidden architecture capabilities after dependency resolution. Requesting a hidden
+    # symbol directly would not prove the platform selected it.
+    # https://docs.kernel.org/kbuild/kconfig-language.html#menu-attributes
     extra: dict[str, list[str]] = {
         # The crypto library selects these arch backends internally. Validate the
         # generated configuration instead of setting hidden symbols in a fragment.
@@ -160,6 +198,11 @@ def check_config(
             "MODULE_DECOMPRESS",
         ],
     }
+    # Alpine trades LTO, file-based kexec and optional drivers for size. Server profiles require
+    # signed modules and a file-based crash kernel.
+    # https://github.com/torvalds/linux/blob/v7.4/kernel/module/Kconfig#L346-L398
+    # https://docs.kernel.org/admin-guide/module-signing.html#configuring-module-signing
+    # https://docs.kernel.org/admin-guide/kdump/kdump.html#build-the-system-and-dump-capture-kernels
     if fmt == "apk":
         required["LTO_NONE"] = "y"
     else:
@@ -206,6 +249,10 @@ def check_config(
         for key, value in required.items()
         if cfg.get(key) != value
     ]
+    # Test negative requirements as well as selected features. A new reverse dependency must not
+    # reintroduce GPU modules into the Alpine builds.
+    # https://docs.kernel.org/kbuild/kconfig-language.html#menu-attributes
+    # https://github.com/torvalds/linux/blob/v7.4/drivers/gpu/drm/amd/amdgpu/Kconfig#L3-L37
     available: list[str] = AVAILABLE.copy()
     excluded: list[str] = [*EXCLUDE, "TCP_CONG_BBR3", "DEFAULT_BBR3"]
     if fmt == "apk":
@@ -226,7 +273,11 @@ def check_config(
         available.extend(["I40E", "ICE", "MLX5_CORE", "BNXT", "SCSI_MPT3SAS", "MEGARAID_SAS"])
     problems.extend(f"missing {k}" for k in available if cfg.get(k) not in ("m", "y"))
     problems.extend(f"unwanted {k}" for k in excluded if cfg.get(k) in ("m", "y"))
-    # A branch snapshot may report the same version number as the tagged build.
+    # Use Kbuild's own numeric representation for Clang and LLD. Check compiler revision
+    # separately because snapshot and release numbers can coincide.
+    # https://github.com/torvalds/linux/blob/v7.4/Makefile#L744-L751
+    # https://github.com/torvalds/linux/blob/v7.4/scripts/cc-version.sh#L20-L31
+    # https://github.com/torvalds/linux/blob/v7.4/scripts/ld-version.sh#L12-L23
     validate_llvm(llvm)
     llvm_version: str = llvm["version"]
     if not matches_revision(cfg.get("CC_VERSION_TEXT", ""), llvm):
@@ -248,6 +299,9 @@ def check_config(
     }
 
 
+# Require an entire guest success line and fail on kernel diagnostics even if userspace reached
+# its final marker.
+# https://docs.kernel.org/admin-guide/serial-console.html#linux-serial-console
 def check_guest(log: str, marker: str) -> None:
     if marker not in log.splitlines() or re.search(
         r"KVMNET-FAIL|Kernel panic|BUG:|Out of memory:|Oops:", log
@@ -255,6 +309,9 @@ def check_guest(log: str, marker: str) -> None:
         raise ValueError("Guest boot did not complete cleanly")
 
 
+# Read guest memory fields from the boot sample. MemAvailable estimates memory available for new
+# work and is distinct from MemFree.
+# https://man7.org/linux/man-pages/man5/proc_meminfo.5.html#DESCRIPTION
 def check_boot(log: str, abi: str, name: str) -> dict[str, int]:
     check_guest(log, f"KVMNET-OK {abi} {name}")
     # /proc/meminfo reports KiB. Keep the sample separate from image and package sizes.
@@ -266,6 +323,9 @@ def check_boot(log: str, abi: str, name: str) -> dict[str, int]:
     return sample
 
 
+# Use qemu64 only as a compatibility probe. Require evidence that accelerated instructions were
+# absent so this test cannot pass on the fast path alone.
+# https://www.qemu.org/docs/master/system/qemu-cpu-models.html#other-non-recommended-x86-cpus
 def check_fallback_cpu(log: str) -> None:
     # The single-vCPU guest prints one /proc/cpuinfo flags field.
     rows: list[str] = re.findall(r"^flags[ \t]*:([^\r\n]*)", log, re.M)
@@ -279,6 +339,11 @@ def check_fallback_cpu(log: str) -> None:
         raise ValueError(f"Unexpected fallback CPU flags: {', '.join(sorted(unexpected))}")
 
 
+# Keep raw serial output intact for audit. Strip reset and CSI sequences only while parsing, then
+# apply the same checks to the signed job inputs.
+# https://www.qemu.org/docs/master/system/invocation.html#hxtool-3
+# https://invisible-island.net/xterm/ctlseqs/ctlseqs.html#h2-Controls-beginning-with-ESC
+# https://invisible-island.net/xterm/ctlseqs/ctlseqs.html#h2-Functions-using-CSI-_-ordered-by-the-final-character_s_
 def boot_samples(
     directory: Path, arch: Arch, fmt: PackageFormat, abi: str, name: str
 ) -> dict[str, dict[str, int]]:
@@ -288,12 +353,13 @@ def boot_samples(
     for model in models:
         filename: str = "boot.log" if model == "max" else "boot-qemu64.log"
         log: str = (directory / filename).read_text(errors="replace")
-        # SeaBIOS may prefix the first guest line with a reset (ESC c) and CSI
-        # sequences. Strip display controls only in memory, keeping the raw log.
         log = re.sub(r"\x1b(?:c|\[[0-?]*[ -/]*[@-~])", "", log)
         samples[model] = check_boot(log, abi, name)
         if model == "qemu64":
             check_fallback_cpu(log)
+    # The separate guest proves KFD initialization for the server kernel. Physical GPU execution
+    # still needs a hardware test.
+    # https://github.com/torvalds/linux/blob/v7.4/drivers/gpu/drm/amd/amdkfd/kfd_module.c#L48-L55
     if fmt != "apk":
         log = (directory / "boot-amdgpu.log").read_text(errors="replace")
         check_guest(log, f"KVMNET-KFD {abi}")

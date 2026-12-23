@@ -3,13 +3,21 @@
 import re
 from typing import Final
 
-# Git already merged the rest of each file. Only edit a single diff3 conflict.
+# The diff3 ancestor distinguishes parallel additions from edits of the same field. Multiple
+# conflict regions require manual review.
+# https://git-scm.com/docs/git-config.html#Documentation/git-config.txt-mergeconflictStyle
+# https://git-scm.com/docs/git-apply.html#Documentation/git-apply.txt---3way
 CONFLICT: Final[re.Pattern[bytes]] = re.compile(
     rb"^<<<<<<< ours\n(.*?)^\|\|\|\|\|\|\| base\n(.*?)^=======\n(.*?)^>>>>>>> theirs\n",
     re.M | re.S,
 )
 
 
+# Only the congestion-control registration is public to TCP_CONGESTION. Require one registration
+# and the upstream v3 constant, preserving internal symbols and module version.
+# https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/tcp_bbr3.c#L73-L77
+# https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/tcp_bbr3.c#L2204-L2211
+# https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/tcp_bbr3.c#L2267-L2271
 def bbr_source(source: bytes) -> bytes:
     """Keep the upstream implementation intact except for its public TCP name."""
     data, count = re.subn(rb'^([ \t]*\.name[ \t]*=[ \t]*)"bbr3?"', rb'\1"bbr"', source, flags=re.M)
@@ -20,6 +28,10 @@ def bbr_source(source: bytes) -> bytes:
     return data
 
 
+# Keep Google's v3 help under the original Linux symbol and remove the extra default choice.
+# Refuse unfamiliar layouts or lingering split dependencies.
+# https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/Kconfig#L666-L701
+# https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/Kconfig#L732-L739
 def bbr_config(data: bytes) -> bytes:
     """Keep v3 help under the original choice and preserve unrelated changes."""
     data, blocks = re.subn(
@@ -41,6 +53,10 @@ def bbr_config(data: bytes) -> bytes:
     return data
 
 
+# Remove just the additional object mapping. Preserve the existing native rule and every unrelated
+# object in the Makefile.
+# https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/Makefile#L45-L50
+# https://docs.kernel.org/kbuild/makefiles.html#goal-definitions
 def bbr_makefile(data: bytes) -> bytes:
     data, count = re.subn(
         rb"^obj-\$\(CONFIG_TCP_CONG_BBR3\)[ \t]*\+=[ \t]*tcp_bbr3\.o\n",
@@ -53,6 +69,9 @@ def bbr_makefile(data: bytes) -> bytes:
     return data
 
 
+# Ignore only horizontal whitespace and single-line block comments for matching. Emit original
+# source slices so comments and field boundaries survive.
+# https://git-scm.com/docs/git-config.html#Documentation/git-config.txt-mergeconflictStyle
 def code(data: bytes) -> bytes:
     """Ignore horizontal spacing and one-line C comments only for matching."""
     return re.sub(rb"/\*.*?\*/|[ \t]+", b"", data)
@@ -67,6 +86,10 @@ def resolve_overlap(name: str, data: bytes) -> bytes | None:
     after: bytes = data[conflict.end() :]
     anchor: bytes = code(before.splitlines()[-1]) if before else b""
     merged: bytes
+    # Both branches reset independent TCP state after rcv_ooopack. Preserve Linux's collapse
+    # credit reset and Google's fast ACK reset in that order.
+    # https://github.com/torvalds/linux/blob/v7.4/net/ipv4/tcp.c#L3502-L3510
+    # https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/tcp.c#L3484-L3492
     if name == "net/ipv4/tcp.c" and not base and anchor == b"tp->rcv_ooopack=0;":
         if (
             code(linux) != b"tp->rcv_collapse_credit=0;\n"
@@ -74,6 +97,10 @@ def resolve_overlap(name: str, data: bytes) -> bytes | None:
         ):
             return None
         merged = linux + google
+    # Google extends the recvmsg_inq bitfield while Linux follows it with BPF state. Keep the
+    # upstream field terminator and the entire following Linux block.
+    # https://github.com/torvalds/linux/blob/v7.4/include/linux/tcp.h#L234-L251
+    # https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/include/linux/tcp.h#L232-L239
     elif name == "include/linux/tcp.h" and code(base) == b"recvmsg_inq:1;\n":
         # Extend the bitfield, preserving the complete Linux BPF block verbatim.
         field, _, bpf = linux.partition(b"\n")

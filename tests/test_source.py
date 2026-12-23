@@ -20,6 +20,11 @@ from ci.source import (
     verified_base,
 )
 
+# Model native and split Google layouts with explicit version and registration evidence. Keep the
+# competing Makefile rules visible to ambiguity tests.
+# https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/tcp_bbr3.c#L75
+# https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/tcp_bbr3.c#L2204-L2210
+# https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/Makefile#L45-L50
 V3: Final[str] = '#define BBR_VERSION 3\n.name = "bbr",\ninflight_hi inflight_lo PROBE_UP\n'
 NATIVE: Final[str] = (
     'config TCP_CONG_BBR\n\ttristate "BBR TCP"\n\tdefault n\n\thelp\n\t  BBRv1\n\n'
@@ -35,6 +40,10 @@ BBR_RULE: Final[str] = "obj-$(CONFIG_TCP_CONG_BBR) += tcp_bbr.o\n"
 SPLIT_RULE: Final[str] = "obj-$(CONFIG_TCP_CONG_BBR3) += tcp_bbr3.o\n"
 
 
+# Use a local Git transport with separate object formats. Exercise shallow fetch and history
+# checks without reaching a live remote.
+# https://git-scm.com/docs/git-init.html#Documentation/git-init.txt---object-formatformat
+# https://git-scm.com/docs/git-fetch.html#_options
 class Transplant(unittest.TestCase):
     def setUp(self) -> None:
         self.root: Path = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -65,6 +74,10 @@ class Transplant(unittest.TestCase):
         git(self.root, "bundle", "create", str(archive), ref)
         return str(archive)
 
+    # Construct a network-branch base outside the release first-parent chain. Reject unrelated,
+    # already integrated and unreviewed merge histories.
+    # https://git-scm.com/docs/git-merge-base.html#_description
+    # https://git-scm.com/docs/git-rev-list.html#_commit_limiting
     def test_non_release_base_reachable_through_merged_network_branch(self) -> None:
         # The Google series starts at an ordinary commit on the network branch.
         git(self.root, "checkout", "-q", "-b", "stable", self.base)
@@ -99,6 +112,10 @@ class Transplant(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Review merge"):
                 verified_base(self.root, "HEAD", "7.3.10")
 
+    # Replay a split series on an unpacked release inside a different Git object format. The
+    # resulting patch must refer only to kernel paths.
+    # https://git-scm.com/docs/git-apply.html#_options
+    # https://git-scm.com/docs/git-write-tree.html#_description
     def test_split_series_on_untracked_tarball_in_sha256_checkout(self) -> None:
         config: Path = self.file.with_name("Kconfig")
         makefile: Path = self.file.with_name("Makefile")
@@ -151,6 +168,10 @@ class Transplant(unittest.TestCase):
             NATIVE.replace("BBR TCP", "BBRv3 TCP").replace("BBRv1", "BBRv3"),
         )
 
+    # Preserve both disconnect resets and independent hunks around a reviewed conflict. The replay
+    # must contain the merged result.
+    # https://github.com/torvalds/linux/blob/v7.4/net/ipv4/tcp.c#L3502-L3510
+    # https://git-scm.com/docs/git-config.html#Documentation/git-config.txt-mergeconflictStyle
     def test_colliding_disconnect_resets_survive_patch_replay(self) -> None:
         tcp: Path = self.file.with_name("tcp.c")
         anchor: str = "\ttp->rcv_ooopack = 0;\n"
@@ -187,6 +208,9 @@ class Transplant(unittest.TestCase):
         git(self.root, "apply", str(self.diff))
         self.assertEqual(tcp.read_text(), "new\n" + context + anchor + credit + reset)
 
+    # Retain both Linux state and the new transport fields when changes share a structure. Check
+    # the replayed tree rather than just the merge status.
+    # https://github.com/torvalds/linux/blob/v7.4/include/linux/tcp.h#L234-L251
     def test_linux_74_keeps_bpf_flags_and_roccet_on_patch_replay(self) -> None:
         header: Path = self.root / "include/linux/tcp.h"
         header.parent.mkdir(parents=True)
@@ -226,6 +250,10 @@ class Transplant(unittest.TestCase):
         self.assertEqual(algorithm(self.root), info)
         self.assertIn("CONFIG_TCP_CONG_BBR=y", configure_bbr(self.root, info))
 
+    # Reject competing registration rules or an unrelated TCP edit. Name normalization must not
+    # erase changes outside the reviewed scope.
+    # https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/Makefile#L45-L50
+    # https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/Kconfig#L666-L701
     def test_ambiguous_bbr3_rule_stops_port(self) -> None:
         makefile: Path = self.file.with_name("Makefile")
         bbr: bytes = b"obj-$(CONFIG_TCP_CONG_BBR) += tcp_bbr.o\n"
@@ -253,6 +281,10 @@ class Transplant(unittest.TestCase):
             transplant(self.root, base, tip, self.diff)
         self.assertFalse(self.diff.exists())
 
+    # Compare every file in the selected range with the reviewed port and check that a clean
+    # release accepts the effective patch.
+    # https://git-scm.com/docs/git-diff.html#_options
+    # https://git-scm.com/docs/git-apply.html#_options
     def test_reviewed_port_must_account_for_each_google_file(self) -> None:
         other: Path = self.file.with_name("tcp_input.c")
         other.write_text("upstream\n", newline="\n")
@@ -277,6 +309,9 @@ class Transplant(unittest.TestCase):
         git(self.root, "apply", str(self.diff))
         self.assertEqual(algorithm(self.root), info)
 
+    # Exercise patch application from a nested tree and reject conflicts instead of shipping
+    # partial output.
+    # https://git-scm.com/docs/git-apply.html#_options
     def test_build_replays_artifact_outside_enclosing_checkout(self) -> None:
         src: Path = self.root / "source"
         src.mkdir()
@@ -310,6 +345,10 @@ class Transplant(unittest.TestCase):
             transplant(self.root, self.base, self.tip, self.diff)
         self.assertFalse(self.diff.exists())
 
+    # Require the actual version and registration. Field names and comments alone cannot identify
+    # the implementation.
+    # https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/tcp_bbr3.c#L75
+    # https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/tcp_bbr3.c#L2204-L2210
     def test_registration_does_not_depend_on_private_field_names(self) -> None:
         self.file.write_text('#define BBR_VERSION 3\n.name = "bbr",\n')
         self.assertEqual(algorithm(self.root), {"name": "bbr", "file": "tcp_bbr.c"})
@@ -319,6 +358,10 @@ class Transplant(unittest.TestCase):
         with self.assertRaises(ValueError):
             algorithm(self.root)
 
+    # Require an exact match for split-source wiring and test that native layouts only need a
+    # registration edit.
+    # https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/Makefile#L45-L50
+    # https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/Kconfig#L666-L701
     def test_split_changes_require_review(self) -> None:
         source: Path = self.file.with_name("tcp_bbr3.c")
         self.file.with_name("Kconfig").write_text(NATIVE)
@@ -351,6 +394,10 @@ class Transplant(unittest.TestCase):
         transplant(self.root, self.base, tip, self.diff)
         self.assertEqual(self.file.read_text(), v3)
 
+    # Reject commented version constants and ambiguous Makefile wiring before the positive
+    # split-layout case.
+    # https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/tcp_bbr3.c#L75
+    # https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/Makefile#L45-L50
     def test_commented_version_and_ambiguous_kbuild_are_rejected(self) -> None:
         self.file.write_text("// " + V3)
         with self.assertRaisesRegex(ValueError, "BBR v3"):

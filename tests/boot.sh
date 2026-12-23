@@ -2,6 +2,10 @@
 # Exercise the exact image in software emulation, even on runners without KVM.
 set -eu
 arch=$2
+# Choose the machine and console for each architecture. Test x86 twice so a broad CPU model cannot
+# hide a dependency on AES or AVX.
+# https://www.qemu.org/docs/master/system/invocation.html#hxtool-0
+# https://www.qemu.org/docs/master/system/arm/virt.html#supported-devices
 fallback=qemu64,aes=off,avx=off,avx2=off
 case "$arch" in
     x86_64) machine=q35 console=ttyS0 models='max qemu64' ;;
@@ -9,14 +13,20 @@ case "$arch" in
     *) exit 2 ;;
 esac
 
+# Export the small build stage to a disposable directory and give virtio a scratch disk. No guest
+# write reaches a host block device.
+# https://docs.docker.com/build/exporters/local-tar/#description
+# https://man7.org/linux/man-pages/man1/mktemp.1.html#DESCRIPTION
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 root=$tmp/initramfs
 docker build -f tests/initramfs.Dockerfile --output "$root" tests
 truncate -s 16M "$tmp/disk"
 
-# Direct kernel boot needs a PCI NIC but no PXE option ROM. Keep the same
-# machine and devices for the quick host check and the real boot.
+# Use TCG and a synthetic network device. Direct kernel boot needs neither a host accelerator nor
+# a network boot ROM.
+# https://www.qemu.org/docs/master/system/invocation.html#hxtool-0
+# https://www.qemu.org/docs/master/system/invocation.html#hxtool-5
 qemu() {
     cores=2 cpu=$model
     if [ "$model" = qemu64 ]; then
@@ -29,6 +39,9 @@ qemu() {
         "$@"
 }
 
+# Probe the same machine and guest utilities before an expensive build. Stop on an unsupported
+# model or missing executable.
+# https://www.qemu.org/docs/master/system/invocation.html#hxtool-9
 if [ "$1" = --preflight ]; then
     if [ "$arch" = x86_64 ]; then
         # chroot alone inherits the runner's CPU. Exercise the guest's PID 1
@@ -45,7 +58,9 @@ if [ "$1" = --preflight ]; then
 fi
 
 image=$1 ram=$3 abi=$4 cc=$5 payload=$7 format=$8
-# Resolve the installed kernel's dependencies. Ignore the runner's modprobe rules.
+# Resolve insmod paths in dependency order from the staged tree using its ABI and empty
+# configuration. Keep guest module lists separate for each boot check.
+# https://manpages.debian.org/trixie/kmod/modprobe.8.en.html#OPTIONS
 mkdir "$tmp/kmod.d"
 stage_modules() {
     group=$1
@@ -67,6 +82,10 @@ stage_modules qdisc sch_pie sch_fq_pie
 stage_modules container overlay veth bridge br_netfilter
 printf '%s\n' "$abi" > "$root/abi"
 printf '%s\n' "$cc" > "$root/cc"
+# Build a root-owned newc archive. Make the top-level directory searchable even when the
+# exporter's permissions were private.
+# https://docs.kernel.org/driver-api/early-userspace/buffer-format.html#initramfs-buffer-format
+# https://docs.kernel.org/filesystems/ramfs-rootfs-initramfs.html#what-is-initramfs
 # BuildKit can export a runner-owned 0700 directory. In the guest this
 # becomes /, which must remain traversable after unshare(CLONE_NEWUSER).
 pack_initrd() (
@@ -74,6 +93,10 @@ pack_initrd() (
     chmod 0755 .
     find . -print0 | cpio --null -o -H newc --owner=0:0 --quiet
 ) > "$tmp/initrd"
+# Require both successful QEMU termination and a positive marker from the serial console. A guest
+# fault invalidates a partial log.
+# https://www.qemu.org/docs/master/system/linuxboot.html#direct-linux-boot
+# https://docs.kernel.org/admin-guide/serial-console.html#linux-serial-console
 boot_guest() {
     log=$1 expected=$2 args=$3
     echo "Booting $arch with -cpu $model for $expected"
@@ -85,12 +108,19 @@ boot_guest() {
     grep -Fq "$expected" "$log"
     if grep -Eq 'KVMNET-FAIL|Kernel panic|BUG:|Out of memory:|Oops:' "$log"; then exit 1; fi
 }
+# Keep independent logs for both CPU models. The signer checks their CPU flags and memory evidence
+# separately.
+# https://www.qemu.org/docs/master/system/invocation.html#hxtool-0
 pack_initrd
 for model in $models; do
     log=$6
     if [ "$model" = qemu64 ]; then log=${6%.log}-qemu64.log; fi
     boot_guest "$log" "KVMNET-OK $abi $cc" ""
 done
+# Only the regular profiles ship AMD compute modules. Load them under signature enforcement on a
+# fresh boot to isolate their memory cost.
+# https://docs.kernel.org/admin-guide/module-signing.html#non-valid-signatures-and-unsigned-modules
+# https://github.com/torvalds/linux/blob/v7.4/drivers/gpu/drm/amd/amdkfd/Kconfig#L6-L13
 if [ "$format" != apk ]; then
     stage_modules amdgpu amdgpu
     pack_initrd

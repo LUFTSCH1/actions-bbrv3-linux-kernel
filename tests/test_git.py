@@ -14,6 +14,9 @@ from ci.plan import PreviousRelease, checkout, google_refs, last_release, plan, 
 from ci.source import digest, git, resolve_google
 
 
+# Choose each test repository's storage format explicitly so global Git defaults cannot hide a
+# mixed-format assumption.
+# https://git-scm.com/docs/git-init.html#Documentation/git-init.txt---object-formatformat
 def fixture(path: Path, fmt: str, branch: str) -> str:
     path.mkdir()
     git(path, "init", "-q", "--object-format=" + fmt, "-b", branch)
@@ -33,6 +36,9 @@ def fixture(path: Path, fmt: str, branch: str) -> str:
     return git(path, "rev-parse", "HEAD").strip()
 
 
+# Keep project and upstream object identities independent. Test full IDs across SHA-256 and SHA-1
+# repositories.
+# https://git-scm.com/docs/git-rev-parse.html#Documentation/git-rev-parse.txt---show-object-formatstorageinputoutputcompat
 class GitFormats(unittest.TestCase):
     def test_sha256_project_and_independent_upstream(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -65,6 +71,9 @@ class GitFormats(unittest.TestCase):
                     self.assertEqual(git(work, "rev-parse", "--show-object-format").strip(), fmt)
                     self.assertEqual(git(project, "rev-parse", "HEAD").strip(), commit)
 
+    # Change a build input and a non-build file separately to establish exactly which tracked
+    # blobs trigger a rebuild.
+    # https://git-scm.com/docs/git-ls-files.html#_options
     def test_recipe_tracks_build_inputs_but_ignores_documentation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             project: Path = Path(tmp) / "project"
@@ -94,6 +103,9 @@ class GitFormats(unittest.TestCase):
                     self.assertNotEqual(current, previous, name)
                     previous = current
 
+    # Use deliberately inverted timestamps. Git ancestry must determine the descendant even with
+    # clock skew.
+    # https://git-scm.com/docs/git-merge-base.html#_description
     def test_google_descendant_wins_over_newer_parent_timestamp(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             source: Path = Path(tmp) / "upstream"
@@ -123,6 +135,10 @@ class GitFormats(unittest.TestCase):
             with patch("ci.source.GOOGLE", str(bundle)):
                 self.assertEqual(resolve_google(work, refs), child)
 
+    # Check that release creation targets the complete project ID and that the saved release
+    # marker can be read back.
+    # https://cli.github.com/manual/gh_release_create#options
+    # https://docs.github.com/en/rest/releases/releases#get-the-latest-release
     def test_release_uses_the_full_project_commit(self) -> None:
         project: Checkout = {"commit": "d" * 64, "object_format": "sha256"}
         tip: str = "e" * 40
@@ -173,6 +189,8 @@ class GitFormats(unittest.TestCase):
                 release.main()
             run.assert_called_once()
 
+    # Reject an inconsistent remote object format before a transport operation can start.
+    # https://git-scm.com/docs/git-init.html#Documentation/git-init.txt---object-formatformat
     def test_mixed_object_ids_rejected_before_fetch(self) -> None:
         with self.assertRaisesRegex(ValueError, "mixed"):
             resolve_google(Path("unused"), {"v3": "c" * 40, "other": "e" * 64})

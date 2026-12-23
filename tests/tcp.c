@@ -12,6 +12,10 @@
 
 #define CHECK(expr) do { if ((expr) < 0) { perror(#expr); exit(1); } } while (0)
 
+// Check the exact transfer size and bytes on the connected loopback pair. MSG_WAITALL can still
+// return a short result on error or disconnect.
+// https://man7.org/linux/man-pages/man2/send.2.html#DESCRIPTION
+// https://man7.org/linux/man-pages/man2/recv.2.html#DESCRIPTION
 static void exchange(int peer, int client)
 {
     char sent[4096], received[4096];
@@ -24,6 +28,10 @@ static void exchange(int peer, int client)
     }
 }
 
+// Supply matching test state to the two directions after enabling the TLS ULP. This exercises
+// kernel record processing on an isolated socket pair.
+// https://docs.kernel.org/networking/tls.html#creating-a-tls-connection
+// https://docs.kernel.org/networking/tls.html#sending-tls-application-data
 #ifdef TEST_KTLS
 /* Exercise the kernel record layer on a private loopback pair. No TLS handshake. */
 static void enable_ktls(int peer, int client)
@@ -45,6 +53,9 @@ static void enable_ktls(int peer, int client)
 }
 #endif
 
+// Bind an ephemeral loopback port and exercise each address family independently. No test traffic
+// should leave the guest or host.
+// https://man7.org/linux/man-pages/man7/tcp.7.html#DESCRIPTION
 static void transfer(int family, const char *expected)
 {
     struct sockaddr_storage addr = { .ss_family = family };
@@ -72,6 +83,9 @@ static void transfer(int family, const char *expected)
     CHECK(peer);
     char algorithm[32] = {0};
     socklen_t len = sizeof(algorithm);
+    // Inspect the accepted socket before exchanging data. The namespace default alone cannot
+    // prove which algorithm the connected socket inherited.
+    // https://docs.kernel.org/networking/ip-sysctl.html#tcp-variables
     CHECK(getsockopt(peer, IPPROTO_TCP, TCP_CONGESTION, algorithm, &len));
     if (strcmp(algorithm, expected) != 0) {
         fprintf(stderr, "Unexpected TCP algorithm %s\n", algorithm);
@@ -90,6 +104,9 @@ static void transfer(int family, const char *expected)
     close(server);
 }
 
+// Run both families in the guest. Permit an explicit IPv4-only host probe when loopback has no
+// IPv6 address.
+// https://docs.kernel.org/networking/ip-sysctl.html#tcp-variables
 int main(int argc, char **argv)
 {
     if (argc != 2 && !(argc == 3 && strcmp(argv[2], "--ipv4-only") == 0))

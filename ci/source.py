@@ -17,12 +17,22 @@ from ci.naming import NVIDIA_VERSION
 from ci.plan import GOOGLE, version_key
 from ci.ports import bbr_config, bbr_makefile, bbr_source, resolve_overlap
 
+# Pin kernel.org release principals by primary fingerprint. The mailbox selects a WKD lookup. It
+# does not authorize a new signer.
+# https://www.kernel.org/category/signatures.html#important-fingerprints
+# https://www.kernel.org/category/signatures.html#using-the-web-key-directory
 SIGNERS: Final[dict[str, str]] = {
     "ABAF11C65A2970B130ABE3C479BE3E4300411886": "torvalds",
     "647F28654894E3BD457199BE38DBBDC86092693E": "gregkh",
     "E27E5D8A3403A2EF66873BBCDEA66FF797772CDC": "sashal",
 }
+# Bound the Google history to 128 commits as a review budget. Exhaustion must stop the port.
+# https://git-scm.com/docs/git-log.html#_commit_limiting
 HISTORY_DEPTH: Final[int] = 128
+# Pin the source commit and compressed archive digest. GitHub can regenerate archives, so review
+# changed bytes even for the same tree.
+# https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/README.md#L16-L22
+# https://docs.github.com/en/repositories/working-with-files/using-files/downloading-source-code-archives#stability-of-source-code-archives
 # Keep the compute driver in the reviewed recipe. Its firmware and user space
 # must match the complete driver version, including the patch component.
 NVIDIA_COMMIT: Final[str] = "f6913565e860631c94879f463d0f3e0a7e7da9e2"
@@ -31,8 +41,15 @@ NVIDIA_SOURCE: Final[str] = f"open-gpu-kernel-modules-{NVIDIA_VERSION}.tar.gz"
 NVIDIA_PATCH: Final[Path] = (
     Path(__file__).resolve().parents[1] / "patches/nvidia" / f"uvm-{NVIDIA_VERSION}.patch"
 )
+# Google adds a second implementation. Map it to the existing Linux build target before computing
+# any patch.
+# https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/Makefile#L45-L50
+# https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/tcp_bbr3.c#L2204-L2210
 NATIVE: Final[str] = "net/ipv4/tcp_bbr.c"
 SPLIT: Final[str] = "net/ipv4/tcp_bbr3.c"
+# Our allowlist limits the imported series to networking code and matching headers. Inspect new
+# paths on upstream changes.
+# https://git-scm.com/docs/git-diff.html#_options
 # Exclude upstream documentation, experiments and deployment scripts.
 SOURCE_PATHS: Final[tuple[str, ...]] = ("net/", "include/", "kernel/bpf/", "tools/include/")
 ALLOWED: Final[re.Pattern[str]] = re.compile(
@@ -41,11 +58,18 @@ ALLOWED: Final[re.Pattern[str]] = re.compile(
 )
 
 
+# Stream large inputs and bind the exact compressed bytes. All runners compare these digests
+# before extracting files.
+# https://docs.python.org/3.11/library/hashlib.html#hashlib.file_digest
 def digest(path: Path) -> str:
     with path.open("rb") as handle:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
+# Check the exact reviewed NVIDIA archive digest again at each consumption point. A filename alone
+# cannot attest to its contents.
+# https://docs.github.com/en/repositories/working-with-files/using-files/downloading-source-code-archives#stability-of-source-code-archives
+# https://docs.python.org/3.11/library/hashlib.html#hashlib.file_digest
 def nvidia_archive(directory: Path) -> Path:
     archive: Path = directory / NVIDIA_SOURCE
     if digest(archive) != NVIDIA_SHA256:
@@ -53,11 +77,18 @@ def nvidia_archive(directory: Path) -> Path:
     return archive
 
 
+# Use the upstream archive spelling even for an x.y release. The normalized x.y.0 is only for
+# package versions.
+# https://www.kernel.org/category/releases.html#releases-faq
 def linux_archive(directory: Path, manifest: SourceManifest) -> Path:
     version_key(manifest["linux"])
     return directory / f"linux-{manifest['linux']}.tar.xz"
 
 
+# Keep the same tar, detached signature and effective diff together across all six artifact
+# downloads.
+# https://github.com/actions/upload-artifact/blob/cf430e030ddbb5b0abf93d22962f4752f3646cd9/README.md#L80-L100
+# https://docs.python.org/3.11/library/hashlib.html#hashlib.file_digest
 def source_hashes(archive: Path) -> dict[str, str]:
     """Bind the verified tarball and effective port to the full build matrix."""
     return {
@@ -66,14 +97,22 @@ def source_hashes(archive: Path) -> dict[str, str]:
     }
 
 
+# Run Git without a shell. Decode metadata only, since a patch can carry arbitrary bytes.
+# https://docs.python.org/3.11/library/subprocess.html#subprocess.check_output
 def git_bytes(root: Path | str, *args: str) -> bytes:
     return subprocess.check_output(["git", "-C", str(root), *args])
 
 
+# Decode only commands whose textual output we parse. Keep arbitrary Git object content and patch
+# bytes on the binary path.
+# https://docs.python.org/3.11/library/subprocess.html#subprocess.check_output
 def git(root: Path | str, *args: str) -> str:
     return git_bytes(root, *args).decode("utf-8")
 
 
+# Fetch from the matching kernel.org major directory and require a valid signature over the
+# uncompressed tar.
+# https://www.kernel.org/category/signatures.html#using-gnupg-to-verify-kernel-signatures
 def download(plan: BuildPlan, dest: Path) -> tuple[Path, str]:
     major, _, _ = version_key(plan["linux"])
     name: str = f"linux-{plan['linux']}.tar"
@@ -82,6 +121,9 @@ def download(plan: BuildPlan, dest: Path) -> tuple[Path, str]:
     return dest / (name + ".xz"), signer
 
 
+# Use the mainline history for a final x.y and the stable history for x.y.z tags. Only the signed
+# kernel.org archive supplies build files.
+# https://www.kernel.org/category/releases.html#releases-faq
 def linux_remote(version: str) -> str:
     version_key(version)
     owner: str = "gregkh" if version.count(".") == 2 else "torvalds"
@@ -93,7 +135,10 @@ def linux_history(version: str, since: int, fmt: str) -> set[str]:
     remote: str = linux_remote(version)
     tag: str = f"refs/tags/v{version}"
     cutoff: str = datetime.fromtimestamp(since, timezone.utc).isoformat()
-    # Keep this shallow boundary separate from Google's. No trees or blobs needed.
+    # Keep independent shallow boundaries. A tree-less fetch still provides commit parents,
+    # including merged branches on the Linux side.
+    # https://git-scm.com/docs/git-fetch.html#_options
+    # https://git-scm.com/docs/git-init.html#Documentation/git-init.txt---object-formatformat
     with tempfile.TemporaryDirectory() as db:
         git(db, "init", "-q", "--bare", f"--object-format={fmt}")
         git(db, "remote", "add", "linux", remote)
@@ -106,6 +151,10 @@ def linux_history(version: str, since: int, fmt: str) -> set[str]:
             "linux",
             f"{tag}:{tag}",
         )
+        # Peel annotated Linux tags to a commit and walk all reachable parents. A networking
+        # change can enter Linux through a merge.
+        # https://git-scm.com/docs/git-rev-parse.html#SPECIFYING_REVISIONS
+        # https://git-scm.com/docs/git-rev-list.html#_description
         commit: str = git(db, "rev-parse", tag + "^{commit}").strip()
         print(f"Linux history: {remote} {tag} {commit}", flush=True)
         return set(git(db, "rev-list", commit).splitlines())
@@ -113,6 +162,10 @@ def linux_history(version: str, since: int, fmt: str) -> set[str]:
 
 def verified_base(root: Path, tip: str, version: str) -> str:
     """Find the newest Google first-parent commit already in the target Linux tree."""
+    # Restrict the Google side to its first-parent chain. Reject intervening merges so no
+    # unreviewed side branch enters the port. The seven-day cushion only widens the fetch window.
+    # https://git-scm.com/docs/git-log.html#_commit_limiting
+    # https://git-scm.com/docs/pretty-formats.html#_pretty_formats
     log: str = git(root, "log", "--first-parent", f"-{HISTORY_DEPTH}", "--format=%H %ct %P", tip)
     chain: list[list[str]] = [line.split() for line in log.splitlines()]
     # Allow for timestamp skew at merges. Fail closed if the histories do not meet.
@@ -133,6 +186,10 @@ def verified_base(root: Path, tip: str, version: str) -> str:
 
 
 def resolve_google(root: Path, heads: Mapping[str, str]) -> str:
+    # Google and Linux must agree on commit IDs. A nested Git database must use their object
+    # format even when the workflow checkout uses a different one.
+    # https://git-scm.com/docs/git-init.html#Documentation/git-init.txt---object-formatformat
+    # https://git-scm.com/docs/git-fetch.html#_options
     ids: list[str] = list(dict.fromkeys(heads.values()))
     # google_refs parsed the object IDs. The Google object database is
     # independent of the outer checkout, but all its refs must share a format.
@@ -144,6 +201,9 @@ def resolve_google(root: Path, heads: Mapping[str, str]) -> str:
     git(
         root, "fetch", "--no-tags", "--filter=blob:none", f"--depth={HISTORY_DEPTH}", "origin", *ids
     )
+    # Independent tips have no reachable descendant among the candidates. Only use commit time as
+    # a tie-break for unrelated candidates.
+    # https://git-scm.com/docs/git-merge-base.html#Documentation/git-merge-base.txt---independent
     # Prefer a known descendant even if its committer clock went backwards.
     tips: set[str] = set(git(root, "merge-base", "--independent", *ids).splitlines())
     return max(
@@ -152,6 +212,9 @@ def resolve_google(root: Path, heads: Mapping[str, str]) -> str:
     )
 
 
+# Disable rename detection to check both sides against the allowlist. Reject a series that
+# contains no implementation change.
+# https://git-scm.com/docs/git-diff.html#_options
 def changed_paths(root: Path, base: str, tip: str) -> list[str]:
     names: str = git(root, "diff", "--no-renames", "--name-only", base, tip, "--", *SOURCE_PATHS)
     paths: list[str] = names.splitlines()
@@ -162,6 +225,11 @@ def changed_paths(root: Path, base: str, tip: str) -> list[str]:
     return paths
 
 
+# A separate GIT_INDEX_FILE lets read-tree seed the complete input tree. Replace only specified
+# entries and write an unreferenced tree, preserving upstream refs and the real index.
+# https://git-scm.com/docs/git-read-tree.html#_description
+# https://git-scm.com/docs/git-update-index.html#_using_cacheinfo_or_info_only
+# https://git-scm.com/docs/git-write-tree.html#_description
 def overlay(root: Path, tree: str, files: Mapping[str, bytes | None]) -> str:
     """Write an unreferenced tree without changing the checkout or its index."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -175,6 +243,10 @@ def overlay(root: Path, tree: str, files: Mapping[str, bytes | None]) -> str:
             )
 
         index("read-tree", tree)
+        # Store raw blobs without worktree conversion. The overlaid C and Kbuild files use the
+        # regular non-executable Git mode.
+        # https://git-scm.com/docs/git-hash-object.html#_options
+        # https://git-scm.com/docs/git-update-index.html#_using_cacheinfo_or_info_only
         for name, content in files.items():
             if content is None:
                 index("update-index", "--force-remove", "--", name)
@@ -184,6 +256,10 @@ def overlay(root: Path, tree: str, files: Mapping[str, bytes | None]) -> str:
         return index("write-tree")
 
 
+# Accept a single native source or Google's complete split implementation. A mixed layout needs
+# review before choosing which source would be discarded.
+# https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/Kconfig#L666-L700
+# https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/Makefile#L47-L48
 def native_series(root: Path, base: str, tip: str) -> tuple[str, str]:
     """Translate the Google inputs before Git compares them with stable Linux."""
     paths: list[str] = changed_paths(root, base, tip)
@@ -198,8 +274,10 @@ def native_series(root: Path, base: str, tip: str) -> tuple[str, str]:
     makefile: str = "net/ipv4/Makefile"
     if config not in paths or makefile not in paths or git(root, "ls-tree", base, "--", SPLIT):
         raise ValueError("Review split BBR build rules")
-    # A split series supplies a whole implementation. Use the verified
-    # tarball's v1 file as its preimage, even if Google forked an older v1.
+    # Use the verified target's v1 blob as the preimage for this complete replacement. Other TCP
+    # files still use the real Google base for three-way merging.
+    # https://git-scm.com/docs/git-apply.html#Documentation/git-apply.txt---3way
+    # https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/tcp_bbr3.c#L73-L77
     files: dict[str, bytes | None] = {
         NATIVE: bbr_source(git_bytes(root, "show", f"{tip}:{SPLIT}")),
         SPLIT: None,
@@ -209,6 +287,10 @@ def native_series(root: Path, base: str, tip: str) -> tuple[str, str]:
     return overlay(root, base, {NATIVE: (root / NATIVE).read_bytes()}), overlay(root, tip, files)
 
 
+# Three-way application records unresolved index stages. diff3 preserves the base for the two
+# narrowly checked TCP overlaps. Propagate non-conflict failures.
+# https://git-scm.com/docs/git-apply.html#Documentation/git-apply.txt---3way
+# https://git-scm.com/docs/git-config.html#Documentation/git-config.txt-mergeconflictStyle
 def apply_google(root: Path, patch: bytes) -> None:
     """Use Git for all hunks, including clean edits in a conflicted file."""
     result: subprocess.CompletedProcess[bytes] = subprocess.run(
@@ -230,19 +312,26 @@ def apply_google(root: Path, patch: bytes) -> None:
     git(root, "add", "--", *conflicts)
 
 
+# Snapshot touched stable files before applying either the automatic diff or a reviewed
+# series-and-commit replacement. Both paths must pass the same scope checks.
+# https://git-scm.com/docs/git-write-tree.html#_description
+# https://git-scm.com/docs/git-apply.html#_options
 def transplant(root: Path, base: str, tip: str, output: Path, port: Path | None = None) -> BBR:
     base, tip = native_series(root, base, tip)
     paths: list[str] = changed_paths(root, base, tip)
     git(root, "add", "-f", "--", *(p for p in paths if (root / p).is_file()))
     original: str = git(root, "write-tree").strip()
     if port and port.is_file():
-        # Reviewed replacement diff, scoped to one series AND Google SHA.
         git(root, "apply", "--index", str(port.resolve()))
     else:
         patch: bytes = git_bytes(
             root, "diff", "--no-renames", "--full-index", base, tip, "--", *paths
         )
         apply_google(root, patch)
+    # Compare the staged result with that snapshot. Reject extra paths, omitted changes and
+    # display-only text conversions before exporting a replayable binary patch.
+    # https://git-scm.com/docs/git-diff.html#_description
+    # https://git-scm.com/docs/diff-options.html#Documentation/diff-options.txt---full-index
     bbr: BBR = algorithm(root)
     staged: tuple[str, ...] = ("diff", "--cached", "--no-renames", "--no-ext-diff", "--no-textconv")
     actual: set[str] = set(git(root, *staged, "--name-only", original).splitlines())
@@ -261,6 +350,10 @@ def transplant(root: Path, base: str, tip: str, output: Path, port: Path | None 
     return bbr
 
 
+# Check the effective code after conflict resolution. A second source or any remaining
+# registration rewrite would make the public TCP ABI ambiguous.
+# https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/tcp_bbr3.c#L2204-L2210
+# https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/tcp_bbr3.c#L2267-L2271
 def algorithm(root: Path) -> BBR:
     source: Path = root / NATIVE
     if not source.is_file() or (root / SPLIT).exists():
@@ -271,6 +364,10 @@ def algorithm(root: Path) -> BBR:
     return {"file": source.name, "name": "bbr"}
 
 
+# Build the common source bundle once. Reject an unexpected NVIDIA archive before touching the
+# source checkout.
+# https://docs.github.com/en/repositories/working-with-files/using-files/downloading-source-code-archives#stability-of-source-code-archives
+# https://curl.se/docs/manpage.html#--proto
 def main() -> None:
     plan: BuildPlan = json.loads(Path("work/plan.json").read_text())
     target: Path = Path("out/source")
@@ -297,6 +394,10 @@ def main() -> None:
     tip: str = resolve_google(tree, plan["google"])
     print("Selected Google BBR tip:", tip, flush=True)
     base: str = verified_base(tree, tip, plan["linux"])
+    # Scope manual ports by Linux series and the exact Google tip. Record original commit IDs plus
+    # the digest of what the builders actually apply.
+    # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idoutputs
+    # https://docs.python.org/3.11/library/hashlib.html#hashlib.file_digest
     series: str = ".".join(plan["version"].split(".")[:2])
     port: Path = Path("patches") / series / f"{tip}.patch"
     diff: Path = target / "bbr.patch"

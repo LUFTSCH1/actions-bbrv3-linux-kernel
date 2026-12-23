@@ -9,6 +9,10 @@ from ci import nvidia
 from ci.naming import NVIDIA_VERSION
 
 
+# Model an external-module build against the target tree. Keep the selected compiler and generated
+# ABI metadata consistent.
+# https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/kernel-open/Makefile#L21-L67
+# https://docs.kernel.org/kbuild/modules.html#module-versioning
 class ComputeModules(unittest.TestCase):
     def setUp(self) -> None:
         self.directory: Path = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -43,6 +47,9 @@ class ComputeModules(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "compiler"):
                 nvidia.check_compiler(self.directory, Path("tools"))
 
+    # Check the resource manager build separately from module compilation so unsupported target
+    # features cannot enter the fallback path.
+    # https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/Makefile#L10-L44
     def test_resource_manager_inherits_the_architecture_branch_protections(self) -> None:
         record: Path = self.directory / "net/sched/.sch_pie.o.cmd"
         record.parent.mkdir(parents=True)
@@ -60,6 +67,9 @@ class ComputeModules(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, key):
                     nvidia.resource_flags(self.directory)
 
+    # Permit only signed compute modules in the payload. Never post-process the signed bytes.
+    # https://github.com/torvalds/linux/blob/v7.4/scripts/Makefile.modinst#L99-L110
+    # https://docs.kernel.org/admin-guide/module-signing.html#signed-modules-and-stripping
     def test_only_the_signed_compute_pair_is_accepted(self) -> None:
         nvidia.verify(self.directory, self.reference, self.abi)
         for name, field, value in (

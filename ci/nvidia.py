@@ -13,10 +13,16 @@ from ci.source import NVIDIA_COMMIT, NVIDIA_PATCH, nvidia_archive
 MODULES: Final[tuple[str, ...]] = ("nvidia", "nvidia-uvm")
 
 
+# Read fields from the exact staged file to avoid resolving modules for the running host.
+# https://manpages.debian.org/trixie/kmod/modinfo.8.en.html#OPTIONS
 def field(module: Path, name: str) -> str:
     return subprocess.check_output(["modinfo", "-F", name, module], text=True).strip()
 
 
+# NVIDIA requires a matching toolchain. Its GCC compatibility probe can disagree for Clang, so
+# require equality with the full saved compiler banner before bypassing that probe.
+# https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/kernel-open/conftest.sh#L5923-L5988
+# https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/README.md#L66-L73
 def check_compiler(tree: Path, tools: Path) -> None:
     # NVIDIA's GCC probe compares __GNUC__ with the Clang release number.
     # Compare the full Clang identification that Kbuild saved instead.
@@ -26,12 +32,21 @@ def check_compiler(tree: Path, tools: Path) -> None:
         raise ValueError("NVIDIA compiler differs from the kernel compiler")
 
 
+# The resource manager bypasses Kbuild. Use a regular module's actual command to transfer only
+# required hardening switches. Copying include paths or ThinLTO flags here would change its build
+# contract.
+# https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/Makefile#L10-L44
+# https://github.com/torvalds/linux/blob/v7.4/scripts/Kbuild.include#L165-L207
 def resource_flags(tree: Path) -> list[str]:
     # The resource manager is linked into nvidia.ko but built outside Kbuild.
     # Match a real kernel module without copying LTO, include or tracing flags.
     record: Path = tree / "net/sched/.sch_pie.o.cmd"
     with record.open() as stream:
         command: list[str] = stream.readline().partition(";")[0].split()
+    # For x86 require the mitigations selected in the final config to appear in the reference
+    # command. A missing compiler switch is a build failure.
+    # https://github.com/torvalds/linux/blob/v7.4/arch/x86/Makefile#L15-L31
+    # https://github.com/torvalds/linux/blob/v7.4/arch/x86/Makefile#L217-L236
     x86: dict[str, str] = {
         "MITIGATION_RETPOLINE": "-mretpoline-external-thunk",
         "MITIGATION_RETHUNK": "-mfunction-return=thunk-extern",
@@ -42,6 +57,9 @@ def resource_flags(tree: Path) -> list[str]:
     for key, flag in x86.items():
         if f"CONFIG_{key}=y" in config and flag not in command:
             raise ValueError(f"Missing Kbuild flag for {key}")
+    # The arm64 compiler may encode BTI and return-address signing together in one
+    # branch-protection option. Preserve the complete option.
+    # https://github.com/torvalds/linux/blob/v7.4/arch/arm64/Makefile#L76-L98
     arm: str = next((a for a in command if a.startswith("-mbranch-protection=")), "")
     modes: list[str] = arm.partition("=")[2].split("+")
     for key, mode in (("ARM64_BTI_KERNEL", "bti"), ("ARM64_PTR_AUTH_KERNEL", "pac-ret")):
@@ -57,6 +75,10 @@ def resource_flags(tree: Path) -> list[str]:
     return [arg for arg in command if arg in allowed]
 
 
+# Reject missing or extra drivers. Compare vermagic and key ID with an in-tree module before
+# independently verifying the installed bytes.
+# https://github.com/torvalds/linux/blob/v7.4/include/linux/vermagic.h#L10-L45
+# https://docs.kernel.org/admin-guide/module-signing.html#signed-modules-and-stripping
 def verify(directory: Path, reference: Path, abi: str) -> None:
     if {p.name for p in directory.iterdir()} != {f"{name}.ko" for name in MODULES}:
         raise ValueError("Unexpected NVIDIA module set")
@@ -80,6 +102,10 @@ def verify(directory: Path, reference: Path, abi: str) -> None:
         raise ValueError("Missing NVIDIA UVM dependency")
 
 
+# Build against the full kernel output and its symbol CRCs. Apply our reviewed UVM fix only to the
+# exact driver archive it targets.
+# https://docs.kernel.org/kbuild/modules.html#module-versioning
+# https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/kernel-open/nvidia-uvm/uvm_devmem.h#L192-L249
 def build(source: Path, tree: Path, root: Path, abi: str, env: dict[str, str]) -> NvidiaModules:
     archive: Path = nvidia_archive(source)
     if not (tree / "Module.symvers").stat().st_size:
@@ -93,6 +119,10 @@ def build(source: Path, tree: Path, root: Path, abi: str, env: dict[str, str]) -
         env={**env, "GIT_CEILING_DIRECTORIES": str(driver.parent.resolve())},
         check=True,
     )
+    # Limit IGNORE_CC_MISMATCH to this driver subprocess environment after the exact Clang check.
+    # Pass the matching linker and inspection tools explicitly.
+    # https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/kernel-open/conftest.sh#L5923-L5988
+    # https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/README.md#L66-L73
     tools: Path = Path(env["LLVM"])
     check_compiler(tree, tools)
     env = {**env, "IGNORE_CC_MISMATCH": "1"}
@@ -103,8 +133,10 @@ def build(source: Path, tree: Path, root: Path, abi: str, env: dict[str, str]) -
         f"LD={tools}/ld.lld",
         f"OBJDUMP={tools}/llvm-objdump",
     ]
-    # The default top-level target also builds the display engine. Build the
-    # OS-independent resource manager, then use NVIDIA's Kbuild entry point.
+    # Build only the compute resource manager and the requested interfaces. Headless training does
+    # not require the display engine.
+    # https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/Makefile#L10-L44
+    # https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/kernel-open/Makefile#L104-L126
     extra: str = " ".join(resource_flags(tree))
     subprocess.run(
         [*make, f"EXTRA_CFLAGS={extra}", "kernel-open/nvidia/nv-kernel.o_binary"],
@@ -112,6 +144,10 @@ def build(source: Path, tree: Path, root: Path, abi: str, env: dict[str, str]) -
         env=env,
         check=True,
     )
+    # Give NVIDIA separate source and output paths when Kbuild used O=. The target ABI must never
+    # default to the CI host.
+    # https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/kernel-open/Makefile#L21-L67
+    # https://docs.kernel.org/kbuild/modules.html#building-external-modules
     # An out-of-tree kernel build has a source symlink in its output directory.
     kernel: Path = tree / "source" if (tree / "source").is_symlink() else tree
     interface: list[str] = [
@@ -124,6 +160,10 @@ def build(source: Path, tree: Path, root: Path, abi: str, env: dict[str, str]) -
         "NV_KERNEL_MODULES=" + " ".join(MODULES),
     ]
     subprocess.run([*interface, "modules"], env=env, check=True)
+    # Stage in updates/nvidia using Kbuild's own strip and signing order. Index at install time
+    # when the matching base and DRM packages are present.
+    # https://docs.kernel.org/kbuild/modules.html#install-mod-dir
+    # https://github.com/torvalds/linux/blob/v7.4/scripts/Makefile.modinst#L99-L125
     target: Path = root.parent / "nvidia"
     subprocess.run(
         [
@@ -137,6 +177,10 @@ def build(source: Path, tree: Path, root: Path, abi: str, env: dict[str, str]) -
         env=env,
         check=True,
     )
+    # External-module signing errors can be nonfatal to make. Require a valid detached signature
+    # on every delivered object.
+    # https://github.com/torvalds/linux/blob/v7.4/scripts/Makefile.modinst#L99-L110
+    # https://docs.openssl.org/3.5/man1/openssl-cms/#verification-options
     modules: Path = Path("lib/modules") / abi
     installed: Path = target / modules / "updates/nvidia"
     verify(installed, root / modules / "kernel/net/sched/sch_pie.ko", abi)

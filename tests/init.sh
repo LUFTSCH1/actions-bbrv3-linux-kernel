@@ -2,7 +2,10 @@
 set -eu
 export PATH=/bin
 
-# ash can prefer the BusyBox tc applet over an executable found in PATH.
+# Require iproute2 and check the native executables in preflight. Explicit paths bypass built-in
+# applets with fewer options.
+# https://github.com/mirror/busybox/blob/371fe9f71d445d18be28c82a2a6d82115c8af19d/shell/Config.src#L118-L132
+# https://man7.org/linux/man-pages/man8/tc.8.html#DESCRIPTION
 tc=/bin/tc
 if [ "${1-}" = --check-tools ]; then
     version=$("$tc" -V 2>&1)
@@ -14,24 +17,40 @@ if [ "${1-}" = --check-tools ]; then
     exit 0
 fi
 
+# Only guest PID 1 may mount filesystems and power off. Turn a failed stage into a serial error
+# marker before shutdown.
+# https://docs.kernel.org/filesystems/ramfs-rootfs-initramfs.html#what-is-initramfs
+# https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#trap
 [ "$$" -eq 1 ] || { echo "Run only as the test guest's init" >&2; exit 1; }
 stage=mount
-# A failed assertion must stop the test without killing PID 1.
 trap 'echo "KVMNET-FAIL stage=$stage status=$?" >&2; poweroff -f' EXIT
+# Mount devtmpfs before opening the console. Use guest procfs and sysfs for the remaining runtime
+# checks.
+# https://docs.kernel.org/admin-guide/serial-console.html#linux-serial-console
+# https://github.com/torvalds/linux/blob/v7.4/drivers/base/Kconfig#L31-L48
 busybox mount -t devtmpfs devtmpfs /dev
 exec </dev/console >/dev/console 2>&1
 busybox mount -t proc proc /proc
 busybox mount -t sysfs sysfs /sys
 ln -sf /proc/self/fd/0 /dev/stdin
+# Distinguish the algorithm version from its registered name. Require version 3, then exercise the
+# same sysctl round trip an administrator uses.
+# https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/tcp_bbr3.c#L75
+# https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/tcp_bbr3.c#L2207
+# https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/tcp_bbr3.c#L2271
+# https://docs.kernel.org/networking/ip-sysctl.html#tcp-variables
 stage=kernel
 test "$(uname -r)" = "$(cat /abi)"
 test "$(cat /cc)" = bbr
 test "$(cat /sys/module/tcp_bbr/version)" = 3
 test "$(cat /proc/sys/net/ipv4/tcp_congestion_control)" = bbr
-# Exercise a distribution sysctl that switches back to BBR by its Linux name.
 echo cubic > /proc/sys/net/ipv4/tcp_congestion_control
 echo bbr > /proc/sys/net/ipv4/tcp_congestion_control
 test "$(cat /proc/sys/net/ipv4/tcp_congestion_control)" = bbr
+# Check the compiled qdisc choice before replacing any queue. Capture the x86 flags from this boot
+# for the fallback CPU test.
+# https://docs.kernel.org/admin-guide/sysctl/net.html#default-qdisc
+# https://github.com/torvalds/linux/blob/v7.4/lib/Kconfig.debug#L398-L409
 test "$(cat /proc/sys/net/core/default_qdisc)" = fq
 test -e /sys/kernel/btf/vmlinux
 if [ "$(uname -m)" = x86_64 ]; then
@@ -39,8 +58,11 @@ if [ "$(uname -m)" = x86_64 ]; then
     printf '\n'
     grep -m 1 '^flags' /proc/cpuinfo
 fi
+# Probe crash interfaces without reserving memory or loading a crash kernel. Only the regular
+# profiles expose them.
+# https://docs.kernel.org/admin-guide/kdump/kdump.html#system-kernel-config-options
+# https://docs.kernel.org/admin-guide/kdump/kdump.html#crashkernel-syntax
 stage=kdump
-# QEMU boots without a crashkernel reservation or a preloaded capture image.
 case "$(cat /abi)" in
     *-kvmnet) test ! -e /sys/kernel/kexec/crash_size ;;
     *)
@@ -48,6 +70,11 @@ case "$(cat /abi)" in
         test "$(cat /sys/kernel/kexec/crash_loaded)" = 0
         ;;
 esac
+# Allow bounded device initialization time. Require the expected disk, NIC and tunnel interface in
+# the guest.
+# https://github.com/torvalds/linux/blob/v7.4/drivers/block/Kconfig#L307-L313
+# https://github.com/torvalds/linux/blob/v7.4/drivers/net/Kconfig#L443-L451
+# https://github.com/torvalds/linux/blob/v7.4/drivers/net/Kconfig#L391-L413
 stage=virtio
 for _ in 1 2 3 4 5; do
     if [ -b /dev/vda ] && [ -d /sys/class/net/eth0 ]; then break; fi
@@ -56,6 +83,10 @@ done
 test -b /dev/vda
 test -d /sys/class/net/eth0
 test -c /dev/net/tun
+# Load dependencies in the order computed on the host. Inflate Alpine modules in guest memory when
+# userspace lacks the decoder.
+# https://github.com/torvalds/linux/blob/v7.4/kernel/module/Kconfig#L362-L366
+# https://github.com/torvalds/linux/blob/v7.4/kernel/module/Kconfig#L368-L372
 # Debian's kmod can be built without zlib. Unpack the Alpine copy in RAM.
 load_modules() {
     while read -r mod; do
@@ -67,7 +98,11 @@ load_modules() {
     done < "/$1.modules"
 }
 
-# KFD registers its character device even without an AMD PCI device.
+# Exercise KFD registration and module signature enforcement on a separate boot. This checks
+# initialization without claiming GPU execution.
+# https://github.com/torvalds/linux/blob/v7.4/drivers/gpu/drm/amd/amdkfd/Kconfig#L6-L13
+# https://docs.kernel.org/admin-guide/module-signing.html#non-valid-signatures-and-unsigned-modules
+# https://github.com/torvalds/linux/blob/v7.4/drivers/gpu/drm/amd/amdkfd/kfd_chardev.c#L154-L169
 if [ -s /amdgpu.modules ]; then
     stage=amdgpu
     test "$(cat /sys/module/module/parameters/sig_enforce)" = Y
@@ -81,6 +116,10 @@ if [ -s /amdgpu.modules ]; then
     exit 0
 fi
 
+# Run the transport probe on guest loopback. Report registered GCM implementations without
+# depending on architecture-specific driver names.
+# https://docs.kernel.org/networking/tls.html#creating-a-tls-connection
+# https://man7.org/linux/man-pages/man7/tcp.7.html#DESCRIPTION
 stage=tcp
 ip link set lo up
 load_modules tls
@@ -90,6 +129,9 @@ busybox awk '
     $1 == "name" { gcm = ($3 == "gcm(aes)") }
     gcm && $1 == "driver" { print "AES-GCM driver:", $3 }
 ' /proc/crypto
+# Check the actual root scheduler after replacement separately from the namespace default.
+# https://man7.org/linux/man-pages/man8/tc-fq.8.html#DESCRIPTION
+# https://docs.kernel.org/admin-guide/sysctl/net.html#default-qdisc
 stage=fq
 ip link set eth0 up
 ip -6 addr add 2001:db8::1/64 dev eth0
@@ -97,6 +139,9 @@ ip -6 addr add 2001:db8::1/64 dev eth0
 queues=$("$tc" qdisc show dev eth0)
 printf '%s\n' "$queues"
 printf '%s\n' "$queues" | grep -Eq '^qdisc fq [^ ]+ root( |$)'
+# Load an inet ruleset with a flowtable and translation hooks. Parsing alone would not exercise
+# registration in the kernel.
+# https://docs.kernel.org/networking/nf_flowtable.html#example-configuration
 stage=nftables
 /bin/nft -f - <<'RULES'
 table inet relay {
@@ -118,22 +163,31 @@ table inet relay {
 }
 RULES
 /bin/nft -n list ruleset
+# Take the baseline sample before loading optional schedulers. Exercise the modular queue only
+# after recording memory usage.
+# https://man7.org/linux/man-pages/man5/proc_meminfo.5.html#DESCRIPTION
+# https://github.com/torvalds/linux/blob/v7.4/net/sched/Kconfig#L334-L345
 stage=memory
 grep -E '^(MemTotal|MemAvailable|Slab|SUnreclaim|KernelStack|PageTables|Percpu):' /proc/meminfo
-# Keep the default fq memory sample independent of optional schedulers.
 stage=modules
 load_modules qdisc
 "$tc" qdisc replace dev eth0 root fq_pie
 "$tc" qdisc show dev eth0
 
+# Exercise a user namespace with root mapping before staging the container networking stack.
+# https://man7.org/linux/man-pages/man1/unshare.1.html#OPTIONS
+# https://github.com/torvalds/linux/blob/v7.4/init/Kconfig#L1243-L1255
 stage=userns
 busybox unshare -Ur /bin/busybox true
 stage=container-modules
 load_modules container
+# Enable controllers at the parent. Check the child interface and round-trip a writable weight to
+# catch missing controller support.
+# https://docs.kernel.org/admin-guide/cgroup-v2.html#controlling-controllers
+# https://docs.kernel.org/admin-guide/cgroup-v2.html#io-interface-files
 stage=cgroup
 mount -t cgroup2 none /sys/fs/cgroup
 echo "+cpu +cpuset +memory +io +pids" > /sys/fs/cgroup/cgroup.subtree_control
-# Some controllers expose limits only on child cgroups.
 controls=/sys/fs/cgroup/controls
 busybox mkdir "$controls"
 test -f "$controls/memory.swap.max"
@@ -142,20 +196,31 @@ echo 200 > "$controls/io.weight"
 grep -qx 'default 200' "$controls/io.weight"
 busybox rmdir "$controls"
 
+# Put work and upper directories on the same filesystem and keep an independent lower file for the
+# copy-up check.
+# https://docs.kernel.org/filesystems/overlayfs.html#upper-and-lower
 stage=overlay
-# Keep the writable layer and the lower tree on the same tmpfs.
 mount -t tmpfs tmpfs /tmp
 cd /tmp
 busybox mkdir -p lower/bin upper work rootfs
 busybox cp /bin/busybox lower/bin/
 echo original > lower/probe
 mount -t overlay overlay -o lowerdir=lower,upperdir=upper,workdir=work rootfs
+# Expose the supplied oci.json as the bundle config. A real runc process writes through the
+# overlay, leaving the lower file unchanged.
+# https://github.com/opencontainers/runtime-spec/blob/v1.2.1/config.md#L27-L45
+# https://github.com/opencontainers/runtime-spec/blob/v1.2.1/config.md#L237-L255
+# https://github.com/opencontainers/runtime-spec/blob/v1.2.1/config-linux.md#L20-L43
 ln -s /oci.json config.json
 stage=oci
 /bin/runc --root /run/runc run probe
 test "$(cat upper/probe)" = written
 test "$(cat lower/probe)" = original
 
+# Place one veth endpoint in a new namespace. A local ping checks forwarding through the bridge
+# without external traffic.
+# https://man7.org/linux/man-pages/man4/veth.4.html#DESCRIPTION
+# https://man7.org/linux/man-pages/man8/ip-netns.8.html#DESCRIPTION
 stage=bridge
 /bin/ip link add br0 type bridge
 /bin/ip link add parent type veth peer name peer0
@@ -170,6 +235,9 @@ stage=bridge
 /bin/ip netns exec probe busybox ping -c 1 -W 5 192.0.2.1
 echo "OCI, OverlayFS, cgroup v2 and bridge verified"
 
+# Clear the failure trap only after all checks. Emit a marker containing both expected kernel
+# properties before powering off.
+# https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#trap
 trap - EXIT
 echo "KVMNET-OK $(uname -r) $(cat /cc)"
 poweroff -f

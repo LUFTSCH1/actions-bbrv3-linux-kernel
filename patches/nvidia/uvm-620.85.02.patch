@@ -1,4 +1,8 @@
 SPDX-License-Identifier: MIT
+# Both upstream setters may receive an existing coherent record. Initialize the local pointer
+# before the allocation test and keep the peer field intact.
+# https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/kernel-open/nvidia-uvm/uvm_devmem.h#L189-L216
+# https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/kernel-open/nvidia-uvm/uvm_devmem.h#L220-L255
 UVM stores the GPU chunk and P2P mapping in one coherent-page record.
 Reuse the existing record when setting the second field. Otherwise both
 setters can use an uninitialized pointer after skipping allocation.

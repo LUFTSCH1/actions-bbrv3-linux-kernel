@@ -15,6 +15,10 @@ from ci.kernel_org import signed_tar
 from ci.models import LLVM, BuildPlan, Plan
 from ci.plan import PreviousRelease
 
+# Use synthetic future versions so this suite tests provider contracts without tracking the moving
+# latest release.
+# https://docs.github.com/en/rest/releases/releases#get-the-latest-release
+# https://manpages.debian.org/trixie/dpkg-dev/deb-version.7.en.html#DESCRIPTION
 RELEASE: Final[dict[str, object]] = {
     "tag_name": "llvmorg-24.1.0",
     "draft": False,
@@ -36,6 +40,8 @@ ARCHIVE: Final[LLVM] = {
 }
 
 
+# Model complete and missing architecture entries from a signed checksum list.
+# https://www.kernel.org/category/signatures.html#kernel-org-checksum-autosigner-and-sha256sums-asc
 def sums(arm: bool = True) -> str:
     entries: str = "a" * 64 + "  llvm-24.1.0-x86_64.tar.xz\n"
     if arm:
@@ -47,6 +53,9 @@ def sums(arm: bool = True) -> str:
     )
 
 
+# Represent APT metadata as field paragraphs so corrupt or incomplete versions can be tested
+# without a native package repository.
+# https://www.debian.org/doc/debian-policy/ch-controlfields.html#syntax-of-control-files
 def index(
     arch: str, package: str = PACKAGE, tools: tuple[str, ...] = ("clang", "lld", "llvm")
 ) -> str:
@@ -56,6 +65,10 @@ def index(
     )
 
 
+# Select one stable tag. Prefer the signed archive pair and differentiate a missing provider from
+# inconsistent metadata.
+# https://docs.github.com/en/rest/releases/releases#get-the-latest-release
+# https://www.kernel.org/pub/tools/llvm/
 class Toolchain(unittest.TestCase):
     def test_only_official_stable_releases(self) -> None:
         self.assertEqual(llvm.stable_version(RELEASE), "24.1.0")
@@ -110,6 +123,10 @@ class Toolchain(unittest.TestCase):
                 llvm.resolve()
             apt.assert_not_called()
 
+    # Exercise whole-matrix fallback only. A partial package pin or mixed pair cannot represent
+    # one release.
+    # https://apt.llvm.org/
+    # https://docs.kernel.org/kbuild/llvm.html#the-llvm-argument
     def test_incomplete_archives_require_apt_for_the_entire_matrix(self) -> None:
         with (
             patch("platform.freedesktop_os_release", return_value=UBUNTU),
@@ -133,6 +150,9 @@ class Toolchain(unittest.TestCase):
         with self.assertRaises(ValueError):
             llvm.validate({**PIN, "commit": "d" * 40})
 
+    # Simulate failed verification and digest mismatches. Neither extraction nor a silent provider
+    # switch is permitted after such a failure.
+    # https://www.kernel.org/category/signatures.html#the-scripted-version
     def test_archive_verification_precedes_extraction_and_never_retries_with_apt(self) -> None:
         with (
             tempfile.TemporaryDirectory() as tmp,
@@ -159,6 +179,10 @@ class Toolchain(unittest.TestCase):
                 signed_tar(llvm.FILES, "llvm.tar", Path(tmp), llvm.SIGNERS, sha256="0" * 64)
             unpack.assert_not_called()
 
+    # Vary compiler and linker identities separately. The release banner alone can be identical
+    # across different source revisions.
+    # https://github.com/torvalds/linux/blob/v7.4/Makefile#L744-L751
+    # https://github.com/torvalds/linux/blob/v7.4/scripts/ld-version.sh#L24-L53
     def test_clang_and_lld_must_report_the_release_commit_and_version(self) -> None:
         clang: str = f"ClangBuiltLinux clang version 24.1.0 (https://github.com/llvm/llvm-project.git {COMMIT})"
         lld: str = f"ClangBuiltLinux LLD 24.1.0 (https://github.com/llvm/llvm-project.git {COMMIT})"
@@ -176,6 +200,10 @@ class Toolchain(unittest.TestCase):
             ):
                 llvm.check_tools(Path("tools/bin"), ARCHIVE)
 
+    # Exercise independently advancing architecture indexes. Only a common stable package revision
+    # qualifies.
+    # https://apt.llvm.org/
+    # https://manpages.debian.org/trixie/dpkg-dev/deb-version.7.en.html#Sorting_algorithm
     def test_both_architectures_require_the_same_stable_revision(self) -> None:
         amd: str = index("amd64")
         arm: str = index("arm64")
@@ -212,6 +240,10 @@ class Toolchain(unittest.TestCase):
                         f"/main/binary-{arch}/Packages.gz",
                     )
 
+    # Read only the selected distribution index and reject incomplete package records before
+    # installation.
+    # https://www.debian.org/doc/debian-policy/ch-controlfields.html#syntax-of-control-files
+    # https://manpages.debian.org/trixie/apt/apt-secure.8.en.html#SIGNED_REPOSITORIES
     def test_package_index_follows_the_planning_runner(self) -> None:
         noble: dict[str, str] = {"ID": "ubuntu", "VERSION_ID": "24.04", "VERSION_CODENAME": "noble"}
         with (
@@ -246,11 +278,18 @@ class Toolchain(unittest.TestCase):
             with self.subTest(package=package):
                 self.assertFalse(llvm.matches_release(package, "24.1.0", COMMIT))
 
+    # Use dpkg for Debian revision ordering on systems where it is installed, including epochs and
+    # tilde suffixes.
+    # https://manpages.debian.org/trixie/dpkg-dev/deb-version.7.en.html#Sorting_algorithm
     @unittest.skipUnless(shutil.which("dpkg"), "requires Debian version comparison")
     def test_latest_common_debian_revision(self) -> None:
         versions: list[str] = ["1:24.1.0-9", "1:24.1.0-10", "1:24.1.0-10~exp1"]
         self.assertEqual(llvm.newest_package(versions), "1:24.1.0-10")
 
+    # Distinguish resolving the latest upstream release from installing the frozen toolchain
+    # carried by the build job.
+    # https://docs.github.com/en/rest/releases/releases#get-the-latest-release
+    # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idoutputs
     def test_latest_cli_uses_the_official_release(self) -> None:
         with (
             patch("sys.argv", ["ci.llvm", "--latest"]),
@@ -288,6 +327,10 @@ class Toolchain(unittest.TestCase):
             with patch("sys.argv", args), self.assertRaises(ValueError):
                 llvm.main()
 
+    # Only a scheduled poll can defer an unavailable package pair. A requested build needs a
+    # definite result, and an unchanged plan should not contact LLVM.
+    # https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule
+    # https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch
     def test_only_a_scheduled_build_can_wait_for_packages(self) -> None:
         pending: llvm.PackagesPending = llvm.PackagesPending("No common LLVM 24.1.0")
         with (

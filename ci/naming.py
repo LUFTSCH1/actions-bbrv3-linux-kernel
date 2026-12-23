@@ -7,24 +7,41 @@ from typing import Final
 
 from ci.models import Arch, PackageFormat, Plan
 
+# Use the common lowercase package-name subset. Encode the NVIDIA release in its tracker so a
+# kernel upgrade cannot silently switch user-space driver series.
+# https://www.debian.org/doc/debian-policy/ch-controlfields.html#package
+# https://rpm.org/docs/latest/manual/spec.html#name
+# https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/README.md#L16-L21
 BRAND: Final[str] = "luft-cloud-bbrv3"
 PACKAGE: Final[str] = f"linux-{BRAND}"
 NVIDIA_VERSION: Final[str] = "620.85.02"
 NVIDIA_PACKAGE: Final[str] = f"{PACKAGE}-nvidia-{NVIDIA_VERSION}"
 AMDGPU_PACKAGE: Final[str] = f"{PACKAGE}-amdgpu"
 FORMATS: Final[tuple[PackageFormat, ...]] = ("deb", "rpm", "apk")
+# Translate Linux machine names to Debian architecture names at the package boundary. Keep the
+# native names for RPM and APK.
+# https://docs.python.org/3.11/library/platform.html#platform.machine
+# https://www.debian.org/doc/debian-policy/ch-controlfields.html#architecture
 ARCHES: Final[dict[Arch, str]] = {"x86_64": "amd64", "aarch64": "arm64"}
+# Accept full hexadecimal object IDs from either supported Git repository format. The project tag
+# suffix is only an abbreviated build identity.
+# https://git-scm.com/docs/git-init.html#Documentation/git-init.txt---object-formatformat
 GIT_OID: Final[re.Pattern[str]] = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 TAG: Final[re.Pattern[str]] = re.compile(
     rf"v([0-9]+\.[0-9]+\.[0-9]+)-([0-9]+)-{BRAND}-([0-9a-f]{{12}})"
 )
 
 
+# Use the repository that ran the build as the package homepage, including on forks.
+# https://docs.github.com/en/actions/reference/workflows-and-actions/variables#default-environment-variables
 def homepage() -> str:
     repository: str = os.environ.get("GITHUB_REPOSITORY", "LUFTSCH1/actions-bbrv3-linux-kernel")
     return f"https://github.com/{repository}"
 
 
+# Match the native runner machine against the supported set before translating to distribution
+# architecture labels.
+# https://docs.python.org/3.11/library/platform.html#platform.machine
 def native_arch() -> Arch:
     arch: str = platform.machine()
     for supported in ARCHES:
@@ -33,6 +50,10 @@ def native_arch() -> Arch:
     raise ValueError(f"Unsupported build architecture: {arch}")
 
 
+# Kbuild caps KERNELRELEASE at 64 bytes. Reserve space for Alpine's stable suffix even when
+# planning a DEB or RPM job. The tag grammar restricts the ABI to ASCII.
+# https://github.com/torvalds/linux/blob/v7.4/Makefile#L1450-L1457
+# https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L15-L22
 def release_id(version: str, serial: int, identity: str) -> str:
     abi: str = f"{version}-{serial}-{BRAND}-{identity[:12]}"
     if not TAG.fullmatch("v" + abi) or len(abi + "-kvmnet") > 64:
@@ -40,11 +61,18 @@ def release_id(version: str, serial: int, identity: str) -> str:
     return abi
 
 
+# Append the Alpine flavour in uname -r while retaining the same release identity for all formats.
+# https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L15-L25
 def kernel_abi(plan: Plan, fmt: PackageFormat) -> str:
     # Preserve the Alpine flavour suffix in uname -r.
     return plan["abi"] + ("-kvmnet" if fmt == "apk" else "")
 
 
+# DEB and RPM advance the release component. APK needs a numeric version component before its
+# packaging revision for each newly built kernel.
+# https://www.debian.org/doc/debian-policy/ch-controlfields.html#version
+# https://rpm.org/docs/latest/manual/spec.html#release
+# https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/src/version.c#L164-L209
 def package_version(plan: Plan, fmt: PackageFormat) -> str:
     # Keep hashes out of version ordering. RPM and Debian use a separate revision.
     version, serial = plan["version"], plan["serial"]
@@ -53,6 +81,10 @@ def package_version(plan: Plan, fmt: PackageFormat) -> str:
     return f"{version}-{serial}"
 
 
+# Use an explicit filename set for artifact checks. Versioned images coexist on DEB and RPM while
+# Alpine upgrades one fixed package in place.
+# https://manpages.debian.org/trixie/dpkg/dpkg-deb.1.en.html#OPTIONS
+# https://rpm.org/docs/latest/manual/spec.html#files-section
 def package_files(plan: Plan, fmt: PackageFormat, arch: Arch) -> dict[str, str]:
     """Map native filenames to unambiguous, signed Release attachment names."""
     abi: str = plan["abi"]

@@ -12,9 +12,16 @@ from ci.naming import kernel_abi, package_version, release_id
 from ci.plan import PreviousRelease, google_refs, last_release, plan, stable, version_key
 from ci.source import SIGNERS
 
+# Use fixed-length object IDs for simulated references so no test depends on the local repository
+# format.
+# https://git-scm.com/docs/git-ls-remote.html#_output
 SHA: Final[str] = "a" * 40
 
 
+# Treat the kernel.org recommendation as a distinct input. Reject missing, inconsistent and
+# non-final versions instead of substituting an LTS update.
+# https://www.kernel.org/category/releases.html#releases-faq
+# https://www.kernel.org/releases.json
 class Planning(unittest.TestCase):
     def test_no_fallback_when_latest_stable_is_missing(self) -> None:
         releases: list[dict[str, str]] = [
@@ -67,6 +74,10 @@ class Planning(unittest.TestCase):
             with self.assertRaises(ValueError):
                 version_key(v)
 
+    # Cover branch names, tags and peeled refs. A tag can share its short name with a branch while
+    # pointing at another commit.
+    # https://git-scm.com/docs/git-ls-remote.html#_output
+    # https://git-scm.com/docs/git-ls-remote.html#_examples
     def test_branch_filter(self) -> None:
         refs: list[str] = [
             "v3",
@@ -107,6 +118,10 @@ class Planning(unittest.TestCase):
         same: list[str] = refs + [f"{'b' * 40}\trefs/tags/{name}^{{}}"]
         self.assertEqual(google_refs("\n".join(same)), {"v3": SHA, name: "b" * 40})
 
+    # Compare source and recipe changes separately. A forced retry must receive an increasing
+    # package serial even within one clock tick.
+    # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#onworkflow_dispatchinputs
+    # https://www.debian.org/doc/debian-policy/ch-controlfields.html#version
     def test_independent_rebuilds_and_retry(self) -> None:
         inputs: tuple[str, dict[str, str], str] = ("7.3.10", {"v3": SHA}, "recipe")
         first: Plan = plan(*inputs, None, 100)
@@ -131,6 +146,10 @@ class Planning(unittest.TestCase):
         with self.assertRaises(ValueError):
             plan("7.2.9", {"v3": SHA}, "recipe", previous, 120)
 
+    # Check object widths and release suffixes independently. Updating a patch for the same Linux
+    # version must yield a distinct ABI.
+    # https://git-scm.com/docs/git-init.html#Documentation/git-init.txt---object-formatformat
+    # https://github.com/torvalds/linux/blob/v7.4/Makefile#L1450-L1457
     def test_google_object_ids(self) -> None:
         for length in (40, 64):
             oid: str = "e" * length
@@ -159,6 +178,9 @@ class Planning(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "kernel release"):
             release_id("7.4.0", 10**32, new["identity"])
 
+    # Only a genuinely absent previous release permits bootstrap. A malformed marker must not
+    # reset the monotonic version check.
+    # https://docs.github.com/en/rest/releases/releases#get-the-latest-release
     @patch.dict(os.environ, GH_TOKEN="test")
     @patch("ci.plan.read_json")
     def test_release_marker_round_trip(self, read_json: Mock) -> None:
@@ -189,6 +211,8 @@ class Planning(unittest.TestCase):
                     with self.assertRaises(HTTPError):
                         last_release("owner/repo")
 
+    # Use the primary fingerprint in VALIDSIG when a signing subkey produced the signature.
+    # https://github.com/gpg/gnupg/blob/a17cd7e9089bb4b89cb0edc5731778c4d1906a0f/doc/DETAILS#L537-L568
     def test_signer_primary_fingerprint(self) -> None:
         key: str = next(iter(SIGNERS))
         self.assertEqual(valid_signer(f"[GNUPG:] VALIDSIG subkey 0 0 {key}", SIGNERS), key)

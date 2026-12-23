@@ -11,6 +11,11 @@ from ci.plan import plan
 from ci.source import NVIDIA_COMMIT, SIGNERS
 from ci.validation import check_config
 
+# Keep a synthetic release plan and source evidence with the expected normalized Linux
+# registration. No fixture should query a live release endpoint.
+# https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/tcp_bbr3.c#L75
+# https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/tcp_bbr3.c#L2204-L2210
+# https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idoutputs
 BBR3: Final[BBR] = {"name": "bbr", "file": "tcp_bbr.c"}
 PLAN: Final[BuildPlan] = {
     **plan("7.3.10", {"v3": "0" * 40}, "recipe", None, 1797700000),
@@ -39,6 +44,10 @@ LLVM_PIN: Final[LLVM] = PLAN["llvm"]
 
 
 # Read fragments before packaging tests switch into a disposable directory.
+# Build disjoint configuration layers and fixed memory fields so comparisons across the six
+# profiles use identical units.
+# https://docs.kernel.org/kbuild/kconfig.html#environment-variables
+# https://man7.org/linux/man-pages/man5/proc_meminfo.5.html#DESCRIPTION
 CONFIGS: Final[dict[tuple[Arch, PackageFormat], str]] = {
     (arch, fmt): build.config_inputs(arch, fmt) for arch in build.ARCH for fmt in FORMATS
 }
@@ -50,6 +59,10 @@ MEMORY: Final[dict[str, int]] = {
 }
 
 
+# Model generated Kconfig output, including the observed tool banners. Allow the tests to replace
+# individual values without invoking Kbuild.
+# https://github.com/torvalds/linux/blob/v7.4/scripts/cc-version.sh#L20-L31
+# https://docs.kernel.org/kbuild/kbuild.html#kbuild-build-timestamp
 def generated_config(arch: Arch, fmt: PackageFormat, name: str = "bbr") -> str:
     version: int = 230108
     # Selected by Kconfig dependencies, not configurable in fragments.
@@ -88,6 +101,10 @@ def generated_config(arch: Arch, fmt: PackageFormat, name: str = "bbr") -> str:
     )
 
 
+# Create only the boot files and module hierarchy the packager consumes. The fixture tests layout
+# and has no executable kernel.
+# https://kernel-team.pages.debian.net/kernel-handbook/ch-update-hooks.html#s-kernel-hooks
+# https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L15-L29
 def kernel_fixture(root: Path, abi: str, fmt: PackageFormat) -> None:
     tree: Path = root.parent / "linux"
     for name in ("COPYING", *licenses.LINUX_FILES):
@@ -102,6 +119,11 @@ def kernel_fixture(root: Path, abi: str, fmt: PackageFormat) -> None:
     licenses.kernel_notices(tree, root, fmt, abi)
 
 
+# Stage disjoint optional module trees with one shared DRM object to test package ownership and
+# dependency boundaries.
+# https://github.com/torvalds/linux/blob/v7.4/drivers/gpu/drm/amd/amdgpu/Kconfig#L3-L37
+# https://github.com/torvalds/linux/blob/v7.4/drivers/gpu/drm/Kconfig#L8-L15
+# https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/README.md#L16-L21
 def driver_fixture(root: Path, abi: str, fmt: PackageFormat) -> None:
     modules: Path = root.parent / "nvidia/lib/modules" / abi / "updates/nvidia"
     modules.mkdir(parents=True)
@@ -115,6 +137,9 @@ def driver_fixture(root: Path, abi: str, fmt: PackageFormat) -> None:
     kernel_fixture(root, abi, fmt)
 
 
+# Generate a matching result record per matrix cell so each negative test can isolate one
+# inconsistent artifact.
+# https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idstrategymatrix
 def build_result(arch: Arch, fmt: PackageFormat) -> BuildResult:
     config: str = generated_config(arch, fmt)
     result: BuildResult = {

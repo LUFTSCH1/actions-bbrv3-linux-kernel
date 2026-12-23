@@ -29,12 +29,20 @@ from ci.package import ALPINE, package
 from ci.source import algorithm, digest, linux_archive, source_hashes
 from ci.validation import boot_samples, check_config, network_cflags, network_text_delta
 
+# Use the bootable x86 bzImage and uncompressed arm64 Image. The latter must be loadable without a
+# decompressor in firmware.
+# https://docs.kernel.org/arch/x86/boot.html#the-real-mode-kernel-header
+# https://docs.kernel.org/arch/arm64/booting.html#booting-aarch64-linux
 ARCH: Final[dict[Arch, tuple[str, str]]] = {
     "x86_64": ("x86_64", "arch/x86/boot/bzImage"),
     "aarch64": ("arm64", "arch/arm64/boot/Image"),
 }
 
 
+# Assemble one KCONFIG_ALLCONFIG request. Host drivers are opt-in by format and the last fragment
+# sets distribution policy. Dependencies can still change the resolved values.
+# https://docs.kernel.org/kbuild/kconfig.html#environment-variables
+# https://docs.kernel.org/kbuild/kconfig-language.html#menu-attributes
 def config_inputs(arch: Arch, fmt: PackageFormat) -> str:
     parts: list[str] = ["guest", "network", "netfilter", arch]
     if fmt != "apk":
@@ -45,6 +53,10 @@ def config_inputs(arch: Arch, fmt: PackageFormat) -> str:
     return "\n".join(Path(f"config/{name}.config").read_text() for name in parts)
 
 
+# Require exactly one native object mapping before asking Kconfig to build BBR in. A stale second
+# target would leak a second public algorithm.
+# https://docs.kernel.org/kbuild/makefiles.html#goal-definitions
+# https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/Makefile#L47-L48
 def configure_bbr(tree: Path, bbr: BBR) -> str:
     makefile: str = (tree / "net/ipv4/Makefile").read_text()
     rules: list[str] = re.findall(
@@ -57,6 +69,10 @@ def configure_bbr(tree: Path, bbr: BBR) -> str:
     return "CONFIG_TCP_CONG_BBR=y\nCONFIG_DEFAULT_BBR=y\n"
 
 
+# Recheck all prepared inputs in the receiving job. Strip only the outer kernel directory from the
+# verified tar.
+# https://docs.python.org/3.11/library/hashlib.html#hashlib.file_digest
+# https://manpages.debian.org/trixie/tar/tar.1.en.html#OPTIONS
 def unpack(src: Path, tree: Path, plan: SourceManifest) -> None:
     archive: Path = linux_archive(src, plan)
     if source_hashes(archive) != plan["source_sha256"]:
@@ -64,7 +80,10 @@ def unpack(src: Path, tree: Path, plan: SourceManifest) -> None:
     patch: Path = src / "bbr.patch"
     tree.mkdir(parents=True)
     subprocess.run(["tar", "-xJf", archive, "--strip-components=1", "-C", tree], check=True)
-    # Avoid Git discovering the outer checkout and silently skipping paths.
+    # A tar tree below a checkout has no index of its own. Stop Git discovery at the parent so
+    # patch paths are relative to the extracted Linux tree.
+    # https://git-scm.com/docs/git-apply.html#_options
+    # https://git-scm.com/docs/git.html#Documentation/git.txt-GITCEILINGDIRECTORIES
     subprocess.run(
         ["git", "apply", "--no-index", str(patch.resolve())],
         cwd=tree,
@@ -75,6 +94,9 @@ def unpack(src: Path, tree: Path, plan: SourceManifest) -> None:
         raise ValueError("The applied TCP implementation differs from the prepared tree")
 
 
+# Per-object flags belong to the directory that builds the object. Only the negotiated BBR target
+# is mandatory across upstream renames.
+# https://docs.kernel.org/kbuild/makefiles.html#compilation-flags
 def network_sources(tree: Path, arch: Arch, fmt: PackageFormat, bbr: BBR) -> set[str]:
     sources: set[str] = set()
     for name in network_cflags(arch, fmt, bbr["file"]):
@@ -88,6 +110,9 @@ def network_sources(tree: Path, arch: Arch, fmt: PackageFormat, bbr: BBR) -> set
     return sources
 
 
+# Use Kbuild's per-file removal and addition rules. Do not change optimization, ISA or assembler
+# flags globally.
+# https://docs.kernel.org/kbuild/makefiles.html#compilation-flags
 def tune_network(tree: Path, flags: Mapping[str, str], default_level: str) -> None:
     # Append to upstream per-object flags in the disposable tree. Never override
     # architecture flags, sanitizer exclusions or the global Kbuild optimization.
@@ -99,6 +124,10 @@ def tune_network(tree: Path, flags: Mapping[str, str], default_level: str) -> No
             stream.write(f"CFLAGS_{path.stem}.o += {level}\n")
 
 
+# Check the saved compile command after all flag layers. Reject a lost optimization override or a
+# CPU target tied to the hosted runner.
+# https://github.com/torvalds/linux/blob/v7.4/scripts/Kbuild.include#L165-L207
+# https://clang.llvm.org/docs/CommandGuide/clang.html#code-generation-options
 def check_network_commands(tree: Path, arch: Arch, flags: Mapping[str, str]) -> None:
     for source, expected in flags.items():
         path: Path = tree / source
@@ -120,6 +149,9 @@ def check_network_commands(tree: Path, arch: Arch, flags: Mapping[str, str]) -> 
         print(f"{source}: {arch} {levels[-1]}", flush=True)
 
 
+# Count executable text and its named subsections in native objects. A file size would also
+# include debug info, relocations and symbols.
+# https://llvm.org/docs/CommandGuide/llvm-size.html#options
 def network_text_sizes(tree: Path, tools: Path, flags: Iterable[str]) -> dict[str, int]:
     sizes: dict[str, int] = {}
     for source in flags:
@@ -133,13 +165,19 @@ def network_text_sizes(tree: Path, tools: Path, flags: Iterable[str]) -> dict[st
     return sizes
 
 
+# Index the staged tree against its System.map and explicit ABI. The running build host may have a
+# different kernel.
+# https://manpages.debian.org/trixie/kmod/depmod.8.en.html#OPTIONS
+# https://docs.kernel.org/kbuild/kbuild.html#install-mod-path
 def index_modules(root: Path, symbols: Path, abi: str, fmt: PackageFormat) -> None:
     if fmt != "apk":
         subprocess.run(["depmod", "-b", root, "-F", symbols, abi], check=True)
         return
 
-    # Ubuntu's kmod can lack zlib. Index the gzip modules with Alpine's own
-    # tools and resolve a dependency chain without loading anything on the host.
+    # The runner may lack zlib support. Index the gzip modules with Alpine's own kmod and
+    # resolve a real dependency chain in show-only mode without loading host modules.
+    # https://github.com/torvalds/linux/blob/v7.4/kernel/module/Kconfig#L346-L398
+    # https://manpages.debian.org/trixie/kmod/modprobe.8.en.html#OPTIONS
     modules: Path = root / "lib/modules" / abi
     subprocess.run(
         [
@@ -163,6 +201,9 @@ def index_modules(root: Path, symbols: Path, abi: str, fmt: PackageFormat) -> No
     )
 
 
+# Pass a single miniconfig to alldefconfig and select the architecture using Kbuild's names.
+# https://docs.kernel.org/kbuild/kconfig.html#environment-variables
+# https://docs.kernel.org/kbuild/kbuild.html#arch
 def build(
     src: Path, tree: Path, root: Path, plan: SourceManifest, arch: Arch, fmt: PackageFormat
 ) -> tuple[Path, Toolchain, NetworkSizes | None, NvidiaModules | None]:
@@ -170,6 +211,11 @@ def build(
     fragment: Path = tree.parent / "guest.config"
     fragment.write_text(config_inputs(arch, fmt) + configure_bbr(tree, plan["bbr"]))
     abi: str = kernel_abi(plan, fmt)
+    # Use the trailing slash for a tool directory. Stamp every matrix target with the same release
+    # time and build identity instead of ephemeral runner details.
+    # https://docs.kernel.org/kbuild/llvm.html#the-llvm-argument
+    # https://docs.kernel.org/kbuild/reproducible-builds.html#timestamps
+    # https://docs.kernel.org/kbuild/reproducible-builds.html#user-host
     # Use one LLVM installation for Kconfig probes, kernel and module stripping.
     tools: Path = llvm.build_tools(plan["llvm"])
     env: dict[str, str] = dict(
@@ -190,8 +236,9 @@ def build(
     def make(*args: str) -> None:
         subprocess.run(["make", "-C", tree, *args], env=env, check=True)
 
-    # Surface upstream renames and changed dependencies without making every
-    # optional symbol a release blocker. Check the resolved guest ABI below.
+    # Keep optional renames visible in CI and gate required features on the final configuration.
+    # Kconfig can reject a request when a dependency changes.
+    # https://docs.kernel.org/kbuild/kconfig.html#environment-variables
     make("KCONFIG_WARN_UNKNOWN_SYMBOLS=1", "KCONFIG_WARN_CHANGED_INPUT=1", "alldefconfig")
     config: Path = tree / ".config"
     toolchain: Toolchain = check_config(
@@ -203,10 +250,18 @@ def build(
         sources=network_sources(tree, arch, fmt, plan["bbr"]),
     )
     print("Kernel toolchain:", toolchain, flush=True)
+    # Limit parallel compilation to CPUs available to the current process, including on
+    # constrained runners.
+    # https://docs.python.org/3.11/library/os.html#os.sched_getaffinity
+    # https://www.gnu.org/software/make/manual/html_node/Parallel.html
     jobs: str = f"-j{len(os.sched_getaffinity(0))}"
     flags: dict[str, str] = toolchain["network_cflags"]
     baseline: dict[str, int] | None = None
     comparison: NetworkSizes | None = None
+    # Measure stock and tuned objects in one tree. Changing a saved command invalidates its
+    # object. ThinLTO intermediates contain IR and cannot supply native section sizes.
+    # https://clang.llvm.org/docs/ThinLTO.html#clang-llvm
+    # https://docs.kernel.org/kbuild/makefiles.html#command-change-detection
     if flags and fmt == "apk":
         # Alpine uses native ELF objects. ThinLTO builds have bitcode at this stage.
         make(jobs, *(str(Path(src).with_suffix(".o")) for src in flags))
@@ -223,6 +278,10 @@ def build(
             "delta": network_text_delta(baseline, optimized, flags),
         }
         print("Network object text bytes:", comparison, flush=True)
+    # Verify the release before staging. Kbuild strips debug symbols before signing. Defer
+    # indexing to the format-specific kmod above.
+    # https://github.com/torvalds/linux/blob/v7.4/Makefile#L1450-L1457
+    # https://github.com/torvalds/linux/blob/v7.4/scripts/Makefile.modinst#L74-L125
     if (tree / "include/config/kernel.release").read_text().strip() != abi:
         raise ValueError("Unexpected kernel ABI")
     # Kbuild normally runs the host depmod. Index once with a compatible kmod.
@@ -232,12 +291,20 @@ def build(
         "INSTALL_MOD_STRIP=1",
         f"INSTALL_MOD_PATH={root.resolve()}",
     )
+    # Remove build-tree links only. Reject unexpected links before packaging and preserve Kbuild's
+    # own ordering and built-in inventories.
+    # https://github.com/torvalds/linux/blob/v7.4/scripts/Makefile.modinst#L14-L52
+    # https://docs.kernel.org/kbuild/kbuild.html#modules-order
     mods: Path = root / "lib/modules" / abi
     for name in ("source", "build"):
         (mods / name).unlink(missing_ok=True)
     if any(path.is_symlink() for path in root.rglob("*")):
         raise ValueError("Unexpected symlink in the module tree")
     index_modules(root, tree / "System.map", abi, fmt)
+    # Alpine derives its boot names from a stable flavour. Other formats keep a separate image and
+    # map per ABI for parallel installs.
+    # https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L15-L32
+    # https://docs.kernel.org/kbuild/modules.html#module-installation
     boot: Path = root / "boot"
     boot.mkdir()
     suffix: str = "kvmnet" if fmt == "apk" else abi
@@ -251,17 +318,27 @@ def build(
     return image, toolchain, comparison, driver
 
 
+# Use decimal System V section output consistently. Report selected linked sections separately
+# from compressed boot files.
+# https://llvm.org/docs/CommandGuide/llvm-size.html#options
 def elf_sections(binary: Path, tools: Path) -> dict[str, int]:
     output: str = subprocess.check_output([tools / "llvm-size", "-A", "-d", binary], text=True)
     return {k: int(v) for k, v in re.findall(r"^[ \t]*(\.\S+)[ \t]+(\d+)\b", output, re.M)}
 
 
+# Track the selected loadable sections and BTF separately from debug and symbol tables. A change
+# to DWARF alone should not change this comparison.
+# https://llvm.org/docs/CommandGuide/llvm-size.html#options
+# https://docs.kernel.org/bpf/btf.html#introduction
 def section_sizes(tree: Path, tools: Path) -> dict[str, int]:
-    # Exclude the build's DWARF and symbol tables.
     sections: dict[str, int] = elf_sections(tree / "vmlinux", tools)
     return {k: v for k, v in sections.items() if k in (".text", ".rodata", ".data", ".bss", ".BTF")}
 
 
+# Use the runner's architecture and the frozen manifest. Do not rediscover or mix upstream sources
+# in a matrix worker.
+# https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idstrategymatrix
+# https://docs.kernel.org/kbuild/llvm.html#the-llvm-argument
 def main() -> None:
     parser: argparse.ArgumentParser = argparse.ArgumentParser()
     parser.add_argument("format", choices=FORMATS)
@@ -280,6 +357,9 @@ def main() -> None:
         if (tree / ".config").is_file():
             shutil.copyfile(tree / ".config", dest / "kernel.config")
     abi: str = kernel_abi(plan, fmt)
+    # 192 MiB for Alpine and 512 MiB for DEB/RPM are our boot-test budgets. Require guest evidence
+    # before packaging.
+    # https://www.qemu.org/docs/master/system/invocation.html#hxtool-0
     ram: int = 192 if fmt == "apk" else 512
     subprocess.run(
         [
@@ -297,12 +377,20 @@ def main() -> None:
         check=True,
     )
     samples: dict[str, dict[str, int]] = boot_samples(dest, arch, fmt, abi, plan["bbr"]["name"])
+    # Test the in-tree GPU first, then split out the optional modules and regenerate indexes for
+    # the lean base. No base dependency may point into the detached tree.
+    # https://manpages.debian.org/trixie/kmod/depmod.8.en.html#OPTIONS
+    # https://docs.kernel.org/kbuild/kbuild.html#modules-order
     amd: AmdgpuModules | None = None
     if fmt != "apk":
         amd = amdgpu.split(tree, root, abi)
         # Validate the base index after splitting. RPM regenerates it at install.
         index_modules(root, tree / "System.map", abi, fmt)
     kernel_notices(tree, root, fmt, abi)
+    # Check the full filename set and hash the unsigned bytes. The signing job recomputes these
+    # measurements before importing keys.
+    # https://docs.python.org/3.11/library/hashlib.html#hashlib.file_digest
+    # https://github.com/actions/upload-artifact/blob/cf430e030ddbb5b0abf93d22962f4752f3646cd9/README.md#L253-L273
     size: int = sum(p.stat().st_size for p in root.rglob("*") if p.is_file())
     package(root, dest, plan, arch, fmt)
     files: dict[str, str] = package_files(plan, fmt, arch)
