@@ -68,6 +68,12 @@ case "$ID" in
         family=apk
         apk --version | grep -Eq 'apk-tools 3\.|apk-tools version 3\.' || die 'apk-tools 3 required'
         [ -s /boot/grub/grub.cfg ] || [ -s /etc/update-extlinux.conf ] || die 'GRUB or Extlinux required'
+        if [ -f /etc/mkinitfs/mkinitfs.conf ]; then
+            disabled=$(set +u; . /etc/mkinitfs/mkinitfs.conf >/dev/null; printf %s "$disable_trigger")
+            case "$disabled" in
+                yes|YES|true|TRUE|1) die 'Enable the mkinitfs trigger before installing' ;;
+            esac
+        fi
         case "$running" in
             *-virt|*-lts|*-luft-cloud-bbrv3-*-kvmnet) ;;
             *) die 'Boot linux-virt or linux-lts first' ;;

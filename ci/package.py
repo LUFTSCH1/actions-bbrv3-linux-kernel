@@ -21,6 +21,11 @@ from ci.naming import (
 ALPINE: Final[str] = "alpine:3.23"
 
 
+def homepage() -> str:
+    repository: str = os.environ.get("GITHUB_REPOSITORY", "LUFTSCH1/actions-bbrv3-linux-kernel")
+    return f"https://github.com/{repository}"
+
+
 def template(source: str, dest: Path, **values: str | Path | int) -> None:
     text: str = Path(source).read_text()
     for name, value in values.items():
@@ -211,8 +216,7 @@ def rpm(root: Path, meta: Path, dest: Path, plan: Plan, arch: Arch) -> None:
 
 def alpine(root: Path, dest: Path, plan: Plan, arch: Arch) -> None:
     version: str = package_version(plan, "apk")
-    script: Path = Path("work/install")
-    template("packaging/apk/install", script, ABI=kernel_abi(plan, "apk"))
+    # mkinitfs handles install, upgrade and removal via the modules trigger.
     subprocess.run(
         [
             "docker",
@@ -223,10 +227,6 @@ def alpine(root: Path, dest: Path, plan: Plan, arch: Arch) -> None:
             f"{root.resolve()}:/payload:ro",
             "-v",
             f"{dest.resolve()}:/out",
-            "-v",
-            f"{script.resolve()}:/install:ro",
-            "-v",
-            f"{Path('packaging/apk/remove').resolve()}:/remove:ro",
             ALPINE,
             "apk",
             "mkpkg",
@@ -239,17 +239,17 @@ def alpine(root: Path, dest: Path, plan: Plan, arch: Arch) -> None:
             "-I",
             f"arch:{arch}",
             "-I",
+            f"origin:{PACKAGE}",
+            "-I",
+            f"url:{homepage()}",
+            "-I",
+            f"build-time:{plan['serial']}",
+            "-I",
             "license:GPL-2.0-only",
             "-I",
             "description:luft-cloud-bbrv3 Linux kernel for KVM guests",
             "-I",
             "depends:mkinitfs",
-            "-s",
-            "post-install:/install",
-            "-s",
-            "post-upgrade:/install",
-            "-s",
-            "post-deinstall:/remove",
             "-o",
             f"/out/{PACKAGE}-{version}.apk",
         ],

@@ -80,7 +80,7 @@ class GitFormats(unittest.TestCase):
                 for name in (
                     "ci/build.py",
                     "config/network.config",
-                    "packaging/apk/install",
+                    "packaging/apk/daily",
                     "patches/7.4/fix.patch",
                     "setup/kvmnet",
                     ".github/workflows/release.yml",

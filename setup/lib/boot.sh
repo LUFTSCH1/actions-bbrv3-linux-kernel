@@ -6,7 +6,13 @@ check_pair() {
     case "$family" in
         deb) initrd=/boot/initrd.img-$1 ;;
         rpm) initrd=/boot/initramfs-$1.img ;;
-        apk) initrd=/boot/initramfs-$1 ;;
+        apk)
+            initrd=/boot/initramfs-$1
+            if [ "$1" = kvmnet ]; then
+                # An old initramfs can still exist under this stable filename.
+                grep -qxF -- '-kvmnet' "/lib/modules/$abi/initramfs-suffix" ||
+                    die "No mkinitfs trigger for $abi"
+            fi ;;
     esac
     [ -s "$initrd" ] || die "Missing $initrd"
 }

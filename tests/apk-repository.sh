@@ -18,6 +18,13 @@ for image in alpine:3.23 alpine:3.24; do
                 --no-cache-packages fetch linux-luft-cloud-bbrv3
             cmp ./*.apk /repo/"$arch"/*.apk
             apk verify --keys-dir /public ./*.apk
+            apk adbdump --keys-dir /public ./*.apk > manifest
+            grep -Eq "^[[:space:]]+origin: linux-luft-cloud-bbrv3$" manifest
+            grep -Eq "^[[:space:]]+- mkinitfs$" manifest
+            if grep -q "^scripts:" manifest; then
+                echo "Expected the native mkinitfs trigger to own initramfs" >&2
+                exit 1
+            fi
             if apk verify --keys-dir /empty ./*.apk >/dev/null 2>&1; then
                 echo "APK verified without the repository key for $arch" >&2
                 exit 1

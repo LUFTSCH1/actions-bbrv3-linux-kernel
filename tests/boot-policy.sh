@@ -183,6 +183,7 @@ EOF
 cp "$tmp/kvmnet" "$tmp/preflight"
 sed 's|^lib=/usr/lib/kvmnet$|lib=.|; s|^state=/etc/kvmnet$|state=.|
     s|/usr/share/kvmnet/|./|g
+    s|/etc/mkinitfs/|./mkinitfs/|g; s|/usr/sbin/kvmnet|./new-kvmnet|g
     s|/run/kvmnet.lock|./kvmnet.lock|g' setup/kvmnet >> "$tmp/kvmnet"
 grep -qxF 'lib=.' "$tmp/kvmnet"
 grep -qxF 'state=.' "$tmp/kvmnet"
@@ -191,7 +192,7 @@ cp setup/lib/retain.sh "$tmp"
 sed 's|/etc/kvmnet/|./|g; s|/usr/share/kvmnet/|./|g
     s|/boot|./boot|g; s|/etc/|./|g; s|/proc/|./|g; s|/sys/|./|g
     s|/var/lib/dkms|./dkms-db|g; s|/\.dockerenv|./.dockerenv|g' setup/install.sh >> "$tmp/preflight"
-sed 's|/boot/|./boot/|g' setup/lib/boot.sh > "$tmp/apk-boot.sh"
+sed 's|/boot/|./boot/|g; s|/lib/modules/|./modules/|g' setup/lib/boot.sh > "$tmp/apk-boot.sh"
 (
     cd "$tmp"
     export PATH="$tmp:$PATH"
@@ -228,7 +229,10 @@ EOF
 case "$*" in
     --version) echo 'apk-tools 3.0' ;;
     'info -e linux-virt'|'info -e linux-lts') test -f "$3" ;;
-    *) echo "$*" >> calls ;;
+    *)
+        echo "$*" >> calls
+        if [ -s upgrade ]; then cp upgrade abi; fi
+        [ ! -e trigger-failed ] ;;
 esac
 EOF
     preflight() {
@@ -262,10 +266,43 @@ EOF
         if sh kvmnet maintain 2>/dev/null; then die "Upgraded without $file"; fi
         mv saved "$file"
     done
+    mkdir mkinitfs
+    echo 'disable_trigger=YES' > mkinitfs/mkinitfs.conf
+    if preflight 2>/dev/null; then die 'Installed with mkinitfs disabled'; fi
+    if sh kvmnet maintain 2>/dev/null; then die 'Upgraded with mkinitfs disabled'; fi
+    echo 'features="base virtio"' > mkinitfs/mkinitfs.conf
     [ ! -s calls ] || die 'Updated before checking the Alpine fallback'
     preflight
     sh kvmnet maintain
     [ "$(cat calls)" = '--no-cache add --upgrade linux-luft-cloud-bbrv3@kvmnet' ]
+
+    # The old stable filename alone cannot prove mkinitfs ran for a new ABI.
+    echo image > boot/vmlinuz-kvmnet
+    echo previous > boot/initramfs-kvmnet
+    echo new-kvmnet > upgrade
+    cat > new-kvmnet <<'EOF'
+#!/bin/sh
+set -eu
+die() { exit 1; }
+family=apk
+abi=$(cat abi)
+. ./boot.sh
+[ "$1" = select ]
+check_pair kvmnet
+echo "$abi" > selected
+EOF
+    chmod +x new-kvmnet
+    if sh kvmnet maintain 2>/dev/null; then die 'Accepted the old initramfs'; fi
+    mkdir -p modules/new-kvmnet
+    echo '-kvmnet' > modules/new-kvmnet/initramfs-suffix
+    echo "$abi-kvmnet" > abi
+    touch trigger-failed
+    if sh kvmnet maintain; then die 'Ignored failed apk transaction'; fi
+    [ ! -e selected ] || die 'Selected after failed apk transaction'
+    rm trigger-failed
+    echo "$abi-kvmnet" > abi
+    sh kvmnet maintain
+    [ "$(cat selected)" = new-kvmnet ] || die 'Missed the new kernel'
 
     # Simulate maintenance with and without a compute subscription. Both
     # package managers must retain the selected driver across kernel upgrades.

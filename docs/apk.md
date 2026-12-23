@@ -42,6 +42,7 @@ GRUB 选择与镜像和 initramfs 匹配的启动项。Extlinux 根据 `/usr/sha
 abi=$(cat /usr/lib/kvmnet/abi)
 cmp /usr/lib/kvmnet/abi /usr/share/kernel/kvmnet/kernel.release
 grep -Fx -- '-kvmnet' "/lib/modules/$abi/kernel-suffix"
+grep -Fx -- '-kvmnet' "/lib/modules/$abi/initramfs-suffix"
 test -s /boot/initramfs-kvmnet
 ```
 
@@ -71,7 +72,9 @@ cat /sys/fs/cgroup/cgroup.controllers
 
 日常 `apk upgrade` 仍负责系统及原厂内核更新。直接用 apk 更新项目包会绕过上述预检查。
 
-`uname -r` 以 `-luft-cloud-bbrv3-<12 位摘要>-kvmnet` 结尾。[mkinitfs 触发脚本](https://gitlab.alpinelinux.org/alpine/aports/-/blob/master/main/mkinitfs/mkinitfs.trigger) 读取模块目录中的 `kernel-suffix`，固定写入 `/boot/initramfs-kvmnet`。即使摘要以字母结尾，文件名也保持不变。
+`uname -r` 以 `-luft-cloud-bbrv3-<12 位摘要>-kvmnet` 结尾。[mkinitfs 触发脚本](https://gitlab.alpinelinux.org/alpine/aports/-/blob/master/main/mkinitfs/mkinitfs.trigger) 读取模块目录中的 `kernel-suffix`，固定写入 `/boot/initramfs-kvmnet`。安装、更新和卸载都由发行版触发器处理。安装脚本和 `kvmnet maintain` 要求 `/etc/mkinitfs/mkinitfs.conf` 未禁用触发器。apk 成功返回后，先核对新 ABI 目录里的 `initramfs-suffix` 和镜像，再选择启动项。`initramfs-suffix` 在生成镜像前写入，单凭标记不能判定生成成功。
+
+如果 `mkinitfs` 触发器失败，不要重启。先排除空间或配置问题，再执行 `apk fix mkinitfs`，留意它会重建所有已装内核的 initramfs。确认命令成功，按上文核对项目和原厂两套文件。首次安装失败时重跑安装脚本，已启用维护的系统执行 `kvmnet select` 并复查菜单。
 
 同名包滚动替换 `vmlinuz-kvmnet`、`initramfs-kvmnet` 和模块目录。升级后旧内核可继续运行，尚未加载的旧版模块可能已不可用。应尽快安排重启。引导所需的 VirtIO 和常用根文件系统已编进内核。若同时装有 virt 和 lts，脚本不会自行删除另一种风味。
 

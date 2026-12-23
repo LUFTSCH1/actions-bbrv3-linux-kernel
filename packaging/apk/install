@@ -1,7 +1,0 @@
-#!/bin/sh
-set -eu
-mkinitfs -o /boot/initramfs-kvmnet '@ABI@'
-test -s /boot/initramfs-kvmnet
-if [ -f /etc/kvmnet/enabled ]; then
-    /usr/sbin/kvmnet select
-fi

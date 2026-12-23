@@ -87,9 +87,19 @@ maintain() {
         apk)
             # Unlike versioned packages, this replaces the boot files in place.
             check_pair "$fallback"
+            if [ -f /etc/mkinitfs/mkinitfs.conf ]; then
+                disabled=$(set +u; . /etc/mkinitfs/mkinitfs.conf >/dev/null; printf %s "$disable_trigger")
+                case "$disabled" in
+                    yes|YES|true|TRUE|1) die 'Enable the mkinitfs trigger before upgrading' ;;
+                esac
+            fi
             apk --no-cache add --upgrade linux-luft-cloud-bbrv3@kvmnet ;;
     esac
     selected=$(cat "$lib/abi")
+    if [ "$family" = apk ] && [ "$selected" != "$abi" ]; then
+        # apk has now completed its triggers. Read the newly installed ABI.
+        /usr/sbin/kvmnet select
+    fi
     check_driver "$selected"
     echo "Selected $selected. Running $running."
 }
