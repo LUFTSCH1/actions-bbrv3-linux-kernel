@@ -106,6 +106,7 @@ def recipe() -> str:
             "--stage",
             "-z",
             "--",
+            "LICENSE",
             "ci",
             "config",
             "packaging",

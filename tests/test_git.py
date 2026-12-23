@@ -78,6 +78,7 @@ class GitFormats(unittest.TestCase):
                     git(project, "add", name)
                     self.assertEqual(recipe(), previous)
                 for name in (
+                    "LICENSE",
                     "ci/build.py",
                     "config/network.config",
                     "packaging/apk/daily",

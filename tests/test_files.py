@@ -21,6 +21,14 @@ class Repository(unittest.TestCase):
                         if "://" not in link:
                             self.assertTrue((path.parent / link).is_file(), link)
 
+    def test_standalone_scripts_carry_the_project_license(self) -> None:
+        license_text: str = Path("LICENSE").read_text(encoding="utf8")
+        self.assertIn("Copyright (c) 2026 LUFTSCH1", license_text)
+        header: str = "\n".join(("# " + line).rstrip() for line in license_text.splitlines())
+        for path in ("setup/install.sh", "setup/verify-release.sh"):
+            with self.subTest(path=path):
+                self.assertTrue(Path(path).read_text().startswith(f"#!/bin/sh\n{header}\n"))
+
     def test_actions_use_major_versions(self) -> None:
         for file in Path(".github/workflows").glob("*.yml"):
             actions: list[str] = re.findall(r"uses:\s+([^ \n]+)", file.read_text())
