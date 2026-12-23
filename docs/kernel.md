@@ -91,12 +91,17 @@ DEB 和 RPM 可以加载原始、XZ 或 Zstd 压缩的固件。[AMD](amdgpu.md) 
 uname -r
 cat /proc/sys/net/ipv4/tcp_available_congestion_control
 cat /proc/sys/net/ipv4/tcp_congestion_control
+cat /sys/module/tcp_bbr/version
 cat /proc/sys/net/core/default_qdisc
-tc qdisc show
+tc -s qdisc show
 ss -tin
 ```
 
-默认拥塞控制名称按 Google 源码注册值选择，可能为 `bbr` 或 `bbr3`。发布清单的 `bbr.name`、`bbr.file` 与 `google_tip` 标识实际实现。校验补丁和源包时使用已签名的 `SHA256SUMS`。内置实现不会依赖 `modprobe tcp_bbr`。机器上的 sysctl 文件、应用的套接字选项及网卡已有队列都可能改变实效。遇到多队列网卡先查各子队列，根队列显示 `mq` 很正常。
+本项目内置 BBR v3，默认名称为 `bbr`，`/sys/module/tcp_bbr/version` 应为 `3`。无需加载模块。已有的 `net.ipv4.tcp_congestion_control=bbr`、套接字选项 `TCP_CONGESTION=bbr` 和 `iperf3 -C bbr` 均可沿用。切回提供 `bbr` 的发行版内核后，相同配置会选中该内核自带的实现。仅凭 `ss` 显示的名称无法判断算法版本。
+
+**从试验版升级。** 如果手动指定过 `bbr3`，请把 sysctl、路由和应用中的该值改为 `bbr`。新内核没有 `bbr3` 别名。管理员指定的 `cubic` 仍生效。修改系统默认值只影响随后创建的套接字，已有监听套接字可能继续传递原设置。核对[发布清单](release.md)中的 `google_tip`、`bbr.file` 与 `bbr.name`，并用已签名的 `SHA256SUMS` 校验补丁和源包。
+
+内核默认队列是 [`fq`](https://man7.org/linux/man-pages/man8/tc-fq.8.html)，可按 TCP 指定的时间发包。BBR v3 也支持 TCP 内部 pacing。检查[实际出口队列](https://docs.kernel.org/admin-guide/sysctl/net.html#default-qdisc)时，多队列网卡要查看 `mq` 下的各个子队列。修改默认值不会替换已有队列。
 
 **只有本机作为 TCP 发送端时，BBR 才直接控制发送速率。** 纯 DNAT 或 SNAT 节点不终止 TCP 连接。用户态 QUIC 也由其自身控制拥塞。转发节点应另测 PPS、软中断、丢包和 conntrack。flowtable 可能跳过后续转发钩子，部署计量探针时要核对统计位置。
 

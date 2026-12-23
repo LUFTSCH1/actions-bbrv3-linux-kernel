@@ -42,13 +42,13 @@ from ci.naming import (
 from ci.source import NVIDIA_PATCH, NVIDIA_SOURCE, digest
 from ci.validation import check_boot, check_config, network_cflags
 
-BBR: Final[BBRInfo] = {"name": "bbr", "file": "tcp_bbr.c"}
+SPLIT: Final[BBRInfo] = {"name": "bbr3", "file": "tcp_bbr3.c"}
 
 
 def boot_log(abi: str) -> str:
     return (
         "".join(f"{key}:    {value} kB\r\n" for key, value in MEMORY.items())
-        + f"KVMNET-OK {abi} bbr3\r\n"
+        + f"KVMNET-OK {abi} bbr\r\n"
     )
 
 
@@ -60,8 +60,8 @@ class ConfigTests(unittest.TestCase):
                     text: str = build.config_inputs(arch, fmt)
                     pairs: list[tuple[str, str]] = re.findall("^CONFIG_(\\w+)=(.*)$", text, re.M)
                     self.assertEqual(len(pairs), len(dict(pairs)))
-                    base: str = generated_config(arch, fmt, "bbr")
-                    info: Toolchain = check_config(base, arch, fmt, BBR, LLVM_PIN)
+                    base: str = generated_config(arch, fmt)
+                    info: Toolchain = check_config(base, arch, fmt, BBR3, LLVM_PIN)
                     self.assertEqual(info["clang"], LLVM_PIN["version"])
                     self.assertEqual(info["optimization"], "-Os" if fmt == "apk" else "-O2")
                     self.assertEqual(info["lto"], "none" if fmt == "apk" else "thin")
@@ -82,11 +82,15 @@ class ConfigTests(unittest.TestCase):
                     ):
                         broken: str = base.replace(f"CONFIG_{key}=y", f"CONFIG_{key}=n")
                         with self.assertRaisesRegex(ValueError, key):
-                            check_config(broken, arch, fmt, BBR, LLVM_PIN)
+                            check_config(broken, arch, fmt, BBR3, LLVM_PIN)
                     with self.assertRaisesRegex(ValueError, "DEFAULT_TCP_CONG"):
-                        check_config(base, arch, fmt, BBR3, LLVM_PIN)
+                        check_config(generated_config(arch, fmt, "bbr3"), arch, fmt, BBR3, LLVM_PIN)
+                    with self.assertRaisesRegex(ValueError, "native"):
+                        check_config(base, arch, fmt, SPLIT, LLVM_PIN)
+                    with self.assertRaisesRegex(ValueError, "TCP_CONG_BBR3"):
+                        check_config(base + "CONFIG_TCP_CONG_BBR3=m\n", arch, fmt, BBR3, LLVM_PIN)
                     with self.assertRaisesRegex(ValueError, "DRM"):
-                        check_config(base + "CONFIG_DRM=y\n", arch, fmt, BBR, LLVM_PIN)
+                        check_config(base + "CONFIG_DRM=y\n", arch, fmt, BBR3, LLVM_PIN)
 
     def test_compute_driver_contract(self) -> None:
         for arch in build.ARCH:
@@ -239,7 +243,7 @@ class ConfigTests(unittest.TestCase):
                     )
 
     def test_network_optimization_profiles(self) -> None:
-        for bbr in (BBR, BBR3):
+        for bbr in (BBR3, SPLIT):
             for arch in build.ARCH:
                 for fmt in FORMATS:
                     flags: dict[str, str] = network_cflags(arch, fmt, bbr["file"])
@@ -273,12 +277,12 @@ class ConfigTests(unittest.TestCase):
                 makefile.write_text("ccflags-y += -Wall\n")
                 with self.assertRaisesRegex(ValueError, "Missing BBR"):
                     build.network_sources(tree, arch, "apk", BBR3)
-                (directory / "tcp_bbr3.c").touch()
+                (directory / "tcp_bbr.c").touch()
                 (directory / "tcp_input.c").touch()
                 sources: set[str] = build.network_sources(tree, arch, "apk", BBR3)
                 flags: dict[str, str] = network_cflags(arch, "apk", BBR3["file"], sources)
                 self.assertEqual(
-                    flags, {"net/ipv4/tcp_bbr3.c": "-O2", "net/ipv4/tcp_input.c": "-O2"}
+                    flags, {"net/ipv4/tcp_bbr.c": "-O2", "net/ipv4/tcp_input.c": "-O2"}
                 )
                 build.tune_network(tree, flags, "-Os")
                 self.assertTrue(makefile.read_text().startswith("ccflags-y += -Wall\n"))
@@ -337,15 +341,15 @@ class ConfigTests(unittest.TestCase):
 
     def test_boot_requires_real_sample_and_clean_exit(self) -> None:
         log: str = boot_log("kernel")
-        self.assertEqual(check_boot(log, "kernel", "bbr3"), MEMORY)
+        self.assertEqual(check_boot(log, "kernel", "bbr"), MEMORY)
         for bad in (
             log.replace("MemAvailable", "Other"),
-            log.replace("bbr3", "bbr3-old"),
+            log.replace("bbr", "bbr3"),
             log + "Kernel panic - not syncing",
             "KVMNET-FAIL stage=fq status=1\n" + log,
         ):
             with self.assertRaises(ValueError):
-                check_boot(bad, "kernel", "bbr3")
+                check_boot(bad, "kernel", "bbr")
 
     def test_elf_section_sizes_ignore_build_debug_info(self) -> None:
         output: str = (
@@ -398,7 +402,7 @@ class ConfigTests(unittest.TestCase):
                     if arch == "x86_64":
                         base.extend(["-march=x86-64", "-mno-sse", "-mno-red-zone"])
                     if info["network_cflags"]:
-                        extra = [info["network_cflags"]["net/ipv4/tcp_bbr3.c"]]
+                        extra = [info["network_cflags"]["net/ipv4/tcp_bbr.c"]]
                     variants: tuple[list[str], ...] = (
                         ([], extra) if extra and fmt == "apk" else (extra,)
                     )

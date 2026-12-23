@@ -47,17 +47,14 @@ def config_inputs(arch: Arch, fmt: PackageFormat) -> str:
 
 def configure_bbr(tree: Path, bbr: BBR) -> str:
     makefile: str = (tree / "net/ipv4/Makefile").read_text()
-    obj: str = re.escape(bbr["file"][:-2]) + r"\.o\b"
     rules: list[str] = re.findall(
-        r"^[ \t]*obj-\$\(CONFIG_(TCP_CONG_BBR3?)\)[ \t]*\+=[ \t]*" + obj + r"(?=[ \t#]|$)",
+        r"^[ \t]*obj-\$\(CONFIG_TCP_CONG_BBR\)[ \t]*\+=[ \t]*tcp_bbr\.o[ \t]*(?:#.*)?$",
         makefile,
         re.M,
     )
-    if len(rules) != 1:
-        raise ValueError("Expected exactly one Google BBR Kbuild rule")
-    symbol: str = rules[0]
-    choice: str = symbol.replace("TCP_CONG_", "DEFAULT_")
-    return f"CONFIG_{symbol}=y\nCONFIG_{choice}=y\n"
+    if bbr != {"name": "bbr", "file": "tcp_bbr.c"} or len(rules) != 1 or "tcp_bbr3.o" in makefile:
+        raise ValueError("Expected one native BBR v3 Kbuild rule")
+    return "CONFIG_TCP_CONG_BBR=y\nCONFIG_DEFAULT_BBR=y\n"
 
 
 def unpack(src: Path, tree: Path, plan: SourceManifest) -> None:

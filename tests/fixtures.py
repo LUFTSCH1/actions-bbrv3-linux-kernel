@@ -11,7 +11,7 @@ from ci.plan import plan
 from ci.source import NVIDIA_COMMIT, SIGNERS
 from ci.validation import check_config
 
-BBR3: Final[BBR] = {"name": "bbr3", "file": "tcp_bbr3.c"}
+BBR3: Final[BBR] = {"name": "bbr", "file": "tcp_bbr.c"}
 PLAN: Final[BuildPlan] = {
     **plan("7.3.10", {"v3": "0" * 40}, "recipe", None, 1797700000),
     "commit": "d" * 64,
@@ -50,7 +50,7 @@ MEMORY: Final[dict[str, int]] = {
 }
 
 
-def generated_config(arch: Arch, fmt: PackageFormat, name: str = "bbr3") -> str:
+def generated_config(arch: Arch, fmt: PackageFormat, name: str = "bbr") -> str:
     version: int = 230108
     # Selected by Kconfig dependencies, not configurable in fragments.
     selected: list[str] = [

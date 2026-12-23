@@ -43,7 +43,7 @@ printf '%s\n' "$out"
 
 ### 区分分段、排队和请求延迟
 
-在两端分别用 `tc -s qdisc show` 核对测试接口的出口计数增量。若 [fq](https://man7.org/linux/man-pages/man8/tc-fq.8.html) 的 [`flows_plimit`](https://github.com/torvalds/linux/blob/master/net/sched/sch_fq.c) 增加，说明有流触及该接口的单流排队上限。接收端出口还承载 ACK 和其他连接，单凭这个计数无法判断哪条流丢包，也不能据此计算正向丢包率。
+在两端分别用 `tc -s qdisc show` 核对测试接口的出口计数增量。对 [fq_codel](https://www.rfc-editor.org/rfc/rfc8290.html) 分开记录 `dropped`、`drop_overlimit` 和 `ecn_mark`。队列更换时计数会重置，每次切换后重新取基线。TCP 重传还可能来自路径丢包、乱序或 ACK 延迟。若 [fq](https://man7.org/linux/man-pages/man8/tc-fq.8.html) 的 [`flows_plimit`](https://github.com/torvalds/linux/blob/master/net/sched/sch_fq.c) 增加，说明有流触及该接口的单流排队上限。接收端出口还承载 ACK 和其他连接，单凭这个计数无法判断哪条流丢包，也不能据此计算正向丢包率。
 
 在同一台来宾中用两对 veth 连接发送端、路由器和接收端，三者各用一个网络命名空间。只在路由器中开启转发。在它通往两端的出口各加一半目标往返延迟，让 [netem](https://man7.org/linux/man-pages/man8/tc-netem.8.html) 处于发送端 TCP 队列之后。先用空载 ping 核对时延。
 

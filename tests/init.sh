@@ -25,7 +25,13 @@ busybox mount -t sysfs sysfs /sys
 ln -sf /proc/self/fd/0 /dev/stdin
 stage=kernel
 test "$(uname -r)" = "$(cat /abi)"
-test "$(cat /proc/sys/net/ipv4/tcp_congestion_control)" = "$(cat /cc)"
+test "$(cat /cc)" = bbr
+test "$(cat /sys/module/tcp_bbr/version)" = 3
+test "$(cat /proc/sys/net/ipv4/tcp_congestion_control)" = bbr
+# Exercise a distribution sysctl that switches back to BBR by its Linux name.
+echo cubic > /proc/sys/net/ipv4/tcp_congestion_control
+echo bbr > /proc/sys/net/ipv4/tcp_congestion_control
+test "$(cat /proc/sys/net/ipv4/tcp_congestion_control)" = bbr
 test "$(cat /proc/sys/net/core/default_qdisc)" = fq
 test -e /sys/kernel/btf/vmlinux
 if [ "$(uname -m)" = x86_64 ]; then

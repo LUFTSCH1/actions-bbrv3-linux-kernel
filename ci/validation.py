@@ -119,11 +119,14 @@ def check_config(
     *,
     sources: Collection[str] | None = None,
 ) -> Toolchain:
-    name: str = bbr["name"]
+    if bbr != {"name": "bbr", "file": "tcp_bbr.c"}:
+        raise ValueError("Expected BBR v3 under the native TCP name")
     cfg: dict[str, str] = dict(re.findall(r"^CONFIG_(\w+)=(.*)$", text, re.MULTILINE))
     required: dict[str, str] = dict.fromkeys(BUILTIN, "y")
     required.update(
-        DEFAULT_TCP_CONG=f'"{name}"',
+        TCP_CONG_BBR="y",
+        DEFAULT_BBR="y",
+        DEFAULT_TCP_CONG='"bbr"',
         DEFAULT_NET_SCH='"fq"',
         NR_CPUS="8" if fmt == "apk" else "64",
         # The boot test loads these from the installed module tree.
@@ -131,9 +134,6 @@ def check_config(
         NET_SCH_PIE="m",
         NET_SCH_FQ_PIE="m",
     )
-    suffix: str = "BBR3" if bbr["file"] == "tcp_bbr3.c" else "BBR"
-    required[f"TCP_CONG_{suffix}"] = "y"
-    required[f"DEFAULT_{suffix}"] = "y"
     extra: dict[str, list[str]] = {
         # The crypto library selects these arch backends internally. Validate the
         # generated configuration instead of setting hidden symbols in a fragment.
@@ -207,7 +207,7 @@ def check_config(
         if cfg.get(key) != value
     ]
     available: list[str] = AVAILABLE.copy()
-    excluded: list[str] = EXCLUDE.copy()
+    excluded: list[str] = [*EXCLUDE, "TCP_CONG_BBR3", "DEFAULT_BBR3"]
     if fmt == "apk":
         excluded.extend(
             [

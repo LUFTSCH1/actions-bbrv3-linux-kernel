@@ -16,11 +16,23 @@ from ci.source import (
     resolve_google,
     source_hashes,
     transplant,
+    use_native_bbr,
     verified_base,
-    wire_default,
 )
 
 V3: Final[str] = '#define BBR_VERSION 3\n.name = "bbr",\ninflight_hi inflight_lo PROBE_UP\n'
+NATIVE: Final[str] = (
+    'config TCP_CONG_BBR\n\ttristate "BBR TCP"\n\tdefault n\n\thelp\n\t  BBRv1\n\n'
+    '\tconfig DEFAULT_BBR\n\t\tbool "BBR" if TCP_CONG_BBR=y\n\n'
+    'config DEFAULT_TCP_CONG\n\tdefault "bbr" if DEFAULT_BBR\n\tdefault "cubic"\n'
+)
+SPLIT: Final[str] = NATIVE.replace(
+    "\tconfig DEFAULT_BBR\n",
+    'config TCP_CONG_BBR3\n\ttristate "BBRv3 TCP"\n\tdefault n\n\thelp\n\t  BBRv3\n\n'
+    '\tconfig DEFAULT_BBR3\n\t\tbool "BBR3" if TCP_CONG_BBR3=y\n\n\tconfig DEFAULT_BBR\n',
+)
+BBR_RULE: Final[str] = "obj-$(CONFIG_TCP_CONG_BBR) += tcp_bbr.o\n"
+SPLIT_RULE: Final[str] = "obj-$(CONFIG_TCP_CONG_BBR3) += tcp_bbr3.o\n"
 
 
 class Transplant(unittest.TestCase):
@@ -89,12 +101,12 @@ class Transplant(unittest.TestCase):
 
     def test_split_series_on_untracked_tarball_in_sha256_checkout(self) -> None:
         config: Path = self.file.with_name("Kconfig")
-        default: str = (
-            'config DEFAULT_TCP_CONG\n\tdefault "bbr" if DEFAULT_BBR\n\tdefault "cubic"\n'
-        )
-        config.write_text(default, newline="\n")
+        makefile: Path = self.file.with_name("Makefile")
+        config.write_text(NATIVE, newline="\n")
+        makefile.write_text(BBR_RULE, newline="\n")
         base: str = self.commit("original\n")
-        config.write_text("config TCP_CONG_BBR3\nconfig DEFAULT_BBR3\n" + default, newline="\n")
+        config.write_text(SPLIT + '\tdefault "bbr3" if DEFAULT_BBR3\n', newline="\n")
+        makefile.write_text(BBR_RULE + SPLIT_RULE, newline="\n")
         self.file.with_name("tcp_bbr3.c").write_text(V3.replace('"bbr"', '"bbr3"'), newline="\n")
         tip: str = self.commit("original\n")
         git(self.root, "-c", "tag.gpgsign=false", "tag", "v3")
@@ -106,18 +118,27 @@ class Transplant(unittest.TestCase):
         tree: Path = outer / "work/linux"
         ipv4: Path = tree / "net/ipv4"
         ipv4.mkdir(parents=True)
-        (ipv4 / "Kconfig").write_text(default, newline="\n")
+        (ipv4 / "Kconfig").write_text(NATIVE, newline="\n")
+        (ipv4 / "Makefile").write_text(BBR_RULE, newline="\n")
+        (ipv4 / "tcp_bbr.c").write_text("stable v1\n", newline="\n")
         with patch("ci.source.GOOGLE", remote):
             self.assertEqual(resolve_google(tree, {"v3": tip}), tip)
         self.assertEqual(git(tree, "rev-parse", "--show-object-format").strip(), "sha1")
         info: BBR = transplant(tree, base, tip, self.diff)
-        self.assertEqual(info["name"], "bbr3")
+        self.assertEqual(info, {"name": "bbr", "file": "tcp_bbr.c"})
         git(tree, "apply", "--reverse", str(self.diff))
         self.assertFalse((ipv4 / "tcp_bbr3.c").exists())
-        self.assertEqual((ipv4 / "Kconfig").read_text(), default)
+        self.assertEqual((ipv4 / "Kconfig").read_text(), NATIVE)
+        self.assertEqual((ipv4 / "tcp_bbr.c").read_text(), "stable v1\n")
         git(tree, "apply", str(self.diff))
         self.assertEqual(algorithm(tree), info)
-        self.assertIn('default "bbr3" if DEFAULT_BBR3', (ipv4 / "Kconfig").read_text())
+        self.assertEqual((ipv4 / "tcp_bbr.c").read_text(), V3)
+        self.assertFalse((ipv4 / "tcp_bbr3.c").exists())
+        self.assertEqual((ipv4 / "Makefile").read_text(), BBR_RULE)
+        self.assertEqual(
+            (ipv4 / "Kconfig").read_text(),
+            NATIVE.replace("BBR TCP", "BBRv3 TCP").replace("BBRv1", "BBRv3"),
+        )
 
     def test_colliding_disconnect_resets_survive_patch_replay(self) -> None:
         tcp: Path = self.file.with_name("tcp.c")
@@ -164,6 +185,7 @@ class Transplant(unittest.TestCase):
         bbr: bytes = b"obj-$(CONFIG_TCP_CONG_BBR) += tcp_bbr.o\n"
         bic: bytes = b"obj-$(CONFIG_TCP_CONG_BIC) += tcp_bic.o\n"
         header.write_bytes(inq + end)
+        self.file.with_name("Kconfig").write_text(NATIVE, newline="\n")
         makefile.write_bytes(bbr + bic)
         base: str = self.commit("original\n")
 
@@ -174,6 +196,7 @@ class Transplant(unittest.TestCase):
         )
         bbr3: bytes = b"obj-$(CONFIG_TCP_CONG_BBR3) += tcp_bbr3.o\n"
         header.write_bytes(flags + end)
+        self.file.with_name("Kconfig").write_text(SPLIT, newline="\n")
         makefile.write_bytes(bbr + bbr3 + bic)
         self.file.with_name("tcp_bbr3.c").write_text(V3.replace('"bbr"', '"bbr3"'), newline="\n")
         tip: str = self.commit("original\n")
@@ -188,9 +211,9 @@ class Transplant(unittest.TestCase):
         git(self.root, "reset", "--hard", stable)
         git(self.root, "apply", str(self.diff))
         self.assertEqual(header.read_bytes(), flags + bpf + end)
-        self.assertEqual(makefile.read_bytes(), bbr + bbr3 + roccet + bic)
+        self.assertEqual(makefile.read_bytes(), bbr + roccet + bic)
         self.assertEqual(algorithm(self.root), info)
-        self.assertIn("CONFIG_TCP_CONG_BBR3=y", configure_bbr(self.root, info))
+        self.assertIn("CONFIG_TCP_CONG_BBR=y", configure_bbr(self.root, info))
 
     def test_ambiguous_bbr3_rule_stops_port(self) -> None:
         makefile: Path = self.file.with_name("Makefile")
@@ -285,38 +308,29 @@ class Transplant(unittest.TestCase):
         with self.assertRaises(ValueError):
             algorithm(self.root)
 
-    def test_missing_bbr3_default_is_wired_once(self) -> None:
-        self.file.with_name("tcp_bbr3.c").write_text(V3.replace('"bbr"', '"bbr3"'))
-        config: Path = self.file.with_name("Kconfig")
-        config.write_text(
-            'config  TCP_CONG_BBR3\n  config DEFAULT_BBR\n  default  "bbr"  if DEFAULT_BBR\n'
-        )
-        wire_default(self.root, algorithm(self.root))
-        wire_default(self.root, algorithm(self.root))
-        self.assertNotIn(b"\r", config.read_bytes())
-        self.assertEqual(config.read_text().count("config DEFAULT_BBR3\n"), 1)
-        self.assertIn('default "bbr3" if DEFAULT_BBR3', config.read_text())
+    def test_split_changes_require_review(self) -> None:
+        source: Path = self.file.with_name("tcp_bbr3.c")
+        source.write_text(V3.replace('"bbr"', '"bbr3"'))
+        for config, rule in (
+            (SPLIT + '\tdefault "reno" if DEFAULT_BBR3\n', SPLIT_RULE),
+            (SPLIT.replace("\thelp", "\tdepends on FUTURE\n\thelp"), SPLIT_RULE),
+            (SPLIT, SPLIT_RULE * 2),
+        ):
+            self.file.with_name("Kconfig").write_text(config)
+            self.file.with_name("Makefile").write_text(BBR_RULE + rule)
+            with self.assertRaisesRegex(ValueError, "Review split"):
+                use_native_bbr(self.root, algorithm(self.root))
+            self.assertEqual(self.file.read_text(), "original\n")
+        source.write_text(V3 + V3)
+        with self.assertRaisesRegex(ValueError, "Ambiguous"):
+            algorithm(self.root)
 
-    def test_existing_choice_with_missing_string_mapping(self) -> None:
-        self.file.with_name("tcp_bbr3.c").write_text(V3.replace('"bbr"', '"bbr3"'))
-        config: Path = self.file.with_name("Kconfig")
-        config.write_text(
-            "config TCP_CONG_BBR3\nconfig DEFAULT_BBR\n"
-            'config DEFAULT_BBR3\n\tbool "BBR3" if TCP_CONG_BBR3=y\n'
-            'config DEFAULT_TCP_CONG\n\tdefault "bbr" if DEFAULT_BBR\n'
-            '\tdefault "cubic"\n',
-            newline="\n",
-        )
-        wire_default(self.root, algorithm(self.root))
-        wire_default(self.root, algorithm(self.root))
-        data: str = config.read_text()
-        mapping: str = 'default "bbr3" if DEFAULT_BBR3'
-        self.assertEqual(data.count("config DEFAULT_BBR3"), 1)
-        self.assertEqual(data.count(mapping), 1)
-        self.assertLess(data.index(mapping), data.index('default "cubic"'))
-        config.write_text(data.replace(mapping, 'default "reno" if DEFAULT_BBR3'))
-        with self.assertRaisesRegex(ValueError, "Unexpected TCP default mapping"):
-            wire_default(self.root, algorithm(self.root))
+    def test_native_file_only_changes_the_registered_name(self) -> None:
+        v3: str = V3 + '/* "bbr3" */\n'
+        tip: str = self.commit(v3.replace('"bbr"', '"bbr3"'))
+        git(self.root, "checkout", "-q", "--detach", self.base)
+        transplant(self.root, self.base, tip, self.diff)
+        self.assertEqual(self.file.read_text(), v3)
 
     def test_commented_version_and_ambiguous_kbuild_are_rejected(self) -> None:
         self.file.write_text("// " + V3)
@@ -334,4 +348,5 @@ class Transplant(unittest.TestCase):
         self.file.with_name("Makefile").write_text("obj-$(CONFIG_TCP_CONG_BBR3) += tcp_bbr3.o\n")
         info: BBR = algorithm(self.root)
         self.assertEqual(info["name"], "bbr3")
-        self.assertIn("CONFIG_DEFAULT_BBR3=y", configure_bbr(self.root, info))
+        with self.assertRaisesRegex(ValueError, "Kbuild"):
+            configure_bbr(self.root, info)

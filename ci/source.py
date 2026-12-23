@@ -159,44 +159,54 @@ def changed_paths(root: Path, base: str, tip: str) -> list[str]:
     return paths
 
 
-def wire_default(root: Path, bbr: BBR) -> None:
-    """Check the bbr3 Kconfig choice and its runtime name independently."""
-    path: Path = root / "net/ipv4/Kconfig"
-    if not path.exists():
-        return
-    data: str = path.read_text()
-    if not re.search(r"^[ \t]*config[ \t]+TCP_CONG_BBR3\b", data, re.M):
-        return
-    if bbr["name"] != "bbr3":
-        raise ValueError("Unrecognized split BBR registration")
-    original: str = data
-    # The September 2026 series adds the choice but omits the string mapping.
-    if not re.search(r"^[ \t]*config[ \t]+DEFAULT_BBR3\b", data, re.M):
-        data, choices = re.subn(
-            r"^([ \t]*)config[ \t]+DEFAULT_BBR\b",
-            r'\1config DEFAULT_BBR3\n\1\tbool "BBR v3" if TCP_CONG_BBR3=y\n\n\g<0>',
-            data,
+def use_native_bbr(root: Path, bbr: BBR) -> BBR:
+    """Expose v3 under Linux's existing TCP name and Kbuild target."""
+    ipv4: Path = root / "net/ipv4"
+    source: Path = ipv4 / bbr["file"]
+    native: Path = ipv4 / "tcp_bbr.c"
+    if source == native and bbr["name"] == "bbr":
+        return bbr
+    data: str = source.read_text(encoding="utf8")
+    if bbr["name"] == "bbr3":
+        data, count = re.subn(r'^([ \t]*\.name[ \t]*=[ \t]*)"bbr3"', r'\1"bbr"', data, flags=re.M)
+        if count != 1:
+            raise ValueError("Ambiguous BBR registration")
+    if source != native:
+        # Drop only the reviewed v1 help and the extra v3 choice. Keep the
+        # v3 help, native default mapping and unrelated stable-tree changes.
+        config: Path = ipv4 / "Kconfig"
+        kconfig, blocks = re.subn(
+            r'^config TCP_CONG_BBR\n\ttristate "BBR TCP"\n\tdefault n\n\thelp\n'
+            r"(?:(?:\t |  )[^\n]*\n|\n)+config TCP_CONG_BBR3$",
+            "config TCP_CONG_BBR",
+            config.read_text(encoding="utf8"),
             flags=re.M,
         )
-        if choices != 1:
-            raise ValueError("TCP default choice has changed")
-    mappings: list[str] = re.findall(
-        r"^[ \t]*default[ \t]+(\S+)[ \t]+if[ \t]+DEFAULT_BBR3\b", data, re.M
-    )
-    if not mappings:
-        data, anchors = re.subn(
-            r'^([ \t]*)default[ \t]+"bbr"[ \t]+if[ \t]+DEFAULT_BBR[ \t]*$',
-            r'\1default "bbr3" if DEFAULT_BBR3\n\g<0>',
-            data,
+        kconfig, choices = re.subn(
+            r'^\tconfig DEFAULT_BBR3\n\t\tbool "BBR3" if TCP_CONG_BBR3=y\n\n',
+            "",
+            kconfig,
             flags=re.M,
         )
-        if anchors != 1:
-            raise ValueError("TCP default mapping has changed")
-    elif mappings != ['"bbr3"']:
-        raise ValueError("Unexpected TCP default mapping for BBR3")
-    if data != original:
-        path.write_text(data, encoding="utf-8", newline="\n")
-        git(root, "add", "--", "net/ipv4/Kconfig")
+        kconfig = re.sub(r'^\tdefault "bbr3" if DEFAULT_BBR3\n', "", kconfig, flags=re.M)
+        if blocks != 1 or choices != 1 or re.search(r"\b(?:TCP_CONG|DEFAULT)_BBR3\b", kconfig):
+            raise ValueError("Review split BBR Kconfig changes")
+        makefile: Path = ipv4 / "Makefile"
+        rules, removed = re.subn(
+            r"^obj-\$\(CONFIG_TCP_CONG_BBR3\)[ \t]*\+=[ \t]*tcp_bbr3\.o\n",
+            "",
+            makefile.read_text(encoding="utf8"),
+            flags=re.M,
+        )
+        if removed != 1 or "tcp_bbr3" in rules or "CONFIG_TCP_CONG_BBR3" in rules:
+            raise ValueError("Review split BBR Kbuild changes")
+        config.write_text(kconfig, encoding="utf8", newline="\n")
+        makefile.write_text(rules, encoding="utf8", newline="\n")
+        source.unlink()
+        git(root, "add", "--", "net/ipv4/Kconfig", "net/ipv4/Makefile", "net/ipv4/tcp_bbr3.c")
+    native.write_text(data, encoding="utf8", newline="\n")
+    git(root, "add", "--", "net/ipv4/tcp_bbr.c")
+    return algorithm(root)
 
 
 def apply_google(root: Path, patch: bytes) -> None:
@@ -222,7 +232,14 @@ def apply_google(root: Path, patch: bytes) -> None:
 
 def transplant(root: Path, base: str, tip: str, output: Path, port: Path | None = None) -> BBR:
     paths: list[str] = changed_paths(root, base, tip)
-    git(root, "add", "-f", "--", *[p for p in paths if (root / p).is_file()])
+    tracked: set[str] = set(paths)
+    native: str = "net/ipv4/tcp_bbr.c"
+    split: str = "net/ipv4/tcp_bbr3.c"
+    if split in paths:
+        if native in paths or not (root / native).is_file() or (root / split).exists():
+            raise ValueError("Review overlapping BBR implementations")
+        tracked.add(native)
+    git(root, "add", "-f", "--", *sorted(p for p in tracked if (root / p).is_file()))
     original: str = git(root, "write-tree").strip()
     if port and port.is_file():
         # Reviewed replacement diff, scoped to one series AND Google SHA.
@@ -233,7 +250,6 @@ def transplant(root: Path, base: str, tip: str, output: Path, port: Path | None 
         )
         apply_google(root, patch)
     bbr: BBR = algorithm(root)
-    wire_default(root, bbr)
     staged: tuple[str, ...] = ("diff", "--cached", "--no-renames", "--no-ext-diff", "--no-textconv")
     actual: set[str] = set(git(root, *staged, "--name-only", original).splitlines())
     if not actual.issubset(paths):
@@ -247,6 +263,10 @@ def transplant(root: Path, base: str, tip: str, output: Path, port: Path | None 
         omitted: str = git(root, *staged, "--name-only", tip, "--", *missing).strip()
         if omitted:
             raise ValueError(f"Port omitted Google changes: {omitted}")
+    # Validate the raw port before moving v3 into the native Linux target.
+    if bbr["file"] == "tcp_bbr3.c" and not {"net/ipv4/Kconfig", "net/ipv4/Makefile"} <= actual:
+        raise ValueError("Missing split BBR build rules")
+    bbr = use_native_bbr(root, bbr)
     output.write_bytes(git_bytes(root, *staged, "--full-index", "--binary", original))
     return bbr
 
@@ -257,9 +277,11 @@ def algorithm(root: Path) -> BBR:
         if not source.is_file():
             continue
         code: str = source.read_text(encoding="utf8")
-        name: re.Match[str] | None = re.search(r'^[ \t]*\.name\s*=\s*"(bbr3?)"', code, re.M)
-        if name and re.search(r"^[ \t]*#\s*define\s+BBR_VERSION\s+3\b", code, re.M):
-            return {"file": source.name, "name": name[1]}
+        names: list[str] = re.findall(r'^[ \t]*\.name\s*=\s*"(bbr3?)"', code, re.M)
+        if len(names) > 1:
+            raise ValueError("Ambiguous BBR registration")
+        if names and re.search(r"^[ \t]*#\s*define\s+BBR_VERSION\s+3\b", code, re.M):
+            return {"file": source.name, "name": names[0]}
     raise ValueError("Expected Google's BBR v3 version and registered TCP name")
 
 
