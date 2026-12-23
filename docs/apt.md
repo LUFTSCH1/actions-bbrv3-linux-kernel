@@ -38,4 +38,10 @@ sudo journalctl -u kvmnet.service -n 40
 
 发行版仍由原有 APT 仓库提供更新。保留原厂跟踪包，例如 `linux-image-cloud-amd64` 或 `linux-generic`。清理只处理首次安装时运行的同类内核。其他风味、独立安装的头文件、被其他包依赖的模块可能继续占用磁盘。
 
+## 启动钩子与包信息
+
+镜像包按 [Debian 内核手册](https://kernel-team.pages.debian.net/kernel-handbook/ch-update-hooks.html) 调用系统钩子。优先使用 [linux-run-hooks](https://manpages.debian.org/trixie/linux-base/linux-run-hooks.1.en.html)，旧系统通过 `run-parts` 调用已有目录下的钩子。钩子失败或缺少对应的 initramfs 时，先修复报错，再完成包配置和重启。
+
+跟踪包的 `/etc/kernel/postinst.d/kvmnet` 由 dpkg 作为配置文件管理。本地改过此文件的系统升级时可能需要确认差异。镜像、驱动和跟踪包的来源与变更记录位于各自的 `/usr/share/doc/包名/` 目录。
+
 [启动失败或卸载](recovery.md) · [维护自己的仓库](release.md) · [首页](../README.md)

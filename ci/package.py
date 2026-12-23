@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Final, Literal
 
 from ci.amdgpu import DRM
+from ci.debian import binary_control
 from ci.models import Arch, PackageFormat, Plan
 from ci.naming import (
     AMDGPU_PACKAGE,
@@ -14,16 +15,12 @@ from ci.naming import (
     NVIDIA_PACKAGE,
     NVIDIA_VERSION,
     PACKAGE,
+    homepage,
     kernel_abi,
     package_version,
 )
 
 ALPINE: Final[str] = "alpine:3.23"
-
-
-def homepage() -> str:
-    repository: str = os.environ.get("GITHUB_REPOSITORY", "LUFTSCH1/actions-bbrv3-linux-kernel")
-    return f"https://github.com/{repository}"
 
 
 def template(source: str, dest: Path, **values: str | Path | int) -> None:
@@ -105,7 +102,15 @@ def debian(root: Path, meta: Path, dest: Path, plan: Plan, arch: str) -> None:
     amd, amd_tracking = gpu_payload(root, "deb", abi, "amdgpu")
     drm: str = f"linux-drm-{abi}"
     gpu_deps: str = f"{image} (= {version}), {drm} (= {version}), kmod"
-    owner: str = os.environ.get("GITHUB_REPOSITORY_OWNER", "local-build")
+    for tracker, name, payload, target in (
+        (meta, PACKAGE, root, image),
+        (tracking, NVIDIA_PACKAGE, driver, modules),
+        (amd_tracking, AMDGPU_PACKAGE, amd, amd_modules),
+    ):
+        install(
+            payload / f"usr/share/doc/{target}/copyright",
+            tracker / f"usr/share/doc/{name}/copyright",
+        )
     for path, name, depends, description in (
         (root, image, "kmod, initramfs-tools, debianutils", "Linux with Google TCP BBR v3"),
         (meta, PACKAGE, f"{image} (= {version}), grub-common", "Cloud kernel and boot policy"),
@@ -113,13 +118,13 @@ def debian(root: Path, meta: Path, dest: Path, plan: Plan, arch: str) -> None:
             drm_payload(amd, "deb", abi),
             drm,
             f"{image} (= {version}), kmod",
-            f"Shared DRM core for {abi}",
+            "Shared DRM core for the cloud kernel",
         ),
         (
             driver,
             modules,
             gpu_deps,
-            f"NVIDIA {NVIDIA_VERSION} compute modules for {abi}",
+            f"NVIDIA {NVIDIA_VERSION} compute modules for the cloud kernel",
         ),
         (
             tracking,
@@ -127,7 +132,7 @@ def debian(root: Path, meta: Path, dest: Path, plan: Plan, arch: str) -> None:
             f"{PACKAGE} (= {version}), {modules} (= {version})",
             f"Track cloud kernels with NVIDIA {NVIDIA_VERSION}",
         ),
-        (amd, amd_modules, gpu_deps, f"AMD GPU compute modules for {abi}"),
+        (amd, amd_modules, gpu_deps, "AMD GPU compute modules for the cloud kernel"),
         (
             amd_tracking,
             AMDGPU_PACKAGE,
@@ -135,20 +140,7 @@ def debian(root: Path, meta: Path, dest: Path, plan: Plan, arch: str) -> None:
             "Track cloud kernels with AMD GPU compute support",
         ),
     ):
-        scripts: Path = path / "DEBIAN"
-        scripts.mkdir()
-        size: int = sum((p.stat().st_size + 1023) // 1024 for p in path.rglob("*") if p.is_file())
-        control: str = f"""Package: {name}
-Version: {version}
-Architecture: {arch}
-Section: kernel
-Priority: optional
-Maintainer: {PACKAGE} <{owner}@users.noreply.github.com>
-Depends: {depends}
-Installed-Size: {size}
-Description: {description}
-"""
-        (scripts / "control").write_text(control)
+        scripts: Path = binary_control(path, plan, arch, name, depends, description)
         if name == image:
             for stage in ("preinst", "postinst", "prerm", "postrm"):
                 template("packaging/deb/hook", scripts / stage, ABI=abi, STAGE=stage)
@@ -156,6 +148,7 @@ Description: {description}
             for stage in ("postinst", "postrm"):
                 template("packaging/deb/gpu", scripts / stage, ABI=abi)
         elif name == PACKAGE:
+            (scripts / "conffiles").write_text("/etc/kernel/postinst.d/kvmnet\n")
             install("packaging/deb/select", scripts / "postinst", 0o755)
         subprocess.run(
             [
@@ -260,6 +253,18 @@ def alpine(root: Path, dest: Path, plan: Plan, arch: Arch) -> None:
 def kernel_notices(tree: Path, root: Path, fmt: PackageFormat, abi: str) -> None:
     if fmt == "deb":
         doc: Path = root / f"usr/share/doc/linux-image-{abi}"
+        doc.mkdir(parents=True)
+        (doc / "copyright").write_bytes(
+            b"\n".join(
+                (tree / name).read_bytes()
+                for name in (
+                    "COPYING",
+                    "LICENSES/preferred/GPL-2.0",
+                    "LICENSES/exceptions/Linux-syscall-note",
+                )
+            )
+        )
+        return
     elif fmt == "rpm":
         doc = root / f"usr/share/licenses/kvmnet-image-{abi}"
     else:

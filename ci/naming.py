@@ -1,5 +1,6 @@
 """Names shared by the planner, native package builders and signing job."""
 
+import os
 import platform
 import re
 from typing import Final
@@ -17,6 +18,11 @@ GIT_OID: Final[re.Pattern[str]] = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 TAG: Final[re.Pattern[str]] = re.compile(
     rf"v([0-9]+\.[0-9]+\.[0-9]+)-([0-9]+)-{BRAND}-([0-9a-f]{{12}})"
 )
+
+
+def homepage() -> str:
+    repository: str = os.environ.get("GITHUB_REPOSITORY", "LUFTSCH1/actions-bbrv3-linux-kernel")
+    return f"https://github.com/{repository}"
 
 
 def native_arch() -> Arch:

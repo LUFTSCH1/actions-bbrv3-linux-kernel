@@ -2,8 +2,8 @@
 set -eu
 abi='@ABI@'
 stage='@STAGE@'
+exec </dev/null >&2
 export INITRD=Yes
-export DEB_MAINT_PARAMS="$*"
 case "$stage:$1" in
     postinst:configure) depmod -a "$abi" ;;
     prerm:remove)
@@ -14,9 +14,19 @@ case "$stage:$1" in
     preinst:install|preinst:upgrade|postrm:remove|postrm:purge) ;;
     *) exit 0 ;;
 esac
-dir="/etc/kernel/$stage.d"
-if [ -d "$dir" ]; then
-    run-parts --exit-on-error --arg="$abi" --arg="/boot/vmlinuz-$abi" "$dir"
+image="/boot/vmlinuz-$abi"
+if command -v linux-run-hooks >/dev/null; then
+    linux-run-hooks image "$stage" "$abi" "$image" -- "$@"
+else
+    # Older linux-base and early preinst or late postrm may lack the helper.
+    export DEB_MAINT_PARAMS="$*"
+    set --
+    for dir in "/etc/kernel/$stage.d" "/usr/share/kernel/$stage.d"; do
+        if [ -d "$dir" ]; then set -- "$@" "$dir"; fi
+    done
+    if [ "$#" -gt 0 ]; then
+        run-parts --report --exit-on-error --arg="$abi" --arg="$image" "$@"
+    fi
 fi
 if [ "$stage" = postinst ]; then
     test -s "/boot/initrd.img-$abi"

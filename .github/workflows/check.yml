@@ -54,7 +54,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: sh ci/install-signing-tools.sh
+      - run: sh ci/install-signing-tools.sh dpkg-dev
       - name: Sign tiny packages and test all five distribution clients
         env:
           KVMNET_TEST_SIGNING: '1'

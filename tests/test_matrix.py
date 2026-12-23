@@ -1,3 +1,4 @@
+import gzip
 import json
 import os
 import platform
@@ -477,10 +478,59 @@ class ConfigTests(unittest.TestCase):
 
 
 @unittest.skipUnless(
-    platform.system() == "Linux" and shutil.which("dpkg-deb") and platform.machine() in build.ARCH,
-    "requires native dpkg-deb",
+    platform.system() == "Linux"
+    and shutil.which("dpkg-gencontrol")
+    and platform.machine() in build.ARCH,
+    "requires native dpkg-dev",
 )
 class DebianPackageTests(unittest.TestCase):
+    def test_kernel_hook_protocol(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base: Path = Path(tmp)
+            hook: Path = base / "preinst"
+            abi: str = PLAN["abi"]
+            image: str = f"/boot/vmlinuz-{abi}"
+            package.template("packaging/deb/hook", hook, ABI=abi, STAGE="preinst")
+            hook.write_text(
+                hook.read_text()
+                .replace("/etc/kernel/", f"{base}/etc/")
+                .replace("/usr/share/kernel/", f"{base}/share/")
+            )
+            for directory in ("etc", "share"):
+                (base / directory / "preinst.d").mkdir(parents=True)
+            env: dict[str, str] = {"PATH": tmp, "STATUS": "0"}
+            args: list[str | Path] = [hook, "upgrade", "7.3-1", "7.4-2"]
+            for program in ("run-parts", "linux-run-hooks"):
+                stub: Path = base / program
+                stub.write_text(
+                    "#!/bin/sh\n"
+                    "if read -r line; then exit 1; fi\n"
+                    'echo "$INITRD $*"\n'
+                    'echo "$DEB_MAINT_PARAMS"\n'
+                    'exit "$STATUS"\n'
+                )
+                stub.chmod(0o755)
+                result: subprocess.CompletedProcess[str] = subprocess.run(
+                    args, env=env, check=True, text=True, capture_output=True, input="debconf\n"
+                )
+                self.assertFalse(result.stdout)
+                if program == "linux-run-hooks":
+                    self.assertIn(
+                        f"Yes image preinst {abi} {image} -- upgrade 7.3-1 7.4-2\n",
+                        result.stderr,
+                    )
+                else:
+                    self.assertEqual(
+                        result.stderr,
+                        f"Yes --report --exit-on-error --arg={abi} --arg={image} "
+                        f"{base}/etc/preinst.d {base}/share/preinst.d\nupgrade 7.3-1 7.4-2\n",
+                    )
+                failed: subprocess.CompletedProcess[bytes] = subprocess.run(
+                    args, env={**env, "STATUS": "5"}, capture_output=True
+                )
+                self.assertEqual(failed.returncode, 5)
+                self.assertEqual(failed.stderr.count(b"Yes "), 1)
+
     def test_image_and_tracking_package(self) -> None:
         # Build and unpack a tiny fixture without registering it or running its hooks.
         with tempfile.TemporaryDirectory() as tmp:
@@ -498,7 +548,30 @@ class DebianPackageTests(unittest.TestCase):
                 {file.name for file in base.glob("*.deb")},
                 set(package_files(PLAN, "deb", native_arch())),
             )
+            for file in base.glob("*.deb"):
+                name: str = file.name.split("_", 1)[0]
+                data: Path = base / name
+                subprocess.run(["dpkg-deb", "-x", file, data], check=True)
+                doc: Path = data / f"usr/share/doc/{name}"
+                self.assertIn(b"fixture", (doc / "copyright").read_bytes())
+                log: bytes = gzip.decompress((doc / "changelog.Debian.gz").read_bytes())
+                self.assertIn(abi.encode(), log)
+                self.assertIn(
+                    f"{PACKAGE} ({PLAN['version']}-{PLAN['serial']}) stable;".encode(), log
+                )
+                fields: str = subprocess.check_output(["dpkg-deb", "-f", file], text=True)
+                if name != PACKAGE:
+                    self.assertIn(f"Source: {PACKAGE}\n", fields)
+                size: int = 1 + sum(
+                    1 if p.is_dir() else (p.stat().st_size + 1023) // 1024 for p in data.rglob("*")
+                )
+                self.assertIn(f"Installed-Size: {size}\n", fields)
+
             pkg: Path = next(base.glob(f"{PACKAGE}_*_{arch}.deb"))
+            subprocess.run(["dpkg-deb", "-e", pkg, base / "meta-control"], check=True)
+            self.assertEqual(
+                (base / "meta-control/conffiles").read_text(), "/etc/kernel/postinst.d/kvmnet\n"
+            )
             deps: str = subprocess.check_output(["dpkg-deb", "-f", pkg, "Depends"], text=True)
             self.assertIn(f"{image} (= {PLAN['version']}-{PLAN['serial']})", deps)
             self.assertNotIn("nvidia", deps)
