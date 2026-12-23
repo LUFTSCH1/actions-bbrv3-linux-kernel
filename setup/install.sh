@@ -52,6 +52,7 @@ if command -v dkms >/dev/null && [ -n "$(dkms status)" ]; then die 'DKMS detecte
 awk '$2=="/boot" && $1!~/^#/ { found=1 } END {exit !found}' /etc/fstab &&
     { grep -q ' /boot ' /proc/mounts || die 'Separate /boot is not mounted'; }
 rootfs=$(awk '$2=="/" {fs=$3} END {print fs}' /proc/mounts)
+running=$(uname -r)
 # shellcheck disable=SC1091
 . /etc/os-release
 case "$ID" in
@@ -67,19 +68,28 @@ case "$ID" in
         family=apk
         apk --version | grep -Eq 'apk-tools 3\.|apk-tools version 3\.' || die 'apk-tools 3 required'
         [ -s /boot/grub/grub.cfg ] || [ -s /etc/update-extlinux.conf ] || die 'GRUB or Extlinux required'
-        case "$(uname -r)" in
-            *-virt|*-lts) ;;
-            *-luft-cloud-bbrv3-*-kvmnet) [ -s /etc/kvmnet/original ] || die 'Unknown kernel origin' ;;
+        case "$running" in
+            *-virt|*-lts|*-luft-cloud-bbrv3-*-kvmnet) ;;
             *) die 'Boot linux-virt or linux-lts first' ;;
         esac
-        [ -s /boot/vmlinuz-virt ] || [ -s /boot/vmlinuz-lts ] || die 'Install linux-virt or linux-lts' ;;
+        # A repeat install keeps the original flavour even if both are installed.
+        original=$running
+        if [ -s /etc/kvmnet/family ]; then
+            original=$(cat /etc/kvmnet/original) || die 'Unknown kernel origin'
+        fi
+        case "$original" in
+            *-virt|*-lts) fallback=${original##*-} ;;
+            *) die 'Unknown kernel origin' ;;
+        esac
+        apk info -e "linux-$fallback" >/dev/null || die "Install linux-$fallback"
+        [ -s "/boot/vmlinuz-$fallback" ] || die "Missing image $fallback"
+        [ -s "/boot/initramfs-$fallback" ] || die "Missing /boot/initramfs-$fallback" ;;
     *) die "Unsupported distribution $ID" ;;
 esac
 case "$rootfs:$family" in
     ext[234]:*|xfs:*|btrfs:deb|btrfs:rpm) ;;
     *) die "Unsupported root filesystem $rootfs" ;;
 esac
-running=$(uname -r)
 if [ "$family" != apk ]; then
     [ -s "/boot/vmlinuz-$running" ] || die 'No matching local boot image'
     case "$running" in

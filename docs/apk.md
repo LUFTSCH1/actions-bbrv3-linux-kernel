@@ -1,6 +1,6 @@
 # Alpine Linux
 
-适用于 Alpine 3.23 起、使用 apk-tools 3 的 x86_64 与 aarch64 磁盘安装系统。CI 使用 Alpine 3.23 和 3.24 读取仓库。支持 Extlinux 或 GRUB 2。使用 OpenRC 与 crond。首选 `linux-virt` 作为备用，也支持 `linux-lts`。保留其中一个作为初始内核即可。
+适用于 Alpine 3.23 起、使用 apk-tools 3 的 x86_64 与 aarch64 磁盘安装系统。CI 使用 Alpine 3.23 和 3.24 读取仓库。支持 Extlinux 或 GRUB 2。使用 OpenRC 与 crond。
 
 每台机器最多 8 个逻辑 CPU。模块用 gzip 压缩。两种架构都保留[内核加密加速](kernel.md#网络与加密)，CPU 特性由宿主机决定。依赖 RAID 或特定网卡的机器请先核对[模块与驱动取舍](drivers.md)。
 
@@ -10,6 +10,7 @@
 
 ## 安装前
 
+- 从 `linux-virt` 或 `linux-lts` 启动。首次安装会记录当前内核，后续沿用同一风味作为备用。例如，从 `linux-virt` 安装就要保留该包及非空的 `/boot/vmlinuz-virt` 和 `/boot/initramfs-virt`。另装 `linux-lts` 不能替代它。
 - 可用根文件系统包括 ext4 和 XFS。小内存配置去掉了 Btrfs、软件 RAID 与 SquashFS。diskless、USB 根盘及依赖外部模块的系统不适用。
 - 根分区至少留出 64 MiB，`/boot` 至少留出 32 MiB。它们是脚本的最低检查值。另计现有 initramfs、缓存、临时文件和业务数据。尤其需要检查原始 ARM64 Image 大小。
 - 192 MiB 是 QEMU 测试的客户机内存。安装包解压、mkinitfs、守护进程与连接跟踪都会消耗额外内存。首次更新时保留控制台，暂停高耗内存任务，检查 `df -h`、`free -m` 与 `/tmp` 所在文件系统。
@@ -66,7 +67,9 @@ cat /sys/fs/cgroup/cgroup.controllers
 
 ## 更新
 
-`kvmnet maintain` 执行日常维护。手动更新可用 `apk --no-cache add --upgrade linux-luft-cloud-bbrv3@kvmnet`。日常 `apk upgrade` 仍负责系统及原厂内核更新。
+手动更新和每日任务都用 `kvmnet maintain`。安装脚本和维护命令会在替换项目内核前检查备用包、镜像和 initramfs。若检查失败，先按 `/etc/kvmnet/original` 中记录的风味修复原厂内核，确认启动菜单后再试。
+
+日常 `apk upgrade` 仍负责系统及原厂内核更新。直接用 apk 更新项目包会绕过上述预检查。
 
 `uname -r` 以 `-luft-cloud-bbrv3-<12 位摘要>-kvmnet` 结尾。[mkinitfs 触发脚本](https://gitlab.alpinelinux.org/alpine/aports/-/blob/master/main/mkinitfs/mkinitfs.trigger) 读取模块目录中的 `kernel-suffix`，固定写入 `/boot/initramfs-kvmnet`。即使摘要以字母结尾，文件名也保持不变。
 

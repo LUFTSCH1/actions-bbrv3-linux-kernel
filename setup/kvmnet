@@ -84,7 +84,10 @@ maintain() {
             apt-get update -o APT::Update::Error-Mode=any
             apt-get -y --no-remove install "$@" ;;
         rpm) dnf -y --refresh upgrade "$@" ;;
-        apk) apk --no-cache add --upgrade linux-luft-cloud-bbrv3@kvmnet ;;
+        apk)
+            # Unlike versioned packages, this replaces the boot files in place.
+            check_pair "$fallback"
+            apk --no-cache add --upgrade linux-luft-cloud-bbrv3@kvmnet ;;
     esac
     selected=$(cat "$lib/abi")
     check_driver "$selected"

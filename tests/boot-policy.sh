@@ -170,13 +170,28 @@ family=apk
 original=6.18.2-0-virt
 [ "$(printf '%s\n' lts virt | vendor_versions | newest)" = virt ]
 
-# Run the controller with local paths and no access to the host's OpenRC.
+# Standalone BusyBox ash may prefer applets to PATH. Keep these commands
+# local even when the test runs as root.
+cat > "$tmp/kvmnet" <<'EOF'
+id() { echo 0; }
+uname() { if [ "$1" = -r ]; then cat abi; else echo x86_64; fi; }
+df() { echo header; echo "disk 1 1 999999"; }
+rpm() { ./rpm "$@"; }
+modprobe() { ./modprobe "$@"; }
+modinfo() { ./modinfo "$@"; }
+EOF
+cp "$tmp/kvmnet" "$tmp/preflight"
 sed 's|^lib=/usr/lib/kvmnet$|lib=.|; s|^state=/etc/kvmnet$|state=.|
     s|/usr/share/kvmnet/|./|g
-    s|/run/kvmnet.lock|./kvmnet.lock|g' setup/kvmnet > "$tmp/kvmnet"
+    s|/run/kvmnet.lock|./kvmnet.lock|g' setup/kvmnet >> "$tmp/kvmnet"
 grep -qxF 'lib=.' "$tmp/kvmnet"
 grep -qxF 'state=.' "$tmp/kvmnet"
 cp setup/lib/retain.sh "$tmp"
+# Simulate an Alpine sys installation. Stop at the first download.
+sed 's|/etc/kvmnet/|./|g; s|/usr/share/kvmnet/|./|g
+    s|/boot|./boot|g; s|/etc/|./|g; s|/proc/|./|g; s|/sys/|./|g
+    s|/var/lib/dkms|./dkms-db|g; s|/\.dockerenv|./.dockerenv|g' setup/install.sh >> "$tmp/preflight"
+sed 's|/boot/|./boot/|g' setup/lib/boot.sh > "$tmp/apk-boot.sh"
 (
     cd "$tmp"
     export PATH="$tmp:$PATH"
@@ -184,7 +199,6 @@ cp setup/lib/retain.sh "$tmp"
     echo "$original" > original
     echo "$abi-kvmnet" > abi
     echo 'select_kernel() { [ "$*" = "kvmnet virt" ]; }' > boot.sh
-    printf '%s\n' '#!/bin/sh' 'echo 0' > id
     printf '%s\n' '#!/bin/sh' '[ "$*" = "info -e linux-virt" ]' > apk
     printf '%s\n' '#!/bin/sh' '[ "$*" = "add crond default" ]' > rc-update
     cat > rc-service <<'EOF'
@@ -192,7 +206,7 @@ cp setup/lib/retain.sh "$tmp"
 [ "$*" = "--ifnotstarted crond start" ] || exit 1
 [ -f started ] || { [ -f ready ] && echo start >> started; }
 EOF
-    chmod +x id apk rc-update rc-service
+    chmod +x apk rc-update rc-service
     if sh kvmnet enable; then die 'Ignored crond failure'; fi
     [ ! -e enabled ] || die 'Enabled maintenance without crond'
     touch ready
@@ -200,12 +214,63 @@ EOF
     sh kvmnet enable
     [ -f enabled ] && [ "$(cat started)" = start ] || die 'Unexpected crond startup'
 
+    printf '%s\n' '#!/bin/sh' 'exit 0' > dkms
+    printf '%s\n' '#!/bin/sh' 'exit 75' > curl
+    chmod +x dkms curl
+    cp apk-boot.sh boot.sh
+    mkdir boot
+    echo ID=alpine > os-release
+    echo 'disk / ext4 rw 0 0' > mounts
+    echo default=virt > update-extlinux.conf
+    touch fstab
+    cat > apk <<'EOF'
+#!/bin/sh
+case "$*" in
+    --version) echo 'apk-tools 3.0' ;;
+    'info -e linux-virt'|'info -e linux-lts') test -f "$3" ;;
+    *) echo "$*" >> calls ;;
+esac
+EOF
+    preflight() {
+        status=0
+        sh preflight https://repo.invalid "$(printf '%064d' 0)" || status=$?
+        [ "$status" = 75 ]
+    }
+    touch linux-lts
+    echo image > boot/vmlinuz-lts
+    echo initrd > boot/initramfs-lts
+    mv family saved-family
+    echo 6.18.2-0-lts > abi
+    preflight
+    echo "$original" > abi
+    if preflight 2>/dev/null; then die 'Accepted the wrong Alpine flavour'; fi
+    touch linux-virt
+    echo image > boot/vmlinuz-virt
+    if preflight 2>/dev/null; then die 'Accepted a missing initramfs'; fi
+    echo initrd > boot/initramfs-virt
+    preflight
+    mv saved-family family
+    echo 6.18.2-0-lts > abi
+    : > boot/initramfs-virt
+    if preflight 2>/dev/null; then die 'Switched the recorded fallback to lts'; fi
+    echo initrd > boot/initramfs-virt
+    echo "$abi-kvmnet" > abi
+    : > calls
+    for file in linux-virt boot/vmlinuz-virt boot/initramfs-virt; do
+        mv "$file" saved
+        if preflight 2>/dev/null; then die "Reinstalled without $file"; fi
+        if sh kvmnet maintain 2>/dev/null; then die "Upgraded without $file"; fi
+        mv saved "$file"
+    done
+    [ ! -s calls ] || die 'Updated before checking the Alpine fallback'
+    preflight
+    sh kvmnet maintain
+    [ "$(cat calls)" = '--no-cache add --upgrade linux-luft-cloud-bbrv3@kvmnet' ]
+
     # Simulate maintenance with and without a compute subscription. Both
     # package managers must retain the selected driver across kernel upgrades.
     echo "$abi" > abi
     echo 'select_kernel() { test "$1" = "$(cat abi)"; }' > boot.sh
-    printf '%s\n' '#!/bin/sh' 'if [ "$1" = -r ]; then cat abi; else echo x86_64; fi' > uname
-    printf '%s\n' '#!/bin/sh' 'echo header; echo "disk 1 1 999999"' > df
     printf '%s\n' '#!/bin/sh' 'echo "installed linux-image-$(cat abi)"' \
         'echo "installed linux-image-6.12.9-cloud-amd64"' > dpkg-query
     printf '%s\n' '#!/bin/sh' 'case "$1" in' \
@@ -230,7 +295,7 @@ case "$4:$5" in
     *) exit 1 ;;
 esac
 EOF
-    chmod +x uname df dpkg-query rpm apt-get dnf modprobe modinfo
+    chmod +x dpkg-query rpm apt-get dnf modprobe modinfo
     for format in deb rpm; do
         echo "$format" > family
         if [ "$format" = deb ]; then echo 6.12.9-cloud-amd64; else echo 6.12.0-1.el10.x86_64; fi > original
