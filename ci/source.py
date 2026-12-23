@@ -55,6 +55,14 @@ def linux_archive(directory: Path, manifest: SourceManifest) -> Path:
     return directory / f"linux-{manifest['linux']}.tar.xz"
 
 
+def source_hashes(archive: Path) -> dict[str, str]:
+    """Bind the verified tarball and effective port to the full build matrix."""
+    return {
+        path.name: digest(path)
+        for path in (archive, archive.with_suffix(".sign"), archive.with_name("bbr.patch"))
+    }
+
+
 def git_bytes(root: Path | str, *args: str) -> bytes:
     return subprocess.check_output(["git", "-C", str(root), *args])
 
@@ -226,10 +234,20 @@ def transplant(root: Path, base: str, tip: str, output: Path, port: Path | None 
         apply_google(root, patch)
     bbr: BBR = algorithm(root)
     wire_default(root, bbr)
-    actual: list[str] = git(root, "diff", "--cached", "--name-only", original).splitlines()
-    if not set(actual).issubset(paths):
+    staged: tuple[str, ...] = ("diff", "--cached", "--no-renames", "--no-ext-diff", "--no-textconv")
+    actual: set[str] = set(git(root, *staged, "--name-only", original).splitlines())
+    if not actual.issubset(paths):
         raise ValueError("Port touches files outside Google's change set")
-    output.write_bytes(git_bytes(root, "diff", "--cached", "--full-index", original))
+    if f"net/ipv4/{bbr['file']}" not in actual:
+        raise ValueError("The port did not change the selected BBR implementation")
+    # A stable kernel may already contain a Google change. A reviewed
+    # replacement may omit that file only if it already matches the tip.
+    missing: list[str] = sorted(set(paths) - actual)
+    if missing:
+        omitted: str = git(root, *staged, "--name-only", tip, "--", *missing).strip()
+        if omitted:
+            raise ValueError(f"Port omitted Google changes: {omitted}")
+    output.write_bytes(git_bytes(root, *staged, "--full-index", "--binary", original))
     return bbr
 
 
@@ -239,8 +257,8 @@ def algorithm(root: Path) -> BBR:
         if not source.is_file():
             continue
         code: str = source.read_text(encoding="utf8")
-        name: re.Match[str] | None = re.search(r'\.name\s*=\s*"(bbr3?)"', code)
-        if name and re.search(r"#define\s+BBR_VERSION\s+3\b", code):
+        name: re.Match[str] | None = re.search(r'^[ \t]*\.name\s*=\s*"(bbr3?)"', code, re.M)
+        if name and re.search(r"^[ \t]*#\s*define\s+BBR_VERSION\s+3\b", code, re.M):
             return {"file": source.name, "name": name[1]}
     raise ValueError("Expected Google's BBR v3 version and registered TCP name")
 
@@ -274,12 +292,14 @@ def main() -> None:
     series: str = ".".join(plan["version"].split(".")[:2])
     port: Path = Path("patches") / series / f"{tip}.patch"
     diff: Path = target / "bbr.patch"
+    bbr: BBR = transplant(tree, base, tip, diff, port)
     manifest: SourceManifest = {
         **plan,
         "linux_signer": signer,
         "google_base": base,
         "google_tip": tip,
-        "bbr": transplant(tree, base, tip, diff, port),
+        "bbr": bbr,
+        "source_sha256": source_hashes(archive),
         "port": str(port) if port.is_file() else None,
     }
     data: str = json.dumps(manifest, indent=2)

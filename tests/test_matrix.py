@@ -63,6 +63,10 @@ class ConfigTests(unittest.TestCase):
                     self.assertEqual(info["optimization"], "-Os" if fmt == "apk" else "-O2")
                     self.assertEqual(info["lto"], "none" if fmt == "apk" else "thin")
                     for key in (
+                        "TCP_CONG_BBR",
+                        "DEFAULT_BBR",
+                        "MODULES",
+                        "MODULE_COMPRESS" if fmt == "apk" else "MODULE_SIG_SHA384",
                         "NFT_FLOW_OFFLOAD",
                         "VIRTIO_BLK",
                         "BPF_JIT",
@@ -694,6 +698,21 @@ class SigningGate(unittest.TestCase):
                 (Path("out/source") / filename).unlink()
                 with self.assertRaises(FileNotFoundError):
                     repository.collect()
+
+    def test_signer_binds_every_build_to_the_prepared_sources(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            self.create_fixture()
+            Path("out/source/bbr.patch").write_bytes(b"unexpected")
+            with self.assertRaisesRegex(ValueError, "prepared inputs"):
+                repository.collect()
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            self.create_fixture()
+            path: Path = Path("out/apk-aarch64/result.json")
+            result: BuildResult = json.loads(path.read_text())
+            result["source_sha256"]["bbr.patch"] = "0" * 64
+            path.write_text(json.dumps(result))
+            with self.assertRaisesRegex(ValueError, "inconsistent artifact"):
+                repository.collect()
 
     def test_signer_checks_compute_source_and_version(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, chdir(tmp):

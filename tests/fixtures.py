@@ -1,5 +1,6 @@
 """Small, deterministic manifests shared by source, packaging and signing tests."""
 
+import hashlib
 from pathlib import Path
 from typing import Final
 
@@ -29,6 +30,10 @@ SOURCE: Final[SourceManifest] = {
     "google_base": "1" * 40,
     "linux_signer": next(iter(SIGNERS)),
     "port": None,
+    "source_sha256": dict.fromkeys(
+        ("linux-7.3.10.tar.xz", "linux-7.3.10.tar.sign", "bbr.patch"),
+        hashlib.sha256(b"").hexdigest(),
+    ),
 }
 LLVM_PIN: Final[LLVM] = PLAN["llvm"]
 
@@ -61,7 +66,13 @@ def generated_config(arch: Arch, fmt: PackageFormat, name: str = "bbr3") -> str:
         selected.append("KEXEC_IMAGE_VERIFY_SIG")
     if fmt != "apk":
         selected.extend(
-            ["DMA_SHARED_BUFFER", "HMM_MIRROR", "DEVICE_MIGRATION", "DRM_AMDGPU_USERPTR"]
+            [
+                "MODULE_SIG",
+                "DMA_SHARED_BUFFER",
+                "HMM_MIRROR",
+                "DEVICE_MIGRATION",
+                "DRM_AMDGPU_USERPTR",
+            ]
         )
     for algo in ("AES", "GF128HASH", "SHA256", "SHA512", "CHACHA", "POLY1305"):
         selected.append(f"CRYPTO_LIB_{algo}_ARCH")
@@ -69,6 +80,7 @@ def generated_config(arch: Arch, fmt: PackageFormat, name: str = "bbr3") -> str:
     return (
         CONFIGS[arch, fmt]
         + implicit
+        + f"CONFIG_TCP_CONG_{name.upper()}=y\nCONFIG_DEFAULT_{name.upper()}=y\n"
         + f'CONFIG_DEFAULT_TCP_CONG="{name}"\nCONFIG_DEFAULT_NET_SCH="fq"\n'
         f'CONFIG_CC_VERSION_TEXT="ClangBuiltLinux clang version 23.1.8 (llvm {LLVM_PIN["commit"]})"\n'
         "CONFIG_CC_IS_CLANG=y\nCONFIG_LD_IS_LLD=y\n"
@@ -99,6 +111,7 @@ def build_result(arch: Arch, fmt: PackageFormat) -> BuildResult:
         "format": fmt,
         "identity": PLAN["identity"],
         "abi": kernel_abi(PLAN, fmt),
+        "source_sha256": SOURCE["source_sha256"],
         "unsigned_sha256": {},
         "toolchain": check_config(config, arch, fmt, BBR3, LLVM_PIN),
         "boot_memory_kib": MEMORY,

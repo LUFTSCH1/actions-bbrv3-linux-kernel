@@ -80,8 +80,8 @@ gh variable set ENABLE_RELEASES --repo "$REPO" --body true
 - 试构建和正式发布仅在确定要编译内核时[解析 LLVM](../ci/llvm.py)。以 [LLVM 最新正式发布](https://github.com/llvm/llvm-project/releases/latest)为准，自动跟进新主版本，排除草稿和预发布版本。六个任务使用[同一个正式标签和工具链来源](#llvm-版本与构建中断)。LLVM 更新本身不触发构建。
 - `plan` 在 `ubuntu-latest` 上记录本轮 Ubuntu 版本（`llvm.ubuntu`）。六个编译任务按同一版本使用 [GitHub 的原生镜像](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)，amd64 使用 `ubuntu-<版本>`，arm64 使用 `ubuntu-<版本>-arm`。这样即使 `latest` 正在分批切换，也能避免混用不同代的 Ubuntu 构建环境。
 - [准备源码](../ci/source.py) 按 [kernel.org 签名说明](https://www.kernel.org/signature.html) 验证解压后的 tar，校验签名者完整主密钥指纹。通过 HTTPS 获取 Google 仓库，按完整提交 ID 固定版本，并验证[补丁基线](#补丁基线)可从目标 Linux 标签追溯。Google 提交不强制验证 GPG 签名。
-- 提取网络栈相关差异后做三方合并。若上游单独提供 `TCP_CONG_BBR3`，分别检查 Kconfig 的默认选项和算法名映射，按需补齐。实际使用的完整差异保存在 `bbr.patch`，含本项目的兼容调整。内核算法代码、最终配置、验证记录和源包可交叉核对。
-- [编译](../ci/build.py) 和 [打包](../ci/package.py) 无发布密钥。[download-artifact v8](https://github.com/actions/download-artifact/releases/tag/v8.0.0) 在传输摘要不符时终止任务。签名任务核对原始计划、Google 提交、签名者、构建矩阵和签名前的包摘要，再用 `kernel.config` 与启动日志复核[工具链与内存记录](kernel.md#编译器与内存)。只有部署任务持有 Pages 写权限，只有最后归档任务持有 Release 写权限。并发发布串行执行。
+- 提取网络栈相关差异后做三方合并。若上游单独提供 `TCP_CONG_BBR3`，分别检查 Kconfig 的默认选项和算法名映射，按需补齐。完整差异保存在 `bbr.patch`，含本项目的兼容调整。补丁必须改动所选的 BBR 实现。若 Google 改动过的某个文件未出现在补丁中，其内容须已与 Google 目标提交一致。这项检查按文件进行，同一文件内的改动仍需逐段审查。
+- [编译](../ci/build.py) 和 [打包](../ci/package.py) 无发布密钥。[download-artifact v8](https://github.com/actions/download-artifact/releases/tag/v8.0.0) 在传输摘要不符时终止任务。`manifest.json` 和六份构建记录中的 `source_sha256` 列出 Linux 压缩包、分离签名和 `bbr.patch` 的摘要。解包前和签名前分别重算。签名任务核对原始计划、Google 提交、签名者、构建矩阵和签名前的包摘要，再用 `kernel.config` 与启动日志复核[工具链与内存记录](kernel.md#编译器与内存)。只有部署任务持有 Pages 写权限，只有最后归档任务持有 Release 写权限。并发发布串行执行。
 - Alpine 构建任务交付未签名的 APK。签名任务核对构建清单和包的 SHA-256 后，仅在 `apk adbsign` 首次签名时允许读取未签名输入。随后用仓库公钥验包，再生成签名索引。遇到 `UNTRUSTED signature` 时，按日志中的步骤区分签名、验包和索引错误。客户端必须保持验签。
 - 成功标记记录在最新 Release 正文的 HTML 注释中。请保留该注释，不要在同一仓库混发无关的 latest Release。Pages 上线与 Release 创建是两次操作。如果后者失败，站点可能已更新。检查草稿和现有标签，优先重跑失败的归档任务。下一次调度也会重新检查未归档的更新。
 
@@ -181,7 +181,7 @@ APK 的 `.ko.gz` 在打包所用的 Alpine 容器环境中用 `kmod` 生成依�
 1. 首选 [kernel.org 的 ClangBuiltLinux 工具链](https://www.kernel.org/pub/tools/llvm/)。它从正式标签构建，只打包编译 Linux 所需的工具。两个架构的归档都已列出时，计划将各自的 SHA-256 写入 `llvm.sha256`。每个任务复核归档摘要，按 [kernel.org 的方式](https://www.kernel.org/signature.html)对解压后的 tar 验签，再核对 Clang 和 LLD 报告的版本及提交号。工具链安装到工作区的 `work/` 下。
 2. 若归档尚未齐备，查询 [apt.llvm.org](https://apt.llvm.org/) 中对应 Ubuntu 代号和 LLVM 主版本的仓库。两架构的 Clang、LLD 和 LLVM 必须有同一修订。解析器核对正式版本号和包版本中至少 12 位的 Git 提交前缀，将匹配的最新共同修订写入 `llvm.package`。APT 使用限定到该源的密钥验签。
 
-编译后和签名前都要核对最终配置。除了 `CONFIG_CLANG_VERSION` 与 `CONFIG_LLD_VERSION`，还会检查 `CONFIG_CC_VERSION_TEXT` 中的完整提交号或 APT 构建修订，防止混用同版本的其他构建。
+按 [Kconfig](https://docs.kernel.org/kbuild/kconfig.html) 的依赖规则解析配置。编译前和签名前都要核对最终配置，包括 BBR 内建与默认选择、模块签名和压缩方式。除了 `CONFIG_CLANG_VERSION` 与 `CONFIG_LLD_VERSION`，还会检查 `CONFIG_CC_VERSION_TEXT` 中的完整提交号或 APT 构建修订，防止混用同版本的其他构建。
 
 [apt.llvm.org 按分支更新](https://blog.llvm.org/2017/03/some-news-about-aptllvmorg.html)。例如，`llvm-toolchain-resolute-23` 跟踪 LLVM 23 稳定分支。上游[递增补丁版本号](https://github.com/llvm/llvm-project/commit/e3402e4cd501672ff251ab6f628e225720c3b893)后，软件源就可能发布下一版本的快照。即使版本号相同，分支也可能已有正式标签之后的提交。
 

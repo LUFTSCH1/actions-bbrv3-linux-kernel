@@ -14,6 +14,7 @@ from ci.source import (
     algorithm,
     git,
     resolve_google,
+    source_hashes,
     transplant,
     verified_base,
     wire_default,
@@ -218,6 +219,22 @@ class Transplant(unittest.TestCase):
             transplant(self.root, base, tip, self.diff)
         self.assertFalse(self.diff.exists())
 
+    def test_reviewed_port_must_account_for_each_google_file(self) -> None:
+        other: Path = self.file.with_name("tcp_input.c")
+        other.write_text("upstream\n", newline="\n")
+        tip: str = self.commit(V3)
+        git(self.root, "checkout", "-q", "--detach", self.base)
+        port: Path = self.root / "reviewed.patch"
+        port.write_text(
+            git(self.root, "diff", self.base, tip, "--", "net/ipv4/tcp_bbr.c"), newline="\n"
+        )
+        with self.assertRaisesRegex(ValueError, "omitted Google changes: net/ipv4/tcp_input.c"):
+            transplant(self.root, self.base, tip, self.diff, port)
+        self.assertFalse(self.diff.exists())
+        git(self.root, "checkout", self.base, "--", "net/ipv4/tcp_bbr.c")
+        other.write_text("upstream\n", newline="\n")
+        self.assertEqual(transplant(self.root, self.base, tip, self.diff, port)["name"], "bbr")
+
     def test_effective_patch_replays_on_clean_source(self) -> None:
         info: BBR = transplant(self.root, self.base, self.tip, self.diff)
         self.assertEqual(info["name"], "bbr")
@@ -235,15 +252,21 @@ class Transplant(unittest.TestCase):
         archive: Path = src / "linux-7.3.10.tar.xz"
         with tarfile.open(archive, "w:xz", preset=0) as bundle:
             bundle.add(self.file, arcname="linux-7.3.10/net/ipv4/tcp_bbr.c")
+        archive.with_suffix(".sign").touch()
         metadata: SourceManifest = {
             **SOURCE,
             "bbr": info,
+            "source_sha256": source_hashes(archive),
         }
         dest: Path = self.root / "work/linux"
         unpack(src, dest, metadata)
         self.assertEqual(algorithm(dest), info)
         self.assertEqual(self.file.read_text(), "original\n")
         diff.write_text(diff.read_text().replace("BBR_VERSION 3", "BBR_VERSION 1"), newline="\n")
+        with self.assertRaisesRegex(ValueError, "prepared inputs"):
+            unpack(src, self.root / "another", metadata)
+        self.assertFalse((self.root / "another").exists())
+        metadata["source_sha256"] = source_hashes(archive)
         with self.assertRaisesRegex(ValueError, "BBR v3"):
             unpack(src, self.root / "another", metadata)
 
@@ -294,6 +317,17 @@ class Transplant(unittest.TestCase):
         config.write_text(data.replace(mapping, 'default "reno" if DEFAULT_BBR3'))
         with self.assertRaisesRegex(ValueError, "Unexpected TCP default mapping"):
             wire_default(self.root, algorithm(self.root))
+
+    def test_commented_version_and_ambiguous_kbuild_are_rejected(self) -> None:
+        self.file.write_text("// " + V3)
+        with self.assertRaisesRegex(ValueError, "BBR v3"):
+            algorithm(self.root)
+        self.file.write_text(V3)
+        rule: str = "obj-$(CONFIG_TCP_CONG_BBR) += tcp_bbr.o\n"
+        for text in ("# " + rule, rule * 2, rule.rstrip() + ".extra\n"):
+            self.file.with_name("Makefile").write_text(text)
+            with self.assertRaisesRegex(ValueError, "Kbuild"):
+                configure_bbr(self.root, algorithm(self.root))
 
     def test_split_google_layout(self) -> None:
         self.file.with_name("tcp_bbr3.c").write_text(V3.replace('"bbr"', '"bbr3"'))

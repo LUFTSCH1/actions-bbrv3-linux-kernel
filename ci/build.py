@@ -25,7 +25,7 @@ from ci.models import (
 )
 from ci.naming import BRAND, FORMATS, kernel_abi, native_arch, package_files
 from ci.package import ALPINE, kernel_notices, package
-from ci.source import algorithm, digest, linux_archive
+from ci.source import algorithm, digest, linux_archive, source_hashes
 from ci.validation import boot_samples, check_config, network_cflags, network_text_delta
 
 ARCH: Final[dict[Arch, tuple[str, str]]] = {
@@ -47,18 +47,22 @@ def config_inputs(arch: Arch, fmt: PackageFormat) -> str:
 def configure_bbr(tree: Path, bbr: BBR) -> str:
     makefile: str = (tree / "net/ipv4/Makefile").read_text()
     obj: str = re.escape(bbr["file"][:-2]) + r"\.o\b"
-    match: re.Match[str] | None = re.search(
-        r"obj-\$\(CONFIG_(TCP_CONG_BBR3?)\)\s*\+=\s*" + obj, makefile
+    rules: list[str] = re.findall(
+        r"^[ \t]*obj-\$\(CONFIG_(TCP_CONG_BBR3?)\)[ \t]*\+=[ \t]*" + obj + r"(?=[ \t#]|$)",
+        makefile,
+        re.M,
     )
-    if not match:
-        raise ValueError("Unknown Google BBR Kbuild rule")
-    symbol: str = match[1]
+    if len(rules) != 1:
+        raise ValueError("Expected exactly one Google BBR Kbuild rule")
+    symbol: str = rules[0]
     choice: str = symbol.replace("TCP_CONG_", "DEFAULT_")
     return f"CONFIG_{symbol}=y\nCONFIG_{choice}=y\n"
 
 
 def unpack(src: Path, tree: Path, plan: SourceManifest) -> None:
     archive: Path = linux_archive(src, plan)
+    if source_hashes(archive) != plan["source_sha256"]:
+        raise ValueError("Source archive or BBR patch differs from the prepared inputs")
     patch: Path = src / "bbr.patch"
     tree.mkdir(parents=True)
     subprocess.run(["tar", "-xJf", archive, "--strip-components=1", "-C", tree], check=True)
@@ -311,6 +315,7 @@ def main() -> None:
         "abi": abi,
         "format": fmt,
         "arch": arch,
+        "source_sha256": plan["source_sha256"],
         "unsigned_sha256": {name: digest(dest / name) for name in files},
         "toolchain": toolchain,
         "boot_memory_kib": samples["max"],

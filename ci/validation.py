@@ -10,7 +10,7 @@ from ci.llvm import validate as validate_llvm
 from ci.models import BBR, LLVM, Arch, PackageFormat, Toolchain
 
 BUILTIN: Final[list[str]] = """
-CC_IS_CLANG LD_IS_LLD 64BIT SMP EFI EFI_STUB EFI_PARTITION PCI PCI_MSI ACPI DEVTMPFS BLK_DEV_INITRD
+CC_IS_CLANG LD_IS_LLD MODULES 64BIT SMP EFI EFI_STUB EFI_PARTITION PCI PCI_MSI ACPI DEVTMPFS BLK_DEV_INITRD
 RD_GZIP RD_XZ RD_ZSTD VIRTIO_PCI VIRTIO_BLK VIRTIO_NET VIRTIO_CONSOLE
 VIRTIO_BALLOON HW_RANDOM_VIRTIO SCSI_VIRTIO BLK_DEV_SD BLK_DEV_NVME SATA_AHCI
 RPS XPS BQL RFS_ACCEL PARAVIRT_TIME_ACCOUNTING NO_HZ_IDLE HIGH_RES_TIMERS PREEMPT_LAZY
@@ -40,7 +40,7 @@ IP_SET IP_VS IP_NF_IPTABLES_LEGACY IP6_NF_IPTABLES_LEGACY NETFILTER_XT_MATCH_SOC
 IGB IGC IXGBE I40EVF R8169 USB_HID
 """.split()
 EXCLUDE: Final[list[str]] = (
-    "X86_NATIVE_CPU KVM KEXEC WLAN BT SOUND MEDIA_SUPPORT HIBERNATION KASAN "
+    "LOCALVERSION_AUTO X86_NATIVE_CPU KVM KEXEC WLAN BT SOUND MEDIA_SUPPORT HIBERNATION KASAN "
     "DRM_RADEON DRM_NOUVEAU DRM_I915 DRM_XE".split()
 )
 HOST_MODULES: Final[list[str]] = """
@@ -131,6 +131,9 @@ def check_config(
         NET_SCH_PIE="m",
         NET_SCH_FQ_PIE="m",
     )
+    suffix: str = "BBR3" if bbr["file"] == "tcp_bbr3.c" else "BBR"
+    required[f"TCP_CONG_{suffix}"] = "y"
+    required[f"DEFAULT_{suffix}"] = "y"
     extra: dict[str, list[str]] = {
         # The crypto library selects these arch backends internally. Validate the
         # generated configuration instead of setting hidden symbols in a fragment.
@@ -150,7 +153,12 @@ def check_config(
         ],
         "deb": ["SECURITY_APPARMOR", "BTRFS_FS"],
         "rpm": ["SECURITY_SELINUX", "BTRFS_FS"],
-        "apk": ["CC_OPTIMIZE_FOR_SIZE", "MODULE_COMPRESS_GZIP", "MODULE_DECOMPRESS"],
+        "apk": [
+            "CC_OPTIMIZE_FOR_SIZE",
+            "MODULE_COMPRESS",
+            "MODULE_COMPRESS_GZIP",
+            "MODULE_DECOMPRESS",
+        ],
     }
     if fmt == "apk":
         required["LTO_NONE"] = "y"
@@ -166,7 +174,9 @@ def check_config(
             KEXEC_SIG="y",
             CRASH_DUMP="y",
             PROC_VMCORE="y",
+            MODULE_SIG="y",
             MODULE_SIG_ALL="y",
+            MODULE_SIG_SHA384="y",
             MODULE_SIG_KEY_TYPE_ECDSA="y",
             FW_LOADER_COMPRESS_XZ="y",
             FW_LOADER_COMPRESS_ZSTD="y",
@@ -203,6 +213,7 @@ def check_config(
             [
                 "KEXEC_FILE",
                 "CRASH_DUMP",
+                "MODULE_SIG",
                 "ZONE_DEVICE",
                 "HSA_AMD",
                 "HSA_AMD_SVM",
@@ -211,6 +222,7 @@ def check_config(
             ]
         )
     else:
+        excluded.append("MODULE_COMPRESS")
         available.extend(["I40E", "ICE", "MLX5_CORE", "BNXT", "SCSI_MPT3SAS", "MEGARAID_SAS"])
     problems.extend(f"missing {k}" for k in available if cfg.get(k) not in ("m", "y"))
     problems.extend(f"unwanted {k}" for k in excluded if cfg.get(k) in ("m", "y"))

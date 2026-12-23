@@ -45,6 +45,7 @@ class BBR(TypedDict):
 
 class SourceManifest(BuildPlan):
     linux_signer: str
+    source_sha256: dict[str, str]
     google_tip: str
     google_base: str
     port: str | None
@@ -82,6 +83,7 @@ class BuildResult(TypedDict):
     format: PackageFormat
     identity: str
     abi: str
+    source_sha256: dict[str, str]
     unsigned_sha256: dict[str, str]
     toolchain: Toolchain
     ram_mib: int

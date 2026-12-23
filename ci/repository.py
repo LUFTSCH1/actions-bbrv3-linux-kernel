@@ -25,7 +25,15 @@ from ci.models import (
 )
 from ci.naming import ARCHES, NVIDIA_VERSION, kernel_abi, package_files, release_id
 from ci.package import ALPINE
-from ci.source import NVIDIA_COMMIT, NVIDIA_PATCH, SIGNERS, digest, linux_archive, nvidia_archive
+from ci.source import (
+    NVIDIA_COMMIT,
+    NVIDIA_PATCH,
+    SIGNERS,
+    digest,
+    linux_archive,
+    nvidia_archive,
+    source_hashes,
+)
 from ci.validation import boot_samples, check_config, network_text_delta
 
 SITE: Final[Path] = Path("site")
@@ -64,6 +72,8 @@ def collect() -> RepositoryManifest:
     if plan["linux_signer"] not in SIGNERS:
         raise ValueError("Unrecognized kernel.org signer in manifest")
     archive: Path = linux_archive(source, plan)
+    if source_hashes(archive) != plan["source_sha256"]:
+        raise ValueError("Source archive or BBR patch differs from the prepared inputs")
     for path in (
         archive,
         archive.with_suffix(".sign"),
@@ -96,6 +106,7 @@ def collect() -> RepositoryManifest:
                 {p.name for p in src.glob(f"*.{fmt}")} != set(files)
                 or result["unsigned_sha256"] != {name: digest(src / name) for name in files}
                 or result["identity"] != plan["identity"]
+                or result.get("source_sha256") != plan["source_sha256"]
                 or result["arch"] != arch
                 or result["format"] != fmt
                 or result["abi"] != abi
