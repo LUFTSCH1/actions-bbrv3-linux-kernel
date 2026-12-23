@@ -38,6 +38,8 @@ modprobe -S "$abi" --show-depends sch_fq_pie
 
 ## 重启与更新
 
+确认 `dnf repolist` 中有 `kvmnet`。执行 [`sudo dnf --refresh check-update linux-luft-cloud-bbrv3`](https://dnf.readthedocs.io/en/latest/command_ref.html#check-update-command)，使用 DNF5 时可执行 [`sudo dnf5 --refresh check-upgrade linux-luft-cloud-bbrv3`](https://dnf5.readthedocs.io/en/latest/commands/check-upgrade.8.html)。退出码 100 表示有更新，0 表示没有更新。
+
 确认新旧启动项的内核路径和 initramfs 正确后，执行 `sudo systemctl reboot`。重启后检查以下结果。
 
 ```sh

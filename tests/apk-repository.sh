@@ -13,6 +13,7 @@ for image in alpine:3.23 alpine:3.24; do
         -v "$site/apk:/repo:ro" -v "$site/keys/kvmnet.ec.pub:/public/kvmnet.ec.pub:ro" \
         "$image" sh -ec '
         echo "v3 /repo" > /tmp/repositories
+        echo "v3 @kvmnet /repo" > /tmp/tagged
         mkdir /empty
         # Refresh each architecture explicitly and compare the downloaded bytes to the staged
         # artifact.
@@ -21,6 +22,12 @@ for image in alpine:3.23 alpine:3.24; do
         for arch in x86_64 aarch64; do
             mkdir "/tmp/$arch"
             cd "/tmp/$arch"
+            # The installed world dependency uses @kvmnet. Check its visible policy separately
+            # from the untagged fetch used below for byte-for-byte package verification.
+            # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/src/app_policy.c#L44-L57
+            apk --arch "$arch" --keys-dir /public --repositories-file /tmp/tagged \
+                policy linux-luft-cloud-bbrv3 > policy
+            grep -F "@kvmnet /repo" policy
             apk --arch "$arch" --keys-dir /public --repositories-file /tmp/repositories \
                 --force-refresh update
             apk --arch "$arch" --keys-dir /public --repositories-file /tmp/repositories \

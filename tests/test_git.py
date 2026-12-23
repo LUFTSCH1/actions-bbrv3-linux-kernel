@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from ci import release
 from ci.models import Checkout
+from ci.naming import ARCHES, FORMATS
 from ci.plan import PreviousRelease, checkout, google_refs, last_release, plan, recipe
 from ci.source import digest, git, resolve_google
 
@@ -147,6 +148,7 @@ class GitFormats(unittest.TestCase):
             **project,
             "google_tip": tip,
             "fingerprint": "test",
+            "gpg_expires": 1893456000,
             "llvm": {
                 "ubuntu": "26.04",
                 "version": "23.1.8",
@@ -158,19 +160,42 @@ class GitFormats(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as tmp,
             chdir(tmp),
+            patch.dict(os.environ, PAGE_URL="https://example.org/linux/"),
             patch("ci.release.checkout", return_value=project),
             patch("ci.release.subprocess.run") as run,
         ):
             path: Path = Path("assets/manifest.json")
             path.parent.mkdir()
             path.write_text(json.dumps(manifest))
-            (path.parent / "SHA256SUMS").write_text(f"{digest(path)}  manifest.json\n")
+            checksums: Path = path.parent / "SHA256SUMS"
+            checksums.write_text(f"{digest(path)}  manifest.json\n")
+            with self.assertRaisesRegex(ValueError, "Missing release attachments"):
+                release.main(preview=True)
+            for fmt in FORMATS:
+                for arch in ARCHES:
+                    for name in ("kernel.config", "modules.txt"):
+                        (path.parent / f"{fmt}-{arch}-{name}").write_text("sample\n")
+            checksums.write_text(
+                "".join(f"{digest(p)}  {p.name}\n" for p in path.parent.iterdir() if p != checksums)
+            )
             for suffix in ("asc", "mldsa"):
                 (path.parent / f"SHA256SUMS.{suffix}").touch()
+            with patch("builtins.print") as preview:
+                release.main(preview=True)
+            self.assertIn("发布预览", preview.call_args.args[0])
+            run.assert_not_called()
             release.main()
             args: list[str] = run.call_args.args[0]
             self.assertEqual(args[args.index("--target") + 1], project["commit"])
-            data: dict[str, str] = {"tag_name": args[3], "body": args[args.index("--notes") + 1]}
+            self.assertEqual(args[args.index("--notes-file") + 1], "-")
+            data: dict[str, str] = {"tag_name": args[3], "body": run.call_args.kwargs["input"]}
+            self.assertIn("https://example.org/linux`", data["body"])
+            self.assertIn("2030-01-01 00:00:00 UTC", data["body"])
+            self.assertEqual(data["body"].count("-modules.txt)"), 6)
+            self.assertEqual(data["body"].count("-kernel.config)"), 6)
+            self.assertIn("Google BBR v3", data["body"])
+            self.assertIn("net.core.default_qdisc", data["body"])
+            self.assertNotIn("发布预览", data["body"])
             self.assertIn("LLVM/Clang `23.1.8`", data["body"])
             self.assertIn("ClangBuiltLinux", data["body"])
             self.assertIn("1" * 40, data["body"])
@@ -179,7 +204,12 @@ class GitFormats(unittest.TestCase):
                 patch("ci.plan.read_json", return_value=data),
                 patch.dict(os.environ, GH_TOKEN="test"),
             ):
-                previous: PreviousRelease | None = last_release("owner/repo")
+                with (
+                    patch("ci.plan.time.time", return_value=1893456000),
+                    patch("builtins.print") as warn,
+                ):
+                    previous: PreviousRelease | None = last_release("owner/repo")
+                    self.assertIn("::warning::", warn.call_args.args[0])
             self.assertEqual(previous, ("7.3.10", 100, manifest["identity"]))
             (path.parent / "unlisted.deb").touch()
             with self.assertRaisesRegex(ValueError, "signed checksum list"):

@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 import xml.etree.ElementTree as ET
 from contextlib import chdir
@@ -15,7 +16,7 @@ from unittest.mock import patch
 
 from fixtures import SOURCE, build_result, driver_fixture, kernel_fixture
 
-from ci import package, repository
+from ci import package, pages, repository
 from ci.models import PackagedBuild, ReleaseManifest, RepositoryManifest, SourceManifest
 from ci.naming import ARCHES, kernel_abi, package_files
 from ci.source import digest
@@ -109,6 +110,8 @@ class SignaturePolicy(unittest.TestCase):
             listing * 2,
             listing.replace(":22:", ":1:"),
             listing.replace("scSC", "cC"),
+            listing.replace("scSC", "sc"),
+            listing.replace("scSC", "scSCD"),
             listing + sec.replace("sec:", "ssb:"),
         ):
             with self.subTest(wrong=wrong), self.assertRaises(ValueError):
@@ -213,6 +216,37 @@ def tiny_packages(metadata: SourceManifest) -> RepositoryManifest:
 # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-verify.8.scd#L9-L21
 @unittest.skipUnless(SIGNING, "requires the Ubuntu signing toolchain and Docker")
 class SigningIntegration(unittest.TestCase):
+    # Use throwaway directories, not a maintainer's keyring. GnuPG self-signatures have
+    # second precision, so advance past the initial signature before requesting a later expiry.
+    # https://www.gnupg.org/documentation/manuals/gnupg/OpenPGP-Key-Management.html#index-quick_002dset_002dexpire
+    # https://github.com/gpg/gnupg/blob/a17cd7e9089bb4b89cb0edc5731778c4d1906a0f/doc/DETAILS#L149-L153
+    def test_offline_renewal_preserves_signers(self) -> None:
+        make: list[str] = ["sh", str(Path("ci/new-keys.sh").resolve())]
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            subprocess.run([*make, "old"], check=True)
+            previous: bytes = Path("old/archive.secret").read_bytes()
+            time.sleep(2)
+            subprocess.run([*make, "--renew", "old", "next"], check=True)
+            self.assertEqual(Path("old/archive.secret").read_bytes(), previous)
+            self.assertNotEqual(Path("next/archive.secret").read_bytes(), previous)
+            self.assertNotEqual(
+                Path("next/archive.asc").read_bytes(), Path("old/archive.asc").read_bytes()
+            )
+            for name in ("kvmnet.ec", "kvmnet.mldsa", "kvmnet.ec.pub", "kvmnet.mldsa.pub"):
+                self.assertEqual(
+                    (Path("old") / name).read_bytes(), (Path("next") / name).read_bytes()
+                )
+            old, new = (Path(d, "gnupg/listing").read_text() for d in ("old", "next"))
+            self.assertEqual(
+                old.split("fpr:")[1].splitlines()[0], new.split("fpr:")[1].splitlines()[0]
+            )
+            self.assertGreater(
+                int(new.split("pub:")[1].split(":")[5]), int(old.split("pub:")[1].split(":")[5])
+            )
+            subprocess.run([*make, "--trial", "trial"], check=True)
+            with self.assertRaises(subprocess.CalledProcessError):
+                subprocess.run([*make, "--renew", "trial", "forbidden"], check=True)
+
     def test_signed_repositories_and_independent_verification(self) -> None:
         root: str = self.enterContext(tempfile.TemporaryDirectory())
         for directory in ("setup", "packaging", "tests"):
@@ -232,6 +266,18 @@ class SigningIntegration(unittest.TestCase):
                 repository.rpm(home, key)
                 repository.apk(ec)
                 manifest: ReleaseManifest = repository.publish_files(metadata, key, pq)
+                self.assertGreater(manifest["gpg_expires"], time.time())
+                # Ensure Pages verification covers every published package and transitive index.
+                # https://manpages.debian.org/trixie/apt/apt-secure.8.en.html#SIGNED_REPOSITORIES
+                checks: dict[str, str] = pages.published_files(repository.ASSETS)
+                self.assertEqual(
+                    checks,
+                    {
+                        p.relative_to(repository.SITE).as_posix(): digest(p)
+                        for p in repository.SITE.rglob("*")
+                        if p.is_file() and p.name != "index.html" and "source" not in p.parts
+                    },
+                )
             finally:
                 subprocess.run(["gpgconf", "--kill", "gpg-agent"])
             # Re-import the same disposable keys through the production path.

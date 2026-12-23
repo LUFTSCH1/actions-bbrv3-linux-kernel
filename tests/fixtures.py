@@ -93,6 +93,7 @@ def generated_config(arch: Arch, fmt: PackageFormat, name: str = "bbr") -> str:
     return (
         CONFIGS[arch, fmt]
         + implicit
+        + "CONFIG_HZ=250\n"
         + f"CONFIG_TCP_CONG_{name.upper()}=y\nCONFIG_DEFAULT_{name.upper()}=y\n"
         + f'CONFIG_DEFAULT_TCP_CONG="{name}"\nCONFIG_DEFAULT_NET_SCH="fq"\n'
         f'CONFIG_CC_VERSION_TEXT="ClangBuiltLinux clang version 23.1.8 (llvm {LLVM_PIN["commit"]})"\n'
@@ -149,6 +150,7 @@ def build_result(arch: Arch, fmt: PackageFormat) -> BuildResult:
         "abi": kernel_abi(PLAN, fmt),
         "source_sha256": SOURCE["source_sha256"],
         "unsigned_sha256": {},
+        "modules_sha256": hashlib.sha256(b"image\tkernel/test.ko\n").hexdigest(),
         "toolchain": check_config(config, arch, fmt, BBR3, LLVM_PIN),
         "boot_memory_kib": MEMORY,
         "ram_mib": 192 if fmt == "apk" else 512,

@@ -14,7 +14,7 @@ git rev-parse --show-object-format
 
 1. 默认分支使用 `main`。检查与发布跟随 GitHub 托管的 [`ubuntu-latest`](https://github.com/actions/runner-images#available-images)。等待 **Checks** 通过。该工作流用 [Ubuntu 默认的 LLVM](https://ubuntu.com/developers/docs/reference/availability/llvm/) 编译和链接两种架构的小样本，检查 QEMU 设备、宿主架构的 initramfs 工具及 DEB、RPM、APK 打包。独立的签名检查用临时密钥签署两种架构的小样本，在五个发行版中验包，并检查漏签、篡改和错误的公钥哈希都会导致失败。整个过程无需编译内核。
 2. 打开 **Actions → Kernel release → Run workflow**，选择 `main`，关闭 `publish` 和 `force`。测试修复时需新建运行，**Re-run jobs** 会沿用原提交。试跑会验签源码、移植补丁、完成六组原生编译和 QEMU 启动检查，再用临时密钥签名并测试五个发行版的软件源。无需配置生产密钥和 Pages，也不会创建 Release。
-3. 在 Actions 制品中查看各组的 `boot.log`、`kernel.config` 和 `result.json`。amd64 另有 `boot-qemu64.log`。`trial-report` 提供临时公钥、签名清单、校验和、项目许可证和对应提交的 `project-source.tar.gz`。六个构建任务上传的是签名前的包，签名后的 RPM 和 APK 校验值会变化。可用 `builds[].unsigned_sha256` 核对签名前的制品。制品保留 1 天。请勿在服务器上信任试跑密钥。
+3. 在签名任务的 Summary 中查看 Release 正文预览。在 Actions 制品中查看各组的 `boot.log`、`kernel.config`、`modules.txt` 和 `result.json`。amd64 另有 `boot-qemu64.log`。`trial-report` 提供六份模块清单和最终配置、临时公钥、签名清单、校验和、项目许可证和对应提交的 `project-source.tar.gz`。六个构建任务上传的是签名前的包，签名后的 RPM 和 APK 校验值会变化。可用 `builds[].unsigned_sha256` 核对签名前的制品。制品保留 1 天。请勿在服务器上信任试跑密钥。
 
 ## 首发前的安装验证
 
@@ -30,19 +30,39 @@ QEMU 直接加载内核和测试用 initramfs，在来宾里运行最小 OCI 容
 
 自行托管时，将下文的 `REPO` 和安装说明中的 `BASE` 分别换成自己的仓库与 Pages 根地址。上传密钥前确认目标仓库和环境。
 
-在 **Settings → Pages** 把 Source 设置为 **GitHub Actions**。在 **Settings → Environments** 创建 `signing` 和 `github-pages`，部署分支限制为默认分支。只向 `signing` 写入签名凭据。`test-signing` 供试跑使用，保持无密钥。需要无人值守发布时，环境不要设置每次人工批准。保护默认分支，重点审核工作流、`ci/`、包脚本和安装脚本的变更。
+### 仓库设置
+
+| GitHub 设置 | 值 |
+| --- | --- |
+| Settings → Pages → Build and deployment → Source | [GitHub Actions](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages#deploying-github-pages-artifacts) |
+| Settings → Environments → `signing`、`github-pages` | [Selected branches and tags](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments#creating-an-environment)，只加分支 `main`。无人值守时关闭逐次人工审批 |
+| Settings → Environments → `test-signing` | 保持空环境。试跑使用一次性密钥 |
+| Settings → Rules → Rulesets | 保护 `main`，禁止强推和删除，建议合并前要求 Checks 通过。重点审核工作流、`ci/`、打包与安装脚本 |
+| Settings → Secrets and variables → Actions → Variables | 首发时不建 `ENABLE_RELEASES`。确认升级通过后设置为 `true` |
+
+工作流按任务申请[最小权限](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idpermissions)。仓库默认权限可保持只读。部署使用 `pages: write` 和 `id-token: write`，创建 Release 使用 `contents: write`。无需另建个人访问令牌。若限制标签创建，确保发布任务能创建项目的 `v*` 标签。
+
+### 生成密钥
 
 在配有 Git、GnuPG 2.4、OpenSSL 3.5 或更高版本的可信 Linux 主机上，从项目目录外调用 [密钥生成脚本](../ci/new-keys.sh)。使用一个全新的目录。
 
 ```sh
-sh /path/to/actions-bbrv3-linux-kernel/ci/new-keys.sh kvmnet-signing
+KEYGEN=/path/to/actions-bbrv3-linux-kernel/ci/new-keys.sh
+cd "$HOME"
+sh "$KEYGEN" kvmnet-signing
 cd kvmnet-signing
 ```
 
-脚本生成 Ed25519、ECDSA P-384 和 ML-DSA-65 三套独立密钥。CI 需要无口令私钥。离线加密备份整个目录，限制本地访问，不要提交或打印私钥。OpenPGP 有效期两年，应提前安排续期。以下命令使用已经认证的 GitHub CLI 和 GNU coreutils。
+脚本生成 Ed25519、ECDSA P-384 和 ML-DSA-65 三套独立密钥。CI 需要无口令私钥。离线加密备份整个目录，限制本地访问，不要提交或打印私钥。OpenPGP 有效期两年。将[续期](#续期与换钥)加入维护日历，首次提醒设在到期前 90 天。保留初次生成的 `gnupg/openpgp-revocs.d/` 吊销证书。
 
-```sh
+### 配置签名环境
+
+在可信工作站进入密钥目录。用已登录的 GitHub CLI 和 GNU coreutils 执行以下 Bash 命令。[三个 Secret](https://cli.github.com/manual/gh_secret_set) 存储私钥的 Base64 编码，[三个 Variable](https://cli.github.com/manual/gh_variable_set) 固定签名身份。六项均属于 `signing` 环境。
+
+```bash
+set -euo pipefail
 REPO=LUFTSCH1/actions-bbrv3-linux-kernel
+gh auth status
 base64 -w0 archive.secret | gh secret set RELEASE_GPG_B64 --env signing --repo "$REPO"
 base64 -w0 kvmnet.ec | gh secret set RELEASE_APK_B64 --env signing --repo "$REPO"
 base64 -w0 kvmnet.mldsa | gh secret set RELEASE_MLDSA_B64 --env signing --repo "$REPO"
@@ -57,19 +77,60 @@ sha256sum archive.asc kvmnet.ec.pub kvmnet.mldsa.pub
 
 通过可信渠道向安装者公布三个公钥文件的 SHA-256 与完整 OpenPGP 指纹。只从待验证的同一站点获取公钥和哈希，无法独立确认首次信任。
 
+### 首次发布与自动构建
+
 首次发布前确认默认分支的 Checks 和完整试跑均已通过，并完成安装和回退验证。先不设置 `ENABLE_RELEASES`。
 
-1. 手动运行 `publish=true`、`force=false`。检查 `pages` 和 `release` 均成功。确认站点与 Release 的 `manifest.json` 相同，三份公钥的 SHA-256 与离线结果一致。在测试机上通过正式 HTTPS 地址验证仓库。
+1. 在 `main` 上手动运行 **Kernel release**，设置 `publish=true`、`force=false`、`trial_repository=false`。这一步会公开软件源和 Release。检查 `pages` 和 `release` 均成功。将 Release 列出的公钥摘要与离线记录逐一比对。按 [APT](apt.md)、[DNF](dnf.md)、[APK](apk.md) 指南从正式地址安装，核对候选版本与来源。
 2. 上游和构建配方未变时，以相同参数新建一次运行。应只有 `plan` 执行，输出 `Already published`。`publish=false` 的试跑始终构建，不能验证去重。
 3. 验证同一签名身份下的升级后，开启自动发布。若使用 `force=true` 验证升级，它会实际发布新修订版。
 
 ```sh
+REPO=LUFTSCH1/actions-bbrv3-linux-kernel
 gh variable set ENABLE_RELEASES --repo "$REPO" --body true
 ```
 
 启用后，默认分支每小时第 23 和第 53 分钟检查 Linux 与 Google BBR v3，每天计划检查 48 次。构建输入与最新正式发布相同时，流程在 `plan` 结束。需要构建时，`source` 先运行测试，再下载内核源码。
 
 调度可能延迟或被跳过。公开仓库连续 60 天无活动时，GitHub 会[停用定时工作流](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows)。检查最近一次 `schedule` 运行中 `plan` 的实际执行状态。将仓库变量 `ENABLE_RELEASES` 改为 `false` 可暂停自动发布，不影响手动发布。
+
+## Release 正文与软件源
+
+[Markdown 模板](../ci/release.md)按安装、默认值、驱动、构建和验证分组，参考 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/#principles)。GitHub 的 [`.github/release.yml`](https://docs.github.com/en/repositories/releasing-projects-on-github/automatically-generated-release-notes#configuring-automatically-generated-release-notes)用于归类合并的 PR。本项目用[渲染程序](../ci/release.py)填入签名清单中的版本、ABI、构建输入、公钥和到期时间，通过 [`gh release create --notes-file -`](https://cli.github.com/manual/gh_release_create#options) 发布。正文底部的两条 HTML 注释分别供到期提醒和构建去重使用。
+
+改动驱动范围或默认配置时，同步更新模板及[驱动说明](drivers.md)。每次构建按实际文件生成六份模块清单，签名前复核摘要。试跑和正式发布都先预览正文。模板缺少字段会中止本次发布。
+
+[部署后检查](../ci/pages.py)使用 Pages 返回的 HTTPS 地址，逐项比对安装脚本、许可证、公钥、清单及其签名、包管理索引和全部软件包。下载失败或缓存内容过旧时，仅重试未通过的文件。所有文件一致后创建 Release。Pages 已部署的内容此时已对外可见。若归档失败，核查站点、草稿和标签，优先重跑失败的任务。
+
+Pages 只保留当前版本。客户端若看到旧索引中包路径返回 404，刷新索引后重试。[Pages 站点上限为 1 GB，月流量软限制为 100 GB](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits#usage-limits)。项目在 950 MB 处停止部署。大规模分发时应提前安排镜像和带宽。
+
+## 续期与换钥
+
+正式 OpenPGP 密钥用于 APT、RPM 和 Release，默认有效期两年。试跑密钥只用一天。APK 的 P-384 公钥和 Release 的 ML-DSA-65 公钥都是独立的裸公钥，没有证书到期日。
+
+`plan` 检查最新 Release 的 OpenPGP 到期时间，剩余不超过 90 天时输出 Actions 警告，未触发编译时也会检查。此警告不负责发送通知。发布任务不回写 Secrets，也不自动替客户端更换信任材料。
+
+1. 把仓库变量 `ENABLE_RELEASES` 设为 `false`，等待正在发布的任务完成。取出最近一次完整备份，在仓库外执行下列命令。目标目录必须尚不存在。
+
+   ```sh
+   KEYGEN=/path/to/actions-bbrv3-linux-kernel/ci/new-keys.sh
+   cd "$HOME"
+   sh "$KEYGEN" --renew kvmnet-signing kvmnet-renewed
+   ```
+
+2. 脚本在新目录导入原密钥，使用 [`gpg --quick-set-expire`](https://www.gnupg.org/documentation/manuals/gnupg/OpenPGP-Key-Management.html#index-quick_002dset_002dexpire) 将有效期设为从操作日起两年。确认完整指纹与两份 OpenSSL 公钥摘要保持不变，OpenPGP 到期时间延后。保存新的 `archive.asc` 摘要，加密备份新目录并保留原吊销证书。
+3. 通过独立渠道提前分发新公钥和摘要，按[客户端续期步骤](signing.md#更新已有客户端的公钥)更新已有主机。先在测试机确认新公钥仍能验证当前仓库。仅更新 `signing` 的一个 Secret。
+
+   ```bash
+   set -euo pipefail
+   REPO=LUFTSCH1/actions-bbrv3-linux-kernel
+   base64 -w0 "$HOME/kvmnet-renewed/archive.secret" |
+       gh secret set RELEASE_GPG_B64 --env signing --repo "$REPO"
+   ```
+
+4. 手动以 `publish=true`、`force=true` 发布。密钥不参与构建去重，强制构建会生成新修订。核对正式源的 `archive.asc`、新到期时间和三种客户端的升级结果，再恢复调度。
+
+密钥丢失、泄露或需变更签名身份时，按换钥处理。停止使用受影响的私钥，发布吊销信息，通过独立渠道分发新信任根，验证客户端后再恢复发布。续期保留私钥，无法处置泄露。
 
 ## 更新规则
 
@@ -83,7 +144,7 @@ gh variable set ENABLE_RELEASES --repo "$REPO" --body true
 - `source` 任务核对 Google 变更范围，在临时 Git 索引中统一 BBR 的注册名和构建目标，再与 Linux 稳定版做三方合并。合并结果必须改动 `tcp_bbr.c`。省略的文件必须与转换后的目标内容一致。最终差异保存在 `bbr.patch`，供全部构建任务共用。
 - [编译](../ci/build.py) 和 [打包](../ci/package.py) 无发布密钥。[download-artifact v8](https://github.com/actions/download-artifact/releases/tag/v8.0.0) 在传输摘要不符时终止任务。`manifest.json` 和六份构建记录中的 `source_sha256` 列出 Linux 压缩包、分离签名和 `bbr.patch` 的摘要。解包前和签名前分别重算。签名任务核对原始计划、Google 提交、签名者、构建矩阵和签名前的包摘要，再用 `kernel.config` 与启动日志复核[工具链与内存记录](kernel.md#编译器与内存)。只有部署任务持有 Pages 写权限，只有最后归档任务持有 Release 写权限。并发发布串行执行。
 - Alpine 构建任务交付未签名的 APK。签名任务核对构建清单和包的 SHA-256 后，仅在 `apk adbsign` 首次签名时允许读取未签名输入。随后用仓库公钥验包，再生成签名索引。遇到 `UNTRUSTED signature` 时，按日志中的步骤区分签名、验包和索引错误。客户端必须保持验签。
-- 成功标记记录在最新 Release 正文的 HTML 注释中。请保留该注释，不要在同一仓库混发无关的 latest Release。Pages 上线与 Release 创建是两次操作。如果后者失败，站点可能已更新。检查草稿和现有标签，优先重跑失败的归档任务。下一次调度也会重新检查未归档的更新。
+- 仅将本工作流创建的正式版本标为 latest。请保留正文中的构建标记。下一次调度会重新检查未归档的更新。
 
 ## 命名与升级
 
@@ -120,9 +181,7 @@ linux-image-aarch64-7.3.10-1797700000-luft-cloud-bbrv3-a1b2c3d4e5f6.apk
 
 签名任务将同一个 OpenPGP 完整指纹传给 [RPM 4.20](https://rpm.org/docs/4.20.x/man/rpmsign.8.html) 的 `%_gpg_name` 和 [RPM 6](https://rpm.org/docs/6.0.x/man/rpmsign.1) 的 `%_openpgp_sign_id`。每个包都必须在只导入本次公钥的独立密钥库中通过 `rpmkeys` 校验，才能生成仓库索引。
 
-[验签步骤与兼容范围](signing.md)包括完整发布、单个附件和试跑报告的验证方法。首次正式发布前如已生成 RSA 密钥，按上文重新生成三套密钥并更新 `signing` 环境。工作流会拒绝旧算法或不匹配的公钥。
-
-换钥前先用旧信任链分发新指纹。若站点已切换，客户端应先取得可信的新公钥哈希，再运行安装脚本更新本地信任。禁止临时关闭验签。Pages 仅保留当前快照，客户端使用旧缓存遇到 404 或哈希不匹配时应刷新索引并重试。
+[验签步骤与兼容范围](signing.md)包括完整发布、单个附件和试跑报告的验证方法。工作流会拒绝不匹配的算法或公钥。
 
 ## 许可证与源码归档
 

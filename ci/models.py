@@ -125,6 +125,7 @@ class BuildResult(TypedDict):
     abi: str
     source_sha256: dict[str, str]
     unsigned_sha256: dict[str, str]
+    modules_sha256: str
     toolchain: Toolchain
     ram_mib: int
     boot_memory_kib: dict[str, int]
@@ -157,4 +158,5 @@ class RepositoryManifest(SourceManifest):
 class ReleaseManifest(RepositoryManifest):
     fingerprint: str
     keys: dict[str, str]
+    gpg_expires: int
     repository_sha256: dict[str, str]

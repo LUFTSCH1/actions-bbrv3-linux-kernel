@@ -262,6 +262,11 @@ jobs:
           sh ../setup/verify-release.sh "$archive" "$mldsa"
           echo "archive_pin=$archive" >> "$GITHUB_OUTPUT"
           echo "mldsa_pin=$mldsa" >> "$GITHUB_OUTPUT"
+      # Preview the same Markdown on trial and production runs. A missing field must stop
+      # publication before uploading a Pages artifact.
+      # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#adding-a-job-summary
+      - name: Preview the release notes
+        run: python3 -m ci.release --preview >> "$GITHUB_STEP_SUMMARY"
       # Require native clients to accept the signed indexes before staging anything for Pages.
       # https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages#linking-separate-build-and-deploy-jobs
       - name: Check signed repositories on all five distributions
@@ -276,6 +281,8 @@ jobs:
           name: trial-report
           path: |
             assets/LICENSE
+            assets/*-modules.txt
+            assets/*-kernel.config
             assets/project-source.tar.gz
             assets/manifest.json*
             assets/SHA256SUMS*
@@ -325,6 +332,10 @@ jobs:
       id-token: write
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # Pass the deployed URL to the release job without reconstructing custom domains.
+    # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idoutputs
+    outputs:
+      page_url: ${{ steps.deployment.outputs.page_url }}
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -341,6 +352,10 @@ jobs:
   # https://docs.github.com/en/rest/releases/releases#get-the-latest-release
   release:
     needs: [sign, pages]
+    # Use the same deployed URL for the download checks and the public installation instructions.
+    # https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#needs-context
+    env:
+      PAGE_URL: ${{ needs.pages.outputs.page_url }}
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -375,6 +390,11 @@ jobs:
             sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends gpgv
           fi
           sh ../setup/verify-release.sh "$ARCHIVE_PIN" "$MLDSA_PIN"
+      # A successful deployment can still serve stale files. Require the signed repository and
+      # every package over public HTTPS before marking this build as latest.
+      # https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages#deploying-github-pages-artifacts
+      - name: Verify the live package repositories
+        run: python3 -m ci.pages
       # Limit the release token to the step creating the draft and publishing the verified files.
       # https://cli.github.com/manual/gh_release_create
       - name: Archive packages and corresponding source

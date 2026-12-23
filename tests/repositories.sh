@@ -15,7 +15,17 @@ driver=$(python3 -c 'import json; print(next(b["nvidia"]["version"] for b in jso
 for image in debian:13 ubuntu:24.04; do
     docker run --rm --network=none -v "$site:/srv:ro" -e ABI="$abi" -e DRIVER="$driver" "$image" sh -ec '
         rm -f /etc/apt/sources.list.d/*.sources
-        echo "deb [signed-by=/srv/keys/archive.asc] file:/srv/apt stable main" > /etc/apt/sources.list
+        # Exercise the deb822 source used by the installer. Enable both architectures in this
+        # isolated multiarch client so a missing secondary index cannot pass unnoticed.
+        # https://manpages.debian.org/trixie/apt/sources.list.5.en.html#DEB822-STYLE_FORMAT
+        cat > /etc/apt/sources.list.d/kvmnet.sources <<EOF
+Types: deb
+URIs: file:/srv/apt
+Suites: stable
+Components: main
+Architectures: amd64 arm64
+Signed-By: /srv/keys/archive.asc
+EOF
         dpkg --add-architecture arm64
         apt-get -o APT::Update::Error-Mode=any update
         cd /tmp
@@ -39,8 +49,14 @@ done
 # Require independent RPM and repository verification on Fedora and both Rocky generations.
 # https://dnf.readthedocs.io/en/latest/conf_ref.html#gpgcheck-label
 # https://dnf.readthedocs.io/en/latest/conf_ref.html#repo-gpgcheck-label
+# Apply the actual installer allowlist. A signed RPM hidden by includepkgs is unavailable
+# to the dependency solver. Pass the literal value as data, never execute the installer here.
+# https://dnf.readthedocs.io/en/latest/conf_ref.html#include-label
+filter=$(sed -n 's/^includepkgs=//p' "$site/install.sh")
+test -n "$filter"
 for image in fedora:44 rockylinux/rockylinux:9 rockylinux/rockylinux:10; do
-    docker run --rm --network=none -v "$site:/srv:ro" -e ABI="$abi" -e DRIVER="$driver" "$image" sh -ec '
+    docker run --rm --network=none -v "$site:/srv:ro" -e ABI="$abi" -e DRIVER="$driver" \
+        -e FILTER="$filter" "$image" sh -ec '
         rpmkeys --import /srv/keys/archive.asc
         mkdir -p /tmp/repos
         for arch in x86_64 aarch64; do
@@ -51,6 +67,7 @@ baseurl=file:///srv/rpm/$arch
 gpgkey=file:///srv/keys/archive.asc
 gpgcheck=1
 repo_gpgcheck=1
+includepkgs=$FILTER
 enabled=1
 EOF
             # Force the client architecture for metadata resolution. Verify dependency headers and
@@ -58,8 +75,17 @@ EOF
             # https://dnf.readthedocs.io/en/latest/command_ref.html#options
             # https://rpm.org/docs/6.1.x/man/rpm.8#QUERY_OPTIONS
             # https://rpm.org/docs/6.1.x/man/rpmkeys.8#OPTIONS
+            # Query names without table truncation. Surround names with delimiters so a driver
+            # tracker cannot be mistaken for the kernel tracker on either DNF generation.
+            # https://dnf.readthedocs.io/en/latest/command_ref.html#repoquery-command
+            # https://dnf5.readthedocs.io/en/latest/commands/repoquery.8.html#formatting-options
             dnf --setopt=reposdir=/tmp/repos --forcearch="$arch" -y --refresh \
-                list --available linux-luft-cloud-bbrv3 "linux-luft-cloud-bbrv3-nvidia-$DRIVER" linux-luft-cloud-bbrv3-amdgpu
+                repoquery --available --queryformat="=%{name}=" > /tmp/available
+            for name in linux-luft-cloud-bbrv3 "linux-luft-cloud-bbrv3-nvidia-$DRIVER" \
+                linux-luft-cloud-bbrv3-amdgpu "kvmnet-image-$ABI" "kvmnet-nvidia-$ABI" \
+                "kvmnet-amdgpu-$ABI" "kvmnet-drm-$ABI"; do
+                grep -F "=$name=" /tmp/available
+            done
             rpm -qpR /srv/rpm/"$arch"/linux-luft-cloud-bbrv3-amdgpu-*.rpm | grep -F "kvmnet-amdgpu-$ABI ="
             for gpu in amdgpu nvidia; do
                 rpm -qpR /srv/rpm/"$arch"/kvmnet-"$gpu"-*.rpm | grep -F "kvmnet-drm-$ABI ="

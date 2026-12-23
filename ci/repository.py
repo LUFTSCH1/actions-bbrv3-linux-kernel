@@ -130,6 +130,8 @@ def collect() -> RepositoryManifest:
             )
             if (
                 {p.name for p in src.glob(f"*.{fmt}")} != set(files)
+                or not (src / "modules.txt").is_file()
+                or result["modules_sha256"] != digest(src / "modules.txt")
                 or result["unsigned_sha256"] != {name: digest(src / name) for name in files}
                 or result["identity"] != plan["identity"]
                 or result.get("source_sha256") != plan["source_sha256"]
@@ -174,7 +176,7 @@ def collect() -> RepositoryManifest:
             for name in files:
                 shutil.copyfile(src / name, dest / name)
             packages: dict[str, str] = {f"{folder}/{name}": asset for name, asset in files.items()}
-            evidence: list[str] = ["boot.log", "kernel.config"]
+            evidence: list[str] = ["boot.log", "kernel.config", "modules.txt"]
             if "qemu64" in samples:
                 evidence.append("boot-qemu64.log")
             if fmt != "apk":
@@ -246,6 +248,8 @@ def signing_key(listing: str) -> str:
         or secrets[0][0] != "sec"
         or secrets[0][3] != "22"
         or "s" not in secrets[0][11]
+        or "S" not in secrets[0][11]
+        or "D" in secrets[0][11]
         or secrets[0][16] != "ed25519"
     ):
         raise ValueError("Expected one Ed25519 OpenPGP signing key without subkeys")
@@ -285,7 +289,20 @@ def prepare_keys(home: Path, secrets: dict[str, str] | None) -> tuple[str, Path,
     run("gpg", "--batch", "--import", private / "archive.secret")
     listing: str = output("gpg", "--batch", "--with-colons", "--list-secret-keys").decode()
     key: str = signing_key(listing)
-    save(keys / "archive.asc", output("gpg", "--no-emit-version", "--armor", "--export", key))
+    # Match the offline digest and export only the current self-signature after a renewal.
+    # https://manpages.debian.org/trixie/apt/apt-secure.8.en.html#USER_CONFIGURATION
+    save(
+        keys / "archive.asc",
+        output(
+            "gpg",
+            "--no-emit-version",
+            "--armor",
+            "--export-options",
+            "export-minimal",
+            "--export",
+            key,
+        ),
+    )
     ec: Path = private / "kvmnet.ec"
     pq: Path = private / "kvmnet.mldsa"
     export_public(ec, keys / "kvmnet.ec.pub", "ASN1 OID: secp384r1")
@@ -518,11 +535,23 @@ def publish_files(plan: RepositoryManifest, key: str, pq: Path) -> ReleaseManife
                 f"apk/{arch}/Packages.adb",
             ]
         )
+    # Include the files fetched after the signed roots. createrepo_c chooses the compression
+    # and checksum prefixes. Derive these names from its output instead of assuming gzip.
+    # https://manpages.debian.org/trixie/createrepo-c/createrepo_c.8.en.html#OPTIONS
+    # https://manpages.debian.org/trixie/apt-utils/apt-ftparchive.1.en.html#DESCRIPTION
+    indexes: set[str] = set(roots)
+    for pattern in ("apt/dists/**/*", "rpm/*/repodata/*"):
+        indexes.update(p.relative_to(SITE).as_posix() for p in SITE.glob(pattern) if p.is_file())
+    # Report the primary key's actual expiration time (field seven), including after renewal.
+    # https://github.com/gpg/gnupg/blob/a17cd7e9089bb4b89cb0edc5731778c4d1906a0f/doc/DETAILS#L149-L153
+    listing: str = output("gpg", "--batch", "--with-colons", "--list-keys", key).decode()
+    (expires,) = (row.split(":")[6] for row in listing.splitlines() if row.startswith("pub:"))
     manifest: ReleaseManifest = {
         **plan,
+        "gpg_expires": int(expires),
         "fingerprint": key,
         "keys": {p.name: digest(p) for p in (SITE / "keys").iterdir()},
-        "repository_sha256": {name: digest(SITE / name) for name in roots},
+        "repository_sha256": {name: digest(SITE / name) for name in sorted(indexes)},
     }
     # Serialize the manifest once and sign those bytes. Finish copying all release assets before
     # enumerating them for SHA256SUMS.

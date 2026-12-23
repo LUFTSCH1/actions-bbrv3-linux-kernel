@@ -27,6 +27,14 @@ APT 使用 Ed25519 验证仓库。下载 Release 附件时可在另一台机器�
 
 ## 重启与更新
 
+检查软件源和候选版本。[`apt-cache policy`](https://manpages.debian.org/trixie/apt/apt-cache.8.en.html#DESCRIPTION) 应列出项目源的 `stable/main`。模拟升级时核对新增的镜像及对应的 GPU 依赖。
+
+```sh
+sudo apt-get update --error-on=any
+apt-cache policy linux-luft-cloud-bbrv3
+apt-get -s upgrade --with-new-pkgs
+```
+
 在控制台准备好后执行 `sudo reboot`。重新登录后检查以下结果。
 
 ```sh

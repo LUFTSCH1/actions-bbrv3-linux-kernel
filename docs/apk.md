@@ -67,6 +67,8 @@ cat /sys/fs/cgroup/cgroup.controllers
 
 ## 更新
 
+执行 `apk update` 和 [`apk policy linux-luft-cloud-bbrv3`](https://man.archlinux.org/man/apk-policy.8.en)，核对候选版本及来源。保留 `/etc/apk/world` 中的 `linux-luft-cloud-bbrv3@kvmnet` 约束，后续由 apk 处理更新。
+
 运行 `apk upgrade` 前，按 `/etc/kvmnet/original` 记录的风味确认原厂内核包、镜像和 initramfs 齐全。检查 `/etc/mkinitfs/mkinitfs.conf` 中的触发器仍然启用。单独更新项目包可用 `apk add --upgrade linux-luft-cloud-bbrv3@kvmnet`。
 
 Extlinux 根据 `/etc/update-extlinux.conf` 的 `default=kvmnet` [重新生成菜单](https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/syslinux/update-extlinux#L182-L213)，GRUB 使用 `/etc/grub.d/09_kvmnet`。两个引导器都使用固定风味名。发行版触发器生成的菜单已匹配默认项、备用项及各自的 initramfs 时，项目钩子会沿用现有菜单。更新后按上文检查两套启动项。

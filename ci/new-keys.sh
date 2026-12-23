@@ -8,7 +8,15 @@ set -eu
 umask 077
 identity='actions-bbrv3-linux-kernel archive'
 expiry=2y
-if [ "${1-}" = --trial ]; then
+previous=
+# Renew into a fresh directory. Keeping the previous export intact makes the new public
+# certificate and its expiration independently comparable before changing the CI secret.
+# https://www.gnupg.org/documentation/manuals/gnupg/OpenPGP-Key-Management.html#index-quick_002dset_002dexpire
+if [ "${1-}" = --renew ]; then
+    [ "$#" = 3 ] || { echo 'Usage: new-keys.sh --renew OLD NEW' >&2; exit 2; }
+    previous=$(cd -P -- "$2" && pwd -P)
+    shift 2
+elif [ "${1-}" = --trial ]; then
     identity='CI trial only <test@example.invalid>'
     expiry=1d
     shift
@@ -26,8 +34,8 @@ openssl list -signature-algorithms | grep -qw ML-DSA-65 || {
 # reuse the operator's GnuPG home.
 # https://git-scm.com/docs/git-rev-parse.html#_options
 # https://manpages.debian.org/trixie/gpg/gpg.1.en.html#GNUPGHOME
-mkdir -m 700 "$1"
-cd "$1"
+mkdir -m 700 -- "$1"
+cd -P -- "$1"
 if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     echo 'Refusing to store private keys inside a checkout' >&2
     exit 1
@@ -39,25 +47,68 @@ mkdir -m 700 "$GNUPGHOME"
 # https://manpages.debian.org/trixie/gpg/gpg.1.en.html#The_quick_key_manipulation_interface
 # https://manpages.debian.org/trixie/gpg/gpg.1.en.html#Unattended_key_generation
 trap 'gpgconf --kill gpg-agent' EXIT
-gpg --batch --pinentry-mode loopback --passphrase '' \
-    --quick-generate-key "$identity" ed25519 sign "$expiry"
+if [ -z "$previous" ]; then
+    gpg --batch --pinentry-mode loopback --passphrase '' \
+        --quick-generate-key "$identity" ed25519 sign "$expiry"
+else
+    # This project has one primary Ed25519 signer, no subkeys and one production UID.
+    # Reject trial keys, revoked keys and mismatched public backups before extending the primary.
+    # https://github.com/gpg/gnupg/blob/a17cd7e9089bb4b89cb0edc5731778c4d1906a0f/doc/DETAILS#L64-L85
+    # https://github.com/gpg/gnupg/blob/a17cd7e9089bb4b89cb0edc5731778c4d1906a0f/doc/DETAILS#L149-L184
+    # https://www.gnupg.org/documentation/manuals/gnupg/OpenPGP-Key-Management.html#index-quick_002dset_002dexpire
+    gpg --batch --import "$previous/archive.secret"
+    gpg --batch --with-colons --list-secret-keys > "$GNUPGHOME/listing"
+    before=$(awk -F: '$1=="sec" { print $7; exit }' "$GNUPGHOME/listing")
+    fpr=$(awk -F: -v uid="$identity" '
+        $1=="sec" { keys++; valid=($2!="r" && $4=="22" && $17=="ed25519") }
+        $1=="ssb" { keys++ }
+        $1=="uid" { users++; match_uid=($10==uid) }
+        $1=="fpr" { fingerprint=$10 }
+        END {
+            if (keys!=1 || users!=1 || !valid || !match_uid || !fingerprint) exit 1
+            print fingerprint
+        }' "$GNUPGHOME/listing") || { echo 'Expected a production signing key' >&2; exit 1; }
+    gpg --batch --no-emit-version --armor --export-options export-minimal --export "$fpr" |
+        cmp - "$previous/archive.asc"
+    gpg --batch --pinentry-mode loopback --passphrase '' --quick-set-expire "$fpr" "$expiry"
+fi
+# Export the current self-signature in the same form as the signing job. Preserve the private
+# backup separately from the .asc file used by APT and DNF.
+# https://manpages.debian.org/trixie/apt/apt-secure.8.en.html#USER_CONFIGURATION
 gpg --batch --export-secret-keys > archive.secret
-gpg --no-emit-version --armor --export > archive.asc
+gpg --batch --no-emit-version --armor --export-options export-minimal --export > archive.asc
 # Use independent key pairs for APK signing and the second detached release signature. The project
 # selects P-384 and ML-DSA-65.
 # https://docs.openssl.org/3.5/man1/openssl-genpkey/#ec-key-generation-options
 # https://docs.openssl.org/3.5/man1/openssl-genpkey/#ml-dsa-key-generation-options
-openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out kvmnet.ec
-openssl genpkey -algorithm ML-DSA-65 -out kvmnet.mldsa
+if [ -z "$previous" ]; then
+    openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out kvmnet.ec
+    openssl genpkey -algorithm ML-DSA-65 -out kvmnet.mldsa
+else
+    # An OpenPGP extension must leave both independent signing identities unchanged.
+    # https://docs.openssl.org/3.5/man1/openssl-pkey/#output-options
+    cp "$previous/kvmnet.ec" "$previous/kvmnet.mldsa" .
+fi
 # Export only public keys for verification and pin their exact encodings separately from
 # private-key backups.
 # https://docs.openssl.org/3.5/man1/openssl-pkey/#output-options
 for key in kvmnet.ec kvmnet.mldsa; do
-    openssl pkey -in "$key" -pubout -out "$key.pub"
+    openssl pkey -in "$key" -passin pass: -pubout -out "$key.pub"
+    if [ -n "$previous" ]; then cmp "$previous/$key.pub" "$key.pub"; fi
 done
 # In GnuPG's machine-readable key listing the first fpr record identifies the primary key in field
 # ten. Record independent file digests for consumers.
 # https://github.com/gpg/gnupg/blob/a17cd7e9089bb4b89cb0edc5731778c4d1906a0f/doc/DETAILS#L64-L65
 # https://manpages.debian.org/trixie/coreutils/sha256sum.1.en.html#DESCRIPTION
-gpg --with-colons --fingerprint | awk -F: '$1=="fpr" { print "GPG_FINGERPRINT=" $10; exit }'
+# Field seven is the expiration timestamp. Display it in UTC for the maintenance calendar.
+# https://github.com/gpg/gnupg/blob/a17cd7e9089bb4b89cb0edc5731778c4d1906a0f/doc/DETAILS#L149-L153
+# https://www.gnu.org/software/coreutils/manual/html_node/Seconds-since-the-Epoch.html
+gpg --batch --with-colons --list-keys > "$GNUPGHOME/listing"
+awk -F: '$1=="fpr" { print "GPG_FINGERPRINT=" $10; exit }' "$GNUPGHOME/listing"
+expires=$(awk -F: '$1=="pub" { print $7; exit }' "$GNUPGHOME/listing")
+if [ -n "$previous" ] && ! [ "$expires" -gt "$before" ]; then
+    echo 'OpenPGP expiration did not advance' >&2
+    exit 1
+fi
+date -u -d "@$expires" '+OpenPGP expiry: %F %T UTC'
 sha256sum archive.asc kvmnet.ec.pub kvmnet.mldsa.pub

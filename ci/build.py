@@ -335,6 +335,30 @@ def section_sizes(tree: Path, tools: Path) -> dict[str, int]:
     return {k: v for k, v in sections.items() if k in (".text", ".rodata", ".data", ".bss", ".BTF")}
 
 
+# Kbuild lists the built-in modules separately. Inventory loadable files after the package
+# split so compressed names, out-of-tree modules and the shared DRM owner match the payloads.
+# https://docs.kernel.org/kbuild/kbuild.html#modules-builtin
+# https://docs.kernel.org/kbuild/modules.html#module-installation
+def module_inventory(root: Path, abi: str, fmt: PackageFormat) -> str:
+    relative: Path = Path("lib/modules" if fmt == "apk" else "usr/lib/modules") / abi
+    base: Path = root / relative
+    groups: dict[str, list[str]] = {"builtin": (base / "modules.builtin").read_text().splitlines()}
+    owners: dict[str, Path] = {"image": base}
+    if fmt != "apk":
+        for name in ("drm", "amdgpu", "nvidia"):
+            owners[name] = root.parent / name / relative
+    suffix: str = ".ko.gz" if fmt == "apk" else ".ko"
+    for name, directory in owners.items():
+        groups[name] = [
+            p.relative_to(directory).as_posix()
+            for p in directory.rglob(f"*{suffix}")
+            if p.is_file()
+        ]
+    if not all(groups.values()):
+        raise ValueError("Empty kernel module inventory group")
+    return "".join(f"{role}\t{path}\n" for role, paths in groups.items() for path in sorted(paths))
+
+
 # Use the runner's architecture and the frozen manifest. Do not rediscover or mix upstream sources
 # in a matrix worker.
 # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idstrategymatrix
@@ -393,6 +417,7 @@ def main() -> None:
     # https://github.com/actions/upload-artifact/blob/cf430e030ddbb5b0abf93d22962f4752f3646cd9/README.md#L253-L273
     size: int = sum(p.stat().st_size for p in root.rglob("*") if p.is_file())
     package(root, dest, plan, arch, fmt)
+    (dest / "modules.txt").write_text(module_inventory(root, abi, fmt))
     files: dict[str, str] = package_files(plan, fmt, arch)
     if set(files) != {p.name for p in dest.glob(f"*.{fmt}")}:
         raise ValueError(f"Unexpected {fmt} filenames, expected {list(files)}")
@@ -403,6 +428,7 @@ def main() -> None:
         "arch": arch,
         "source_sha256": plan["source_sha256"],
         "unsigned_sha256": {name: digest(dest / name) for name in files},
+        "modules_sha256": digest(dest / "modules.txt"),
         "toolchain": toolchain,
         "boot_memory_kib": samples["max"],
         "sections_bytes": section_sizes(tree, llvm.build_tools(plan["llvm"])),

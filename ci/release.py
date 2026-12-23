@@ -1,11 +1,15 @@
 """Publish only after Pages deployment. The release body is the success marker."""
 
+import argparse
 import json
 import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
+from string import Template
 
 from ci.models import LLVM, Checkout, ReleaseManifest
-from ci.naming import kernel_abi
+from ci.naming import ARCHES, FORMATS, NVIDIA_VERSION, PACKAGE, homepage, kernel_abi
+from ci.pages import base_url
 from ci.plan import checkout
 
 
@@ -18,6 +22,14 @@ def release_assets(directory: Path) -> list[Path]:
     # unlisted files that a wildcard upload would publish without signatures.
     lines: list[str] = (directory / "SHA256SUMS").read_text().splitlines()
     names: set[str] = {line.split("  ", 1)[1] for line in lines}
+    # Every matrix link in the release body must resolve to a signed attachment. A complete
+    # checksum file for an incomplete matrix would otherwise pass signature verification.
+    # https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases#linking-to-an-older-release
+    for fmt in FORMATS:
+        for arch in ARCHES:
+            prefix: str = f"{fmt}-{arch}"
+            if not {f"{prefix}-modules.txt", f"{prefix}-kernel.config"} <= names:
+                raise ValueError(f"Missing release attachments for {prefix}")
     expected: set[str] = names | {"SHA256SUMS", "SHA256SUMS.asc", "SHA256SUMS.mldsa"}
     paths: list[Path] = sorted(directory.iterdir())
     if (
@@ -29,51 +41,84 @@ def release_assets(directory: Path) -> list[Path]:
     return paths
 
 
+# Generate every asset link from the build matrix. Release notes render outside the repository
+# tree, so pin documentation and downloads to this release, including on forks.
+# https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases#linking-to-an-older-release
+# https://docs.github.com/en/get-started/writing-on-github/working-with-advanced-formatting/organizing-information-with-tables#creating-a-table
+def artifact_table(tag: str) -> str:
+    rows: list[str] = []
+    for fmt in FORMATS:
+        cells: list[str] = [fmt.upper()]
+        for arch in ARCHES:
+            prefix: str = f"{homepage()}/releases/download/{tag}/{fmt}-{arch}"
+            cells.append(f"[模块]({prefix}-modules.txt) · [配置]({prefix}-kernel.config)")
+        rows.append("| " + " | ".join(cells) + " |")
+    return "\n".join(rows)
+
+
+# Group user-visible defaults and drivers together. Resolve placeholders strictly so a typo
+# fails the preview. Keep the planner's machine-readable markers outside the editable template.
+# https://keepachangelog.com/en/1.1.0/#principles
+# https://docs.python.org/3.11/library/string.html#template-strings
+# https://docs.python.org/3.11/library/datetime.html#datetime.datetime.fromtimestamp
+def release_notes(plan: ReleaseManifest, site: str) -> str:
+    llvm: LLVM = plan["llvm"]
+    source: str = (
+        f"APT `{llvm['package']}`" if "package" in llvm else "ClangBuiltLinux (kernel.org)"
+    )
+    expiry: datetime = datetime.fromtimestamp(plan["gpg_expires"], UTC)
+    template: Template = Template(Path(__file__).with_suffix(".md").read_text(encoding="utf-8"))
+    body: str = template.substitute(
+        repo=homepage().removeprefix("https://github.com/"),
+        site=site,
+        tag=plan["tag"],
+        linux=plan["linux"],
+        google_tip=plan["google_tip"],
+        google_short=plan["google_tip"][:12],
+        package=PACKAGE,
+        abi=plan["abi"],
+        apk_abi=kernel_abi(plan, "apk"),
+        nvidia=NVIDIA_VERSION,
+        artifacts=artifact_table(plan["tag"]),
+        ubuntu=llvm["ubuntu"],
+        llvm=llvm["version"],
+        toolchain=source,
+        llvm_short=llvm["commit"][:12],
+        llvm_commit=llvm["commit"],
+        object_format=plan["object_format"],
+        commit=plan["commit"],
+        identity=plan["identity"],
+        fingerprint=plan["fingerprint"],
+        expiry=expiry.strftime("%Y-%m-%d %H:%M:%S"),
+        archive_pin=plan["keys"]["archive.asc"],
+        apk_pin=plan["keys"]["kvmnet.ec.pub"],
+        mldsa_pin=plan["keys"]["kvmnet.mldsa.pub"],
+    )
+    return (
+        f"{body}\n<!-- kvmnet-gpg-expires:{plan['gpg_expires']} -->\n"
+        f"<!-- kvmnet:{plan['identity']} -->\n"
+    )
+
+
 # Bind the target tag to the checked-out, signed project revision and its Git format. A default
 # branch can advance while the build runs.
 # https://git-scm.com/docs/git-rev-parse.html#SPECIFYING_REVISIONS
 # https://cli.github.com/manual/gh_release_create#options
-def main() -> None:
+def main(*, preview: bool = False) -> None:
     files: Path = Path("assets")
     plan: ReleaseManifest = json.loads((files / "manifest.json").read_text())
     project: Checkout = checkout()
     if plan["commit"] != project["commit"] or plan["object_format"] != project["object_format"]:
         raise ValueError("Release target differs from the signed manifest")
-    llvm: LLVM = plan["llvm"]
-    source: str = (
-        f"APT `{llvm['package']}`" if "package" in llvm else "ClangBuiltLinux (kernel.org)"
-    )
-    # Include source provenance, public pins and the full build identity in the published body.
-    # ci.plan reads the marker to deduplicate later polls.
-    # https://docs.github.com/en/rest/releases/releases#get-the-latest-release
-    # https://www.gnu.org/licenses/old-licenses/gpl-2.0.en.html#SEC3
-    notes: str = f"""Linux {plan["linux"]} · Google BBR v3 [{plan["google_tip"][:12]}](https://github.com/google/bbr/commit/{plan["google_tip"]})
-
-Kernel release `{plan["abi"]}` · Alpine `{kernel_abi(plan, "apk")}`
-Ubuntu `{llvm["ubuntu"]}` · LLVM/Clang `{llvm["version"]}` · {source} · [`{llvm["commit"][:12]}`](https://github.com/llvm/llvm-project/commit/{llvm["commit"]})
-Build inputs `{plan["identity"]}`
-Source `{plan["object_format"]}:{plan["commit"]}`
-
-| Public key | SHA-256 |
-| --- | --- |
-| archive.asc | `{plan["keys"]["archive.asc"]}` |
-| kvmnet.ec.pub | `{plan["keys"]["kvmnet.ec.pub"]}` |
-| kvmnet.mldsa.pub | `{plan["keys"]["kvmnet.mldsa.pub"]}` |
-
-OpenPGP `{plan["fingerprint"]}`
-
-The project tools use the MIT license in `LICENSE`. The Linux and NVIDIA archives
-retain their upstream terms. Corresponding source includes `project-source.tar.gz`,
-the upstream archives, both patches and the six final kernel configurations.
-
-Verify both Ed25519 and ML-DSA-65 signatures on `SHA256SUMS` using independently pinned keys.
-
-<!-- kvmnet:{plan["identity"]} -->
-"""
-    # Let gh stage the attachments in a draft and publish after the upload. Explicitly select the
-    # verified target commit and latest-release status.
-    # https://cli.github.com/manual/gh_release_create#gh-release-create
+    paths: list[Path] = release_assets(files)
+    # Run the same renderer before deployment without a release token. Pass the final Markdown
+    # on stdin to gh so shell expansion and option parsing cannot change its bytes.
+    # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#adding-a-job-summary
     # https://cli.github.com/manual/gh_release_create#options
+    if preview:
+        print(release_notes(plan, "**发布预览，链接在正式发布后生效。请勿导入试跑公钥。**"), end="")
+        return
+    notes: str = release_notes(plan, f"软件源根地址 `{base_url()}`")
     subprocess.run(
         [
             "gh",
@@ -84,14 +129,18 @@ Verify both Ed25519 and ML-DSA-65 signatures on `SHA256SUMS` using independently
             plan["commit"],
             "--title",
             plan["tag"],
-            "--notes",
-            notes,
+            "--notes-file",
+            "-",
             "--latest",
-            *release_assets(files),
+            *paths,
         ],
+        input=notes,
+        encoding="utf-8",
         check=True,
     )
 
 
 if __name__ == "__main__":
-    main()
+    parser: argparse.ArgumentParser = argparse.ArgumentParser()
+    parser.add_argument("--preview", action="store_true")
+    main(preview=parser.parse_args().preview)

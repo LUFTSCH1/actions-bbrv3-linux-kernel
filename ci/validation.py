@@ -164,6 +164,9 @@ def check_config(
         DEFAULT_TCP_CONG='"bbr"',
         DEFAULT_NET_SCH='"fq"',
         NR_CPUS="8" if fmt == "apk" else "64",
+        # Validate the resolved timer frequency advertised in the release, not just the choice.
+        # https://github.com/torvalds/linux/blob/v7.4/kernel/Kconfig.hz#L51-L56
+        HZ="250",
         # The boot test loads these from the installed module tree.
         TLS="m",
         NET_SCH_PIE="m",
@@ -224,6 +227,9 @@ def check_config(
             FW_LOADER_COMPRESS_XZ="y",
             FW_LOADER_COMPRESS_ZSTD="y",
             NUMA="y",
+            # Regular builds advertise THP for mappings that opt in with MADV_HUGEPAGE.
+            # https://github.com/torvalds/linux/blob/v7.4/mm/Kconfig#L861-L874
+            TRANSPARENT_HUGEPAGE_MADVISE="y",
             CHECKPOINT_RESTORE="y",
             USERFAULTFD="y",
             UCLAMP_TASK_GROUP="y",

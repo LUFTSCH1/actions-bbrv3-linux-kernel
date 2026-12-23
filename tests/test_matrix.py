@@ -92,6 +92,8 @@ class ConfigTests(unittest.TestCase):
                     pairs: list[tuple[str, str]] = re.findall("^CONFIG_(\\w+)=(.*)$", text, re.M)
                     self.assertEqual(len(pairs), len(dict(pairs)))
                     base: str = generated_config(arch, fmt)
+                    with self.assertRaisesRegex(ValueError, "HZ"):
+                        check_config(base.replace("HZ=250", "HZ=1000"), arch, fmt, BBR3, LLVM_PIN)
                     info: Toolchain = check_config(base, arch, fmt, BBR3, LLVM_PIN)
                     self.assertEqual(info["clang"], LLVM_PIN["version"])
                     self.assertEqual(info["optimization"], "-Os" if fmt == "apk" else "-O2")
@@ -110,6 +112,7 @@ class ConfigTests(unittest.TestCase):
                         "VMGENID",
                         "CRYPTO_LIB_AES_ARCH",
                         "NO_HZ_IDLE",
+                        "PREEMPT_LAZY" if fmt == "apk" else "TRANSPARENT_HUGEPAGE_MADVISE",
                     ):
                         broken: str = base.replace(f"CONFIG_{key}=y", f"CONFIG_{key}=n")
                         with self.assertRaisesRegex(ValueError, key):
@@ -369,6 +372,31 @@ class ConfigTests(unittest.TestCase):
                     record.write_text(f"{command} {bad}")
                     with self.assertRaisesRegex(ValueError, "Kbuild flags"):
                         build.check_network_commands(tree, arch, flags)
+
+    # Check the user-facing paths after splitting optional drivers, including compressed APK
+    # modules. A missing shared DRM payload must not produce a plausible inventory.
+    # https://docs.kernel.org/kbuild/kbuild.html#modules-builtin
+    # https://docs.kernel.org/kbuild/modules.html#module-installation
+    def test_inventory_follows_packaged_module_owners(self) -> None:
+        for fmt in FORMATS:
+            with self.subTest(fmt=fmt), tempfile.TemporaryDirectory() as tmp:
+                root: Path = Path(tmp) / "root"
+                relative: str = "lib/modules/test" if fmt == "apk" else "usr/lib/modules/test"
+                base: Path = root / relative
+                (base / "kernel").mkdir(parents=True)
+                (base / "modules.builtin").write_text("kernel/virtio_net.ko\n")
+                suffix: str = ".ko.gz" if fmt == "apk" else ".ko"
+                (base / "kernel" / f"wireguard{suffix}").touch()
+                expected: str = f"builtin\tkernel/virtio_net.ko\nimage\tkernel/wireguard{suffix}\n"
+                if fmt != "apk":
+                    with self.assertRaisesRegex(ValueError, "Empty kernel module"):
+                        build.module_inventory(root, "test", fmt)
+                    for name in ("drm", "amdgpu", "nvidia"):
+                        owner: Path = root.parent / name / relative
+                        owner.mkdir(parents=True)
+                        (owner / f"{name}.ko").touch()
+                        expected += f"{name}\t{name}.ko\n"
+                self.assertEqual(build.module_inventory(root, "test", fmt), expected)
 
     # Exercise the target module compression choices independently of which decoders happen to be
     # installed on the test host.
@@ -1063,6 +1091,7 @@ class SigningGate(unittest.TestCase):
                 if fmt != "apk":
                     (root / "boot-amdgpu.log").write_text(f"KVMNET-KFD {abi}\n")
                 (root / "kernel.config").write_text(config)
+                (root / "modules.txt").write_bytes(b"image\tkernel/test.ko\n")
                 result: BuildResult = build_result(arch, fmt)
                 if arch == "x86_64":
                     (root / "boot-qemu64.log").write_bytes(
@@ -1174,6 +1203,9 @@ class SigningGate(unittest.TestCase):
             for item in result["builds"]:
                 label: str = f"{item['format']}-{item['arch']}"
                 directory: Path = Path("out") / label
+                self.assertEqual(
+                    item["modules_sha256"], digest(repository.ASSETS / f"{label}-modules.txt")
+                )
                 self.assertEqual(
                     item["unsigned_sha256"],
                     {p.name: digest(p) for p in directory.glob(f"*.{item['format']}")},
@@ -1340,7 +1372,7 @@ class SigningGate(unittest.TestCase):
 
     def test_mixed_or_partial_builds_fail_before_key_import(self) -> None:
         apk: str = next(iter(package_files(PLAN, "apk", "aarch64")))
-        for name in ("kernel.config", "boot.log", apk, "result.json"):
+        for name in ("kernel.config", "modules.txt", "boot.log", apk, "result.json"):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp, chdir(tmp):
                 self.create_fixture()
                 path: Path = Path("out/apk-aarch64") / name

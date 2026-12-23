@@ -169,6 +169,16 @@ def last_release(repo: str) -> PreviousRelease | None:
     tag: re.Match[str] | None = TAG.fullmatch(name) if isinstance(name, str) else None
     if not tag or not match or tag[3] != match[1][:12]:
         raise ValueError("Latest release is not managed by kvmnet")
+    # Warn on unchanged builds too. The public expiry marker is advisory. It never grants trust
+    # or changes the build identity. Only the offline maintainer extends the signing certificate.
+    # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#setting-a-warning-message
+    # https://www.gnupg.org/documentation/manuals/gnupg/OpenPGP-Key-Management.html#index-quick_002dset_002dexpire
+    if isinstance(body, str):
+        expiry: re.Match[str] | None = re.search(r"<!-- kvmnet-gpg-expires:([0-9]{1,12}) -->", body)
+        if expiry and int(expiry[1]) <= time.time() + 90 * 86400:
+            print(
+                "::warning::OpenPGP key expires within 90 days or has expired. See docs/release.md"
+            )
     return tag[1], int(tag[2]), match[1]
 
 
