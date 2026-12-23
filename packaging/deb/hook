@@ -1,9 +1,17 @@
 #!/bin/sh
+# Propagate hook failures to dpkg. Reserve stdin and stdout for debconf, and tell initramfs hooks
+# that the image needs an initrd.
+# https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#introduction-to-package-maintainer-scripts
+# https://kernel-team.pages.debian.net/kernel-handbook/ch-update-hooks.html#s-kernel-hooks
 set -eu
 abi='@ABI@'
 stage='@STAGE@'
 exec </dev/null >&2
 export INITRD=Yes
+# Act on normal install, upgrade and removal stages only. Index modules before generating the
+# initramfs and refuse removal of the running image.
+# https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#summary-of-ways-maintainer-scripts-are-called
+# https://manpages.debian.org/trixie/kmod/depmod.8.en.html#DESCRIPTION
 case "$stage:$1" in
     postinst:configure) depmod -a "$abi" ;;
     prerm:remove)
@@ -15,10 +23,18 @@ case "$stage:$1" in
     *) exit 0 ;;
 esac
 image="/boot/vmlinuz-$abi"
+# Pass the image type, stage, ABI, absolute image path and original dpkg arguments in
+# linux-run-hooks order.
+# https://manpages.debian.org/trixie/linux-base/linux-run-hooks.1.en.html#SYNOPSIS
+# https://github.com/torvalds/linux/blob/v7.4/scripts/package/builddeb#L75-L101
 if command -v linux-run-hooks >/dev/null; then
     linux-run-hooks image "$stage" "$abi" "$image" -- "$@"
 else
     # Older linux-base and early preinst or late postrm may lack the helper.
+    # Mirror the handbook ABI when linux-base is unavailable. Preserve directory priority in one
+    # run-parts invocation and stop on the first failed hook.
+    # https://kernel-team.pages.debian.net/kernel-handbook/ch-update-hooks.html#s-kernel-hooks
+    # https://manpages.debian.org/trixie/debianutils/run-parts.8.en.html#OPTIONS
     export DEB_MAINT_PARAMS="$*"
     set --
     for dir in "/etc/kernel/$stage.d" "/usr/share/kernel/$stage.d"; do
@@ -28,6 +44,9 @@ else
         run-parts --report --exit-on-error --arg="$abi" --arg="$image" "$@"
     fi
 fi
+# Require a nonempty initrd before completing configuration. Boot selection depends on the
+# artifact produced by the initramfs hook.
+# https://kernel-team.pages.debian.net/kernel-handbook/ch-update-hooks.html#s-kernel-hooks-initramfs
 if [ "$stage" = postinst ]; then
     test -s "/boot/initrd.img-$abi"
 fi

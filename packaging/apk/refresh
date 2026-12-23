@@ -1,7 +1,14 @@
 #!/bin/sh
 # apk runs post-commit after mkinitfs and database writes, even on failure.
 set -eu
+# Ignore pre-commit. The configure command checks the generated boot pair because the post-commit
+# stage can run even when a trigger failed.
+# https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk.8.scd#L448-L461
+# https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/src/commit.c#L500-L511
 [ "$1" = post-commit ] || exit 0
+# Track the ABI behind Alpine's fixed suffix. Avoid reselection on unrelated transactions and
+# preserve an explicit restore when selected is absent.
+# https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L12-L46
 if [ -e /etc/kvmnet/family ]; then
     [ -s /etc/kvmnet/selected ] || exit 0
     cmp -s /usr/lib/kvmnet/abi /etc/kvmnet/selected && exit 0

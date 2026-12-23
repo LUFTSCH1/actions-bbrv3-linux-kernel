@@ -1,5 +1,6 @@
 """Produce native packages without installing anything on the build host."""
 
+import gzip
 import os
 import shutil
 import subprocess
@@ -21,9 +22,16 @@ from ci.naming import (
     package_version,
 )
 
+# Use the oldest supported APK v3 toolchain for packaging. Exercise the archive with both
+# supported client series.
+# https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-mkpkg.8.scd#L11-L29
 ALPINE: Final[str] = "alpine:3.23"
 
 
+# Substitute only explicit markers. Shell variables and RPM macros must survive expansion, and
+# Debian maintainer scripts must be executable.
+# https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#introduction-to-package-maintainer-scripts
+# https://rpm.org/docs/latest/manual/spec.html#macros
 def template(source: str, dest: Path, **values: str | Path | int) -> None:
     text: str = Path(source).read_text()
     for name, value in values.items():
@@ -32,19 +40,39 @@ def template(source: str, dest: Path, **values: str | Path | int) -> None:
     dest.chmod(0o755)
 
 
+# Set packaged modes explicitly instead of inheriting permissions and executable bits from a
+# developer checkout.
+# https://www.debian.org/doc/debian-policy/ch-files.html#permissions-and-owners
+# https://docs.python.org/3.11/library/shutil.html#shutil.copyfile
 def install(source: str | Path, dest: Path, mode: int = 0o644) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(source, dest)
     dest.chmod(mode)
 
 
+# Keep the admin command and private helpers under usr. The tracking package owns shared tools so
+# parallel kernel ABIs do not compete for them.
+# https://www.debian.org/doc/debian-policy/ch-opersys.html#s-fhs
 def tools(root: Path, fmt: PackageFormat, abi: str) -> None:
     if fmt != "apk":
         licenses.install(root, fmt, PACKAGE)
+        # Debian Policy 12.1 recommends a gzip -9 manual for each command. Share it with
+        # RPM and omit the build clock so repeated packaging yields the same bytes.
+        # https://www.debian.org/doc/debian-policy/ch-docs.html#manual-pages
+        # https://docs.python.org/3.11/library/gzip.html#gzip.compress
+        manual: Path = root / "usr/share/man/man8/kvmnet.8.gz"
+        manual.parent.mkdir(parents=True, exist_ok=True)
+        manual.write_bytes(
+            gzip.compress(Path("packaging/kvmnet.8").read_bytes(), compresslevel=9, mtime=0)
+        )
     install("setup/kvmnet", root / "usr/sbin/kvmnet", 0o755)
     for file in Path("setup/lib").iterdir():
         install(file, root / "usr/lib/kvmnet" / file.name)
     (root / "usr/lib/kvmnet/abi").write_text(abi + "\n", newline="\n")
+    # Extlinux finds the label through kernel.release and mkinitfs reads kernel-suffix. Provide
+    # both so a changing ABI keeps one boot filename.
+    # https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/syslinux/update-extlinux#L182-L212
+    # https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L12-L41
     if fmt == "apk":
         # update-extlinux derives the stable LABEL from the kernel.release directory.
         install(root / "usr/lib/kvmnet/abi", root / "usr/share/kernel/kvmnet/kernel.release")
@@ -52,20 +80,36 @@ def tools(root: Path, fmt: PackageFormat, abi: str) -> None:
         modules: Path = root / "lib/modules" / abi
         modules.mkdir(parents=True, exist_ok=True)
         (modules / "kernel-suffix").write_text("-kvmnet\n", newline="\n")
+        # Use Alpine's native maintenance directory and post-commit stage. A package post-install
+        # script would run too early to check the generated initramfs.
+        # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk.8.scd#L448-L461
+        # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/src/commit.c#L500-L511
         install("packaging/apk/daily", root / "etc/periodic/daily/kvmnet", 0o755)
         install("packaging/apk/refresh", root / "lib/apk/commit_hooks.d/kvmnet", 0o755)
+    # Ship the FQ setting as private input to a kernel-conditional service. A permanent sysctl.d
+    # file would also affect distribution kernels.
+    # https://man7.org/linux/man-pages/man5/sysctl.d.5.html#CONFIGURATION_DIRECTORIES_AND_PRECEDENCE
+    # https://man7.org/linux/man-pages/man5/systemd.unit.5.html#UNIT_FILE_LOAD_PATH
     else:
         install("packaging/50-kvmnet.conf", root / "usr/lib/kvmnet/50-kvmnet.conf")
         units: Path = Path("packaging/systemd")
         for path in units.rglob("*"):
             if path.is_file():
                 install(path, root / "usr/lib/systemd/system" / path.relative_to(units))
+        # Install the hook in the native kernel event directory. The tools own the selection
+        # policy and the image package only registers its own boot files.
+        # https://kernel-team.pages.debian.net/kernel-handbook/ch-update-hooks.html#s-kernel-hooks
+        # https://man7.org/linux/man-pages/man8/kernel-install.8.html#DESCRIPTION
         if fmt == "deb":
             install("packaging/deb/refresh", root / "etc/kernel/postinst.d/kvmnet", 0o755)
         else:
             install("packaging/rpm/refresh", root / "etc/kernel/install.d/99-kvmnet.install", 0o755)
 
 
+# Keep the driver ABI versioned while the small tracker owns its subscription marker. NVIDIA
+# additionally pins the user-space release.
+# https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/README.md#L16-L21
+# https://www.debian.org/doc/debian-policy/ch-relationships.html#binary-dependencies-depends-recommends-suggests-enhances-pre-depends
 def gpu_payload(
     root: Path, fmt: PackageFormat, abi: str, name: Literal["nvidia", "amdgpu"]
 ) -> tuple[Path, Path]:
@@ -88,6 +132,8 @@ def gpu_payload(
     return driver, tracking
 
 
+# Give drm.ko one package owner so either driver can be installed first and the two can coexist.
+# https://www.debian.org/doc/debian-policy/ch-relationships.html#binary-dependencies-depends-recommends-suggests-enhances-pre-depends
 def drm_payload(amd: Path, abi: str) -> Path:
     # The NVIDIA and AMD packages must not own the same file.
     shared: Path = amd.parent / "drm"
@@ -97,6 +143,10 @@ def drm_payload(amd: Path, abi: str) -> Path:
     return shared
 
 
+# Use exact binary version relations for image, DRM and compute modules. This prevents an upgrade
+# from pairing drivers with a different ABI.
+# https://www.debian.org/doc/debian-policy/ch-controlfields.html#version
+# https://www.debian.org/doc/debian-policy/ch-relationships.html#binary-dependencies-depends-recommends-suggests-enhances-pre-depends
 def debian(root: Path, meta: Path, dest: Path, plan: Plan, arch: str) -> None:
     abi: str = plan["abi"]
     version: str = package_version(plan, "deb")
@@ -136,6 +186,10 @@ def debian(root: Path, meta: Path, dest: Path, plan: Plan, arch: str) -> None:
             "Track cloud kernels with AMD GPU compute support",
         ),
     ):
+        # Only images participate in all four kernel hooks. Driver changes merely rebuild the
+        # matching module index.
+        # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#summary-of-ways-maintainer-scripts-are-called
+        # https://kernel-team.pages.debian.net/kernel-handbook/ch-update-hooks.html#s-kernel-hooks
         scripts: Path = binary_control(path, plan, arch, name, depends, description)
         if name == image:
             for stage in ("preinst", "postinst", "prerm", "postrm"):
@@ -143,10 +197,17 @@ def debian(root: Path, meta: Path, dest: Path, plan: Plan, arch: str) -> None:
         elif name in (drm, modules, amd_modules):
             for stage in ("postinst", "postrm"):
                 template("packaging/deb/gpu", scripts / stage, ABI=abi)
+        # Let dpkg protect local changes to the postinst hook. Re-select through a deferred
+        # trigger to avoid reading a half-configured distribution kernel.
+        # https://manpages.debian.org/trixie/dpkg-dev/deb-conffiles.5.en.html#DESCRIPTION
+        # https://manpages.debian.org/trixie/dpkg-dev/deb-triggers.5.en.html#interest-noawait
         elif name == PACKAGE:
             (scripts / "conffiles").write_text("/etc/kernel/postinst.d/kvmnet\n")
             (scripts / "triggers").write_text("interest-noawait kvmnet-select\n")
             install("packaging/deb/select", scripts / "postinst", 0o755)
+        # Set archive ownership without root and choose xz level 6 for supported dpkg readers. All
+        # payload files here are root-owned.
+        # https://manpages.debian.org/trixie/dpkg/dpkg-deb.1.en.html#OPTIONS
         subprocess.run(
             [
                 "dpkg-deb",
@@ -161,6 +222,10 @@ def debian(root: Path, meta: Path, dest: Path, plan: Plan, arch: str) -> None:
         )
 
 
+# Use one spec for the seven related binary packages so their versions and dependency edges are
+# evaluated together.
+# https://rpm.org/docs/latest/manual/spec.html#package--nname
+# https://rpm.org/docs/latest/manual/spec.html#install
 def rpm(root: Path, meta: Path, dest: Path, plan: Plan, arch: Arch) -> None:
     top: Path = Path(f"work/rpmbuild-{arch}").resolve()
     top.mkdir()
@@ -186,7 +251,10 @@ def rpm(root: Path, meta: Path, dest: Path, plan: Plan, arch: Arch) -> None:
         AMDGPU_META=amd_tracking.resolve(),
         AMDGPU_PACKAGE=AMDGPU_PACKAGE,
     )
-    # Keep the package readable by Rocky 9 even when testing with RPM 6.
+    # Request format 4 for Rocky 9 consumers. Build binary packages only under an isolated topdir
+    # and copy the resulting RPM files.
+    # https://rpm.org/docs/6.1.x/manual/format_v4.html
+    # https://rpm.org/docs/6.1.x/man/rpmbuild.1#OPERATIONS
     subprocess.run(
         [
             "rpmbuild",
@@ -205,6 +273,11 @@ def rpm(root: Path, meta: Path, dest: Path, plan: Plan, arch: Arch) -> None:
         shutil.copyfile(path, dest / path.name)
 
 
+# Use apk's native v3 metadata writer offline with a read-only payload. Depend on mkinitfs and
+# avoid a second initramfs builder.
+# https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-mkpkg.8.scd#L13-L34
+# https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L12-L46
+# https://docs.docker.com/reference/cli/docker/container/run/#options
 def alpine(root: Path, dest: Path, plan: Plan, arch: Arch) -> None:
     version: str = package_version(plan, "apk")
     # mkinitfs handles install, upgrade and removal via the modules trigger.
@@ -248,6 +321,10 @@ def alpine(root: Path, dest: Path, plan: Plan, arch: Arch) -> None:
     )
 
 
+# Use the planned release time for reproducible tool inputs. APK archives carry the numeric owners
+# of the staged files.
+# https://reproducible-builds.org/docs/source-date-epoch/
+# https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-mkpkg.8.scd#L21-L32
 def package(root: Path, dest: Path, plan: Plan, arch: Arch, fmt: PackageFormat) -> None:
     os.environ["SOURCE_DATE_EPOCH"] = str(plan["serial"])
     if fmt == "apk":
@@ -256,6 +333,10 @@ def package(root: Path, dest: Path, plan: Plan, arch: Arch, fmt: PackageFormat) 
         subprocess.run(["sudo", "chown", "-R", "0:0", root], check=True)
         alpine(root, dest, plan, arch)
         return
+    # DEB and RPM target merged-usr systems. Move the staged module subtree once before splitting
+    # it among binary owners.
+    # https://www.debian.org/doc/debian-policy/ch-opersys.html#s-fhs
+    # https://github.com/torvalds/linux/blob/v7.4/scripts/package/kernel.spec#L107-L117
     (root / "usr").mkdir(exist_ok=True)
     (root / "lib").rename(root / "usr/lib")
     meta: Path = Path("work/meta")

@@ -16,6 +16,10 @@ from ci.naming import ARCHES, FORMATS
 from ci.source import NVIDIA_PATCH, NVIDIA_SOURCE, git
 
 
+# Verify the license text and notices against the actual split, including the separately packaged
+# DRM module.
+# https://github.com/torvalds/linux/blob/v7.4/COPYING#L1-L17
+# https://www.debian.org/doc/debian-policy/ch-docs.html#copyright-information
 class Notices(unittest.TestCase):
     def test_drm_headers_retain_distinct_disclaimers(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -30,6 +34,9 @@ class Notices(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "source license"):
                 licenses.source_notices([])
 
+    # Retain the individual notices embedded in NVIDIA source alongside the top-level dual-license
+    # declaration.
+    # https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/COPYING#L1-L24
     def test_nvidia_includes_bundled_code(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root: Path = Path(tmp)
@@ -52,6 +59,10 @@ class Notices(unittest.TestCase):
                 licenses.nvidia_notice(root)
 
 
+# Check equivalent access on both channels. Keep the selected patch and tracked scripts in the
+# source offer and exclude unrelated workspace content.
+# https://www.gnu.org/licenses/old-licenses/gpl-2.0.en.html#SEC3
+# https://git-scm.com/docs/git-archive.html#_description
 class CorrespondingSource(unittest.TestCase):
     def test_only_the_committed_project_and_selected_inputs_are_offered(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, chdir(tmp):

@@ -42,9 +42,14 @@ from ci.naming import (
 from ci.source import NVIDIA_PATCH, NVIDIA_SOURCE, digest
 from ci.validation import check_boot, check_config, network_cflags
 
+# Keep the upstream split-source identity distinct from the installed name.
+# https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/tcp_bbr3.c#L2204-L2210
 SPLIT: Final[BBRInfo] = {"name": "bbr3", "file": "tcp_bbr3.c"}
 
 
+# Model the CRLF serial stream and memory sample that reach the signer.
+# https://docs.kernel.org/admin-guide/serial-console.html#linux-serial-console
+# https://man7.org/linux/man-pages/man5/proc_meminfo.5.html#DESCRIPTION
 def boot_log(abi: str) -> str:
     return (
         "".join(f"{key}:    {value} kB\r\n" for key, value in MEMORY.items())
@@ -52,6 +57,10 @@ def boot_log(abi: str) -> str:
     )
 
 
+# Require disjoint fragments and the intended architecture and package overlays before evaluating
+# their effective combinations.
+# https://docs.kernel.org/kbuild/kconfig.html#environment-variables
+# https://docs.kernel.org/kbuild/kconfig-language.html#menu-attributes
 class ConfigTests(unittest.TestCase):
     def test_config_layers_are_disjoint(self) -> None:
         for arch in build.ARCH:
@@ -92,6 +101,11 @@ class ConfigTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "DRM"):
                         check_config(base + "CONFIG_DRM=y\n", arch, fmt, BBR3, LLVM_PIN)
 
+    # Check the two optional compute stacks and the deliberate Alpine exclusions as one package
+    # contract.
+    # https://github.com/torvalds/linux/blob/v7.4/drivers/gpu/drm/amd/amdgpu/Kconfig#L3-L37
+    # https://github.com/torvalds/linux/blob/v7.4/drivers/gpu/drm/amd/amdkfd/Kconfig#L6-L13
+    # https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/README.md#L16-L21
     def test_compute_driver_contract(self) -> None:
         for arch in build.ARCH:
             for fmt in FORMATS:
@@ -104,6 +118,10 @@ class ConfigTests(unittest.TestCase):
                                 base + f"CONFIG_{key}={wrong}\n", arch, fmt, BBR3, LLVM_PIN
                             )
 
+    # Exercise accelerated x86 configurations alongside the guest baseline so optional
+    # instructions do not become an unconditional requirement.
+    # https://github.com/torvalds/linux/blob/v7.4/arch/x86/Kconfig#L829-L841
+    # https://github.com/torvalds/linux/blob/v7.4/arch/x86/crypto/Kconfig#L5-L28
     def test_x86_runtime_acceleration_and_guest_scheduling(self) -> None:
         config: str = generated_config("x86_64", "apk")
         for key in (
@@ -123,6 +141,10 @@ class ConfigTests(unittest.TestCase):
                 config.replace("NATIVE_CPU=n", "NATIVE_CPU=y"), "x86_64", "apk", BBR3, LLVM_PIN
             )
 
+    # Verify architecture-specific choices and module verification support independently of x86
+    # defaults.
+    # https://docs.kernel.org/admin-guide/module-signing.html#loading-signed-modules
+    # https://github.com/torvalds/linux/blob/v7.4/arch/arm64/Kconfig#L2-L263
     def test_arm64_crypto_and_module_signing(self) -> None:
         config: str = generated_config("aarch64", "rpm")
         for key in (
@@ -135,6 +157,11 @@ class ConfigTests(unittest.TestCase):
                     config.replace(f"{key}=y", f"{key}=n"), "aarch64", "rpm", BBR3, LLVM_PIN
                 )
 
+    # Require the cloud device and networking baseline on every profile, including the compact
+    # images.
+    # https://github.com/torvalds/linux/blob/v7.4/drivers/net/Kconfig#L443-L451
+    # https://github.com/torvalds/linux/blob/v7.4/net/sched/Kconfig#L299-L311
+    # https://docs.kernel.org/networking/ip-sysctl.html#tcp-variables
     def test_cloud_driver_and_network_contract(self) -> None:
         for arch in build.ARCH:
             for fmt in FORMATS:
@@ -167,6 +194,10 @@ class ConfigTests(unittest.TestCase):
                             LLVM_PIN,
                         )
 
+    # Test optional storage and RDMA as removable modules and check that the Alpine overlay does
+    # not pull them into its payload.
+    # https://github.com/torvalds/linux/blob/v7.4/drivers/infiniband/Kconfig#L2-L14
+    # https://github.com/torvalds/linux/blob/v7.4/drivers/scsi/Kconfig#L21-L45
     def test_storage_and_rdma_stay_modular_and_out_of_alpine(self) -> None:
         for arch in build.ARCH:
             for fmt in FORMATS:
@@ -184,6 +215,10 @@ class ConfigTests(unittest.TestCase):
                                 config.replace(f"CONFIG_{key}=y", ""), arch, fmt, BBR3, LLVM_PIN
                             )
 
+    # Require the file-based capture path only on regular hosts and keep the Alpine size exception
+    # explicit.
+    # https://docs.kernel.org/admin-guide/kdump/kdump.html#system-kernel-config-options
+    # https://github.com/torvalds/linux/blob/v7.4/kernel/Kconfig.kexec#L38-L47
     def test_kdump_uses_the_file_loader_on_regular_hosts(self) -> None:
         for arch in build.ARCH:
             for fmt in FORMATS:
@@ -214,6 +249,10 @@ class ConfigTests(unittest.TestCase):
                         )
                         check_config(broken, arch, fmt, BBR3, LLVM_PIN)
 
+    # Check container prerequisites as a group. Enabling namespaces alone would miss controller
+    # and filesystem dependencies.
+    # https://docs.kernel.org/admin-guide/cgroup-v2.html#controlling-controllers
+    # https://docs.kernel.org/filesystems/overlayfs.html#upper-and-lower
     def test_container_host_requirements(self) -> None:
         for fmt in FORMATS:
             config: str = generated_config("x86_64", fmt)
@@ -242,6 +281,10 @@ class ConfigTests(unittest.TestCase):
                         LLVM_PIN,
                     )
 
+    # Keep separate throughput and size goals for the two network builds. Test the effective
+    # selection on both architectures.
+    # https://clang.llvm.org/docs/CommandGuide/clang.html#cmdoption-Os
+    # https://clang.llvm.org/docs/CommandGuide/clang.html#cmdoption-O2
     def test_network_optimization_profiles(self) -> None:
         for arch in build.ARCH:
             for fmt in FORMATS:
@@ -268,6 +311,10 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "BBR"):
             network_cflags("x86_64", "deb", "../other.c")
 
+    # Inspect the generated command file so an accepted config cannot mask a later flag override
+    # or an unreviewed source move.
+    # https://github.com/torvalds/linux/blob/v7.4/scripts/Kbuild.include#L165-L207
+    # https://docs.kernel.org/kbuild/makefiles.html#compilation-flags
     def test_effective_kbuild_flags_and_upstream_file_moves(self) -> None:
         for arch in build.ARCH:
             with self.subTest(arch=arch), tempfile.TemporaryDirectory() as tmp:
@@ -301,6 +348,10 @@ class ConfigTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "Kbuild flags"):
                         build.check_network_commands(tree, arch, flags)
 
+    # Exercise the target module compression choices independently of which decoders happen to be
+    # installed on the test host.
+    # https://manpages.debian.org/trixie/kmod/depmod.8.en.html#OPTIONS
+    # https://github.com/torvalds/linux/blob/v7.4/kernel/module/Kconfig#L346-L398
     def test_module_index_uses_the_target_compression_support(self) -> None:
         root: Path = Path("root")
         symbols: Path = Path("linux/System.map")
@@ -321,6 +372,9 @@ class ConfigTests(unittest.TestCase):
                     else:
                         self.assertEqual(args, ["depmod", "-b", root, "-F", symbols, abi])
 
+    # Reject a different tool revision or LTO mode before trusting guest results.
+    # https://docs.kernel.org/kbuild/llvm.html#the-llvm-argument
+    # https://github.com/torvalds/linux/blob/v7.4/Makefile#L744-L751
     def test_wrong_compiler_or_lto_is_rejected(self) -> None:
         for fmt in FORMATS:
             raw: str = generated_config("aarch64", fmt)
@@ -340,6 +394,10 @@ class ConfigTests(unittest.TestCase):
                 broken: str = raw.replace(f"{tool}_VERSION=230108", f"{tool}_VERSION=230107")
                 check_config(broken, "aarch64", "apk", BBR3, LLVM_PIN)
 
+    # Check complete boot evidence and guest memory fields, including failures mixed into an
+    # otherwise plausible log.
+    # https://docs.kernel.org/admin-guide/serial-console.html#linux-serial-console
+    # https://man7.org/linux/man-pages/man5/proc_meminfo.5.html#DESCRIPTION
     def test_boot_requires_real_sample_and_clean_exit(self) -> None:
         log: str = boot_log("kernel")
         self.assertEqual(check_boot(log, "kernel", "bbr"), MEMORY)
@@ -352,6 +410,9 @@ class ConfigTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check_boot(bad, "kernel", "bbr")
 
+    # Measure selected ELF sections independently of DWARF growth. Native object tests require the
+    # matching LLVM utilities.
+    # https://llvm.org/docs/CommandGuide/llvm-size.html#options
     def test_elf_section_sizes_ignore_build_debug_info(self) -> None:
         output: str = (
             "vmlinux  :\nsection     size        addr\n.text  1048576 0\n"
@@ -439,6 +500,11 @@ class ConfigTests(unittest.TestCase):
                     self.assertGreater(build.section_sizes(tree, tools)[".text"], 0)
                     subprocess.run([tools / "llvm-strip", "-g", "vmlinux"], cwd=tree, check=True)
 
+    # Inspect each staged filesystem. Check command documentation and conditional FQ input on DEB
+    # and RPM, and fixed-name boot metadata on APK.
+    # https://www.debian.org/doc/debian-policy/ch-docs.html#manual-pages
+    # https://man7.org/linux/man-pages/man5/sysctl.d.5.html#CONFIGURATION_DIRECTORIES_AND_PRECEDENCE
+    # https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L15-L29
     def test_package_templates(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ):
             for fmt in FORMATS:
@@ -448,6 +514,13 @@ class ConfigTests(unittest.TestCase):
                 package.tools(root, fmt, abi)
                 self.assertEqual((root / "usr/lib/kvmnet/abi").read_bytes(), (abi + "\n").encode())
                 self.assertTrue((root / "usr/lib/kvmnet/menu.awk").is_file())
+                manual: Path = root / "usr/share/man/man8/kvmnet.8.gz"
+                self.assertEqual(manual.is_file(), fmt != "apk")
+                if fmt != "apk":
+                    self.assertEqual(
+                        gzip.decompress(manual.read_bytes()),
+                        Path("packaging/kvmnet.8").read_bytes(),
+                    )
                 units: Path = root / "usr/lib/systemd/system"
                 default: Path = root / "usr/lib/kvmnet/50-kvmnet.conf"
                 apk_hook: Path = root / "lib/apk/commit_hooks.d/kvmnet"
@@ -501,6 +574,10 @@ class ConfigTests(unittest.TestCase):
                 self.assertIn(PLAN["abi"], hook.read_text())
 
 
+# Use actual dpkg tooling when available. Replace the hook dispatchers in a private tree to check
+# arguments and the legacy protocol without modifying the host.
+# https://manpages.debian.org/trixie/linux-base/linux-run-hooks.1.en.html#SYNOPSIS
+# https://kernel-team.pages.debian.net/kernel-handbook/ch-update-hooks.html#s-kernel-hooks
 @unittest.skipUnless(
     platform.system() == "Linux"
     and shutil.which("dpkg-gencontrol")
@@ -555,6 +632,11 @@ class DebianPackageTests(unittest.TestCase):
                 self.assertEqual(failed.returncode, 5)
                 self.assertEqual(failed.stderr.count(b"Yes "), 1)
 
+    # Unpack native binaries and compare their actual control fields, license files, manuals and
+    # maintainer modes with the staging contract.
+    # https://manpages.debian.org/trixie/dpkg/dpkg-deb.1.en.html#OPTIONS
+    # https://www.debian.org/doc/debian-policy/ch-controlfields.html#installed-size
+    # https://www.debian.org/doc/debian-policy/ch-docs.html#manual-pages
     def test_image_and_tracking_package(self) -> None:
         # Build and unpack a tiny fixture without registering it or running its hooks.
         with tempfile.TemporaryDirectory() as tmp:
@@ -669,6 +751,7 @@ class DebianPackageTests(unittest.TestCase):
             subprocess.run(["dpkg-deb", "-x", pkg, tree], check=True)
             self.assertEqual((tree / "usr/lib/kvmnet/abi").read_text().strip(), abi)
             self.assertTrue(os.access(tree / "usr/sbin/kvmnet", os.X_OK))
+            self.assertTrue((tree / "usr/share/man/man8/kvmnet.8.gz").is_file())
             kernel: Path = next(base.glob(f"{image}_*_{arch}.deb"))
             control: Path = base / "control"
             subprocess.run(["dpkg-deb", "-e", kernel, control], check=True)
@@ -679,6 +762,10 @@ class DebianPackageTests(unittest.TestCase):
                 subprocess.run(["sh", "-n", hook], check=True)
 
 
+# Gate the native packaging tests on an explicit tools environment. The other unit tests require
+# no container daemon.
+# https://rpm.org/docs/6.1.x/man/rpmbuild.1#OPERATIONS
+# https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-mkpkg.8.scd#L13-L34
 @unittest.skipUnless(os.environ.get("KVMNET_TEST_NATIVE") == "1", "requires CI package tools")
 class NativePackageTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -692,6 +779,11 @@ class NativePackageTests(unittest.TestCase):
         Path("work").mkdir()
         Path("out").mkdir()
 
+    # Query the resulting RPM headers for unique file ownership, generated state, protected
+    # configuration and license flags.
+    # https://rpm.org/docs/latest/manual/spec.html#ghost
+    # https://rpm.org/docs/latest/manual/spec.html#config
+    # https://rpm.org/docs/latest/manual/spec.html#license-since-rpm--411
     def test_rpm_filenames(self) -> None:
         abi: str = kernel_abi(PLAN, "rpm")
         for name in ("vmlinuz", "config", "System.map"):
@@ -749,6 +841,7 @@ class NativePackageTests(unittest.TestCase):
             ("/usr/lib/systemd/system/systemd-sysctl.service.d/kvmnet.conf", policy),
             ("/usr/lib/systemd/system/kvmnet-qdisc.service", policy),
             ("/usr/lib/kvmnet/50-kvmnet.conf", policy),
+            ("/usr/share/man/man8/kvmnet.8.gz", policy),
             (f"/usr/lib/modules/{abi}/kernel/drivers/gpu/drm", shared),
         ):
             self.assertEqual(
@@ -774,6 +867,10 @@ class NativePackageTests(unittest.TestCase):
             f"kvmnet-image-{abi} =", subprocess.check_output(["rpm", "-qpR", driver], text=True)
         )
 
+    # Produce a small signed repository and use both Alpine client versions to check origin,
+    # architecture and payload.
+    # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-repositories.5.scd#L41-L50
+    # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-verify.8.scd#L9-L21
     def test_signed_apk_repositories(self) -> None:
         # Follow the unsigned build -> isolated signer -> fresh client path with tiny packages.
         abi: str = kernel_abi(PLAN, "apk")
@@ -811,6 +908,10 @@ class NativePackageTests(unittest.TestCase):
         subprocess.run(["sh", self.client, abi], check=True)
 
 
+# Start with a complete artifact set so every rejection below isolates a change in one source,
+# package, toolchain or boot record.
+# https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idstrategymatrix
+# https://github.com/actions/download-artifact/blob/9000827ccba6bdab643e8b6fd33ac0654aef8333/README.md#L73-L78
 class SigningGate(unittest.TestCase):
     def create_fixture(self) -> None:
         source: Path = Path("out/source")
@@ -850,6 +951,10 @@ class SigningGate(unittest.TestCase):
                     result["unsigned_sha256"][name] = digest(root / name)
                 (root / "result.json").write_text(json.dumps(result))
 
+    # Require the full source offer and bind every result to its exact source digests before
+    # signing.
+    # https://www.gnu.org/licenses/old-licenses/gpl-2.0.en.html#SEC3
+    # https://docs.python.org/3.11/library/hashlib.html#hashlib.file_digest
     def test_signer_requires_source_files_for_release(self) -> None:
         for filename in ("linux-7.3.10.tar.xz", "linux-7.3.10.tar.sign", "bbr.patch"):
             with self.subTest(file=filename), tempfile.TemporaryDirectory() as tmp, chdir(tmp):
@@ -873,6 +978,10 @@ class SigningGate(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "inconsistent artifact"):
                 repository.collect()
 
+    # Reject unknown driver sources, impossible payload measurements and KFD logs from another
+    # boot or kernel.
+    # https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/README.md#L16-L21
+    # https://github.com/torvalds/linux/blob/v7.4/drivers/gpu/drm/amd/amdkfd/Kconfig#L6-L13
     def test_signer_checks_compute_source_and_version(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
             self.create_fixture()
@@ -914,6 +1023,9 @@ class SigningGate(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "Guest boot"):
                         repository.collect()
 
+    # Validate identities against the planned job as well as the full success path across both
+    # architectures.
+    # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idoutputs
     def test_signer_rejects_unplanned_source_identities(self) -> None:
         for field in ("google_tip", "linux_signer"):
             with self.subTest(field=field), tempfile.TemporaryDirectory() as tmp, chdir(tmp):
@@ -954,6 +1066,10 @@ class SigningGate(unittest.TestCase):
             apk: list[Path] = list(repository.ASSETS.glob("*.apk"))
             self.assertEqual({p.read_bytes() for p in apk}, {b"x86_64", b"aarch64"})
 
+    # Check artifact names and recompute compiler evidence. Even internally consistent records
+    # cannot supersede the planned revision.
+    # https://github.com/torvalds/linux/blob/v7.4/Makefile#L744-L751
+    # https://manpages.debian.org/trixie/dpkg-dev/deb-version.7.en.html#DESCRIPTION
     def test_old_package_or_wrong_architecture_is_rejected(self) -> None:
         for fmt in FORMATS:
             with self.subTest(fmt=fmt), tempfile.TemporaryDirectory() as tmp, chdir(tmp):
@@ -1011,6 +1127,10 @@ class SigningGate(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "CLANG expected 23.1.8"):
                 repository.collect()
 
+    # Use the guest CPU report after firmware reset. Reject partial logs, guest faults and
+    # unintended accelerated features on the fallback boot.
+    # https://www.qemu.org/docs/master/system/invocation.html#hxtool-0
+    # https://docs.kernel.org/admin-guide/serial-console.html#linux-serial-console
     def test_signer_reads_fallback_flags_after_seabios_reset(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
             self.create_fixture()
@@ -1039,6 +1159,9 @@ class SigningGate(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "fallback CPU"):
                     repository.collect()
 
+    # Only accept reviewed source moves and actual size evidence for the Alpine comparison.
+    # https://docs.kernel.org/kbuild/makefiles.html#compilation-flags
+    # https://llvm.org/docs/CommandGuide/llvm-size.html#options
     def test_signer_accepts_moved_sources_but_rejects_unknown_overrides(self) -> None:
         for valid in (True, False):
             with self.subTest(valid=valid), tempfile.TemporaryDirectory() as tmp, chdir(tmp):
@@ -1067,6 +1190,10 @@ class SigningGate(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "size comparison"):
                     repository.collect()
 
+    # Substitute packages and mix jobs after staging. A missing or different artifact must stop
+    # the signer before private key import.
+    # https://docs.python.org/3.11/library/hashlib.html#hashlib.file_digest
+    # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idneeds
     def test_package_replaced_after_build(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
             self.create_fixture()

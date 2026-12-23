@@ -10,6 +10,12 @@ from ci.models import PackageFormat
 from ci.naming import PACKAGE, homepage
 from ci.source import NVIDIA_COMMIT
 
+# Scope MIT to project work. Keep Linux's own licence text and syscall exception together with
+# upstream notices.
+# https://opensource.org/license/mit
+# https://docs.kernel.org/process/license-rules.html#kernel-licensing
+# https://docs.kernel.org/process/license-rules.html#exceptions
+
 PROJECT: Final[Path] = Path(__file__).resolve().parents[1] / "LICENSE"
 LINUX_FILES: Final[tuple[str, ...]] = (
     "LICENSES/preferred/GPL-2.0",
@@ -17,6 +23,10 @@ LINUX_FILES: Final[tuple[str, ...]] = (
 )
 
 
+# Debian requires an uncompressed, readable copyright file for each binary package. RPM keeps
+# separate licence files and marks them in the spec.
+# https://www.debian.org/doc/debian-policy/ch-docs.html#copyright-information
+# https://rpm.org/docs/latest/manual/spec.html#license-since-rpm--411
 def install(
     root: Path, fmt: PackageFormat, name: str, upstream: bytes = b"", *, linux: Path | None = None
 ) -> None:
@@ -42,6 +52,10 @@ def install(
         (doc / "copyright").write_bytes(upstream)
 
 
+# Preserve the complete initial notice blocks, including third-party terms and disclaimers.
+# Different notices from the same company are not interchangeable.
+# https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/COPYING#L1-L24
+# https://www.debian.org/doc/debian-policy/ch-docs.html#copyright-information
 COMMENT: Final[re.Pattern[bytes]] = re.compile(
     rb"\s*(/\*.*?\*/|//[^\n]*(?:\n[ \t]*//[^\n]*)*)", re.DOTALL
 )
@@ -50,6 +64,10 @@ NOTICE: Final[re.Pattern[bytes]] = re.compile(
 )
 
 
+# Scan the selected source set without loading the whole driver at once. Deduplicate only
+# identical blocks and reject empty or non-UTF-8 output.
+# https://www.debian.org/doc/debian-policy/ch-docs.html#copyright-information
+# https://docs.python.org/3.11/library/os.html#os.stat
 def source_notices(files: Iterable[Path]) -> bytes:
     """Keep verbatim notice blocks, including distinct vendor disclaimers."""
     notices: set[bytes] = set()
@@ -73,6 +91,10 @@ def source_notices(files: Iterable[Path]) -> bytes:
     return joined
 
 
+# Cover the resource manager, UVM, kernel interface and their common headers. Review this
+# allowlist and the credit checks whenever the pinned release changes.
+# https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/Makefile#L10-L44
+# https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/COPYING#L1-L24
 def nvidia_notice(driver: Path) -> bytes:
     # The linked modules and individual sources have different terms.
     # Include notices from the resource manager, UVM and shared headers.
@@ -110,6 +132,11 @@ def nvidia_notice(driver: Path) -> bytes:
     )
 
 
+# Pass through upstream notices in the package that carries the kernel. Keep optional GPU notices
+# with their respective binary payloads.
+# https://github.com/torvalds/linux/blob/v7.4/COPYING#L1-L17
+# https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/README.md#L13-L17
+# https://www.gnu.org/licenses/old-licenses/gpl-2.0.en.html#SEC1
 def kernel_notices(tree: Path, root: Path, fmt: PackageFormat, abi: str) -> None:
     linux: bytes = b"Linux: https://www.kernel.org/\n\n" + (tree / "COPYING").read_bytes()
     bbr: bytes = b"Google TCP BBR: https://github.com/google/bbr\n\n"
@@ -118,6 +145,10 @@ def kernel_notices(tree: Path, root: Path, fmt: PackageFormat, abi: str) -> None
         return
     prefix: str = "linux" if fmt == "deb" else "kvmnet"
     install(root, fmt, f"{prefix}-image-{abi}", bbr + linux, linux=tree)
+    # Split common DRM headers and core notices from the AMD-specific helpers. Both packages must
+    # remain independently attributable.
+    # https://github.com/torvalds/linux/blob/v7.4/drivers/gpu/drm/amd/amdgpu/Kconfig#L3-L37
+    # https://www.debian.org/doc/debian-policy/ch-docs.html#copyright-information
     drm: Path = tree / "drivers/gpu/drm"
     common: bytes = source_notices([*drm.iterdir(), *(tree / "include/drm").glob("*.h")])
     amd: bytes = source_notices(

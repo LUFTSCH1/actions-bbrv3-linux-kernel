@@ -2,6 +2,10 @@
 # Both optional GPU packages use the standard kernel module index.
 set -eu
 abi='@ABI@'
+# Reindex only the affected ABI. Removal and abort paths may run after its image has disappeared,
+# so avoid recreating an orphan module tree.
+# https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#summary-of-ways-maintainer-scripts-are-called
+# https://manpages.debian.org/trixie/kmod/depmod.8.en.html#DESCRIPTION
 case "$1" in
     configure) depmod -a "$abi" ;;
     remove|abort-install|abort-upgrade)

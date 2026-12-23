@@ -1,10 +1,19 @@
 #!/bin/sh
 set -eu
-# Prefer the selected kernel again after an official image changes the menu.
+# The kernel handbook reserves stdin and stdout for debconf, including in nested hooks.
+# https://kernel-team.pages.debian.net/kernel-handbook/ch-update-hooks.html#s-kernel-hooks
+exec </dev/null >&2
+# Ignore this project's images. Its tracking package schedules selection after the kernel and boot
+# loader hooks have finished.
+# https://kernel-team.pages.debian.net/kernel-handbook/ch-update-hooks.html#s-kernel-hooks-loader
 case "$1" in *-luft-cloud-bbrv3-*) exit 0 ;; esac
 if [ -s /etc/kvmnet/selected ] && [ -x /usr/sbin/kvmnet ]; then
     # The new distribution image is still half-configured here. Let its
     # remaining hooks (including zz-update-grub) finish first.
+    # During a dpkg transaction defer selection without holding up the image. Outside dpkg there
+    # is no triggering package, so select directly.
+    # https://manpages.debian.org/trixie/dpkg/dpkg-trigger.1.en.html#OPTIONS
+    # https://manpages.debian.org/trixie/dpkg-dev/deb-triggers.5.en.html#interest-noawait
     if [ -n "${DPKG_MAINTSCRIPT_PACKAGE:-}" ]; then
         dpkg-trigger --no-await kvmnet-select
     else

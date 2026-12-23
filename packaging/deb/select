@@ -1,5 +1,10 @@
 #!/bin/sh
 set -eu
+# Request one deferred refresh on configure. The triggered call performs the work without
+# activating itself again.
+# https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#summary-of-ways-maintainer-scripts-are-called
+# https://manpages.debian.org/trixie/dpkg-dev/deb-triggers.5.en.html#interest-noawait
+# https://manpages.debian.org/trixie/dpkg/dpkg-trigger.1.en.html#OPTIONS
 case "$1" in
     configure) dpkg-trigger --no-await kvmnet-select ;;
     triggered) kvmnet configure deb ;;

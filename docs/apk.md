@@ -72,11 +72,11 @@ cat /sys/fs/cgroup/cgroup.controllers
 
 启用维护后，可用 `kvmnet maintain` 立即运行每日任务。安装脚本和维护命令会在替换项目内核前检查备用包、镜像和 initramfs。若检查失败，先按 `/etc/kvmnet/original` 中记录的风味修复原厂内核，确认启动菜单后再试。
 
-日常 `apk upgrade` 仍负责系统及原厂内核更新。直接用 apk 更新项目包会绕过上述预检查。Extlinux 根据 `/etc/update-extlinux.conf` 的 `default=kvmnet` [重新生成菜单](https://gitlab.alpinelinux.org/alpine/aports/-/blob/master/main/syslinux/update-extlinux)，GRUB 使用 `/etc/grub.d/09_kvmnet`。两个引导器都使用固定风味名。更新后按上文检查默认项及原厂备用项。
+日常 `apk upgrade` 仍负责系统及原厂内核更新。直接用 apk 更新项目包会绕过上述预检查。Extlinux 根据 `/etc/update-extlinux.conf` 的 `default=kvmnet` [重新生成菜单](https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/syslinux/update-extlinux#L182-L213)，GRUB 使用 `/etc/grub.d/09_kvmnet`。两个引导器都使用固定风味名。更新后按上文检查默认项及原厂备用项。
 
-`uname -r` 以 `-luft-cloud-bbrv3-<12 位摘要>-kvmnet` 结尾。[mkinitfs 触发脚本](https://gitlab.alpinelinux.org/alpine/aports/-/blob/master/main/mkinitfs/mkinitfs.trigger) 读取模块目录中的 `kernel-suffix`，固定写入 `/boot/initramfs-kvmnet`。安装、更新和卸载都由发行版触发器处理。安装脚本和 `kvmnet maintain` 要求 `/etc/mkinitfs/mkinitfs.conf` 未禁用触发器。`initramfs-suffix` 在生成镜像前写入，单凭标记不能判定生成成功。
+`uname -r` 以 `-luft-cloud-bbrv3-<12 位摘要>-kvmnet` 结尾。[mkinitfs 触发脚本](https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L12-L46) 读取模块目录中的 `kernel-suffix`，固定写入 `/boot/initramfs-kvmnet`。安装、更新和卸载都由发行版触发器处理。安装脚本和 `kvmnet maintain` 要求 `/etc/mkinitfs/mkinitfs.conf` 未禁用触发器。`initramfs-suffix` 在生成镜像前写入，单凭标记不能判定生成成功。
 
-包内的 [post-commit 钩子](https://github.com/alpinelinux/apk-tools/blob/master/src/commit.c#L468-L473) 在发行版触发器结束后检查包状态、当前 ABI 的标记和两套启动文件。项目升级会原地替换镜像。如果新 initramfs 生成失败，钩子会尝试将默认项切到原厂内核，修复后再选回项目内核。执行 `kvmnet restore` 明确回退后，升级不再自动切回。
+包内的 [post-commit 钩子](https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/src/commit.c#L504-L509) 在发行版触发器结束后检查包状态、当前 ABI 的标记和两套启动文件。项目升级会原地替换镜像。如果新 initramfs 生成失败，钩子会尝试将默认项切到原厂内核，修复后再选回项目内核。执行 `kvmnet restore` 明确回退后，升级不再自动切回。
 
 如果 `mkinitfs` 触发器失败，不要重启。先排除空间或配置问题，再执行 `apk fix mkinitfs`，留意它会重建所有已装内核的 initramfs。确认命令成功，按上文核对项目和原厂两套文件。用 `kvmnet status` 检查 `selected` 和 `installed` 是否一致，并复查实际菜单。若首次使用安装脚本时中断，重跑安装脚本。
 

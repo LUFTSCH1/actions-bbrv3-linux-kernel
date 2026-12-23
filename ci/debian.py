@@ -11,12 +11,21 @@ from ci.models import Plan
 from ci.naming import PACKAGE, homepage, package_version
 
 
+# Emit one binary package per call. The project owner and release serial supply stable contact and
+# changelog fields.
+# https://www.debian.org/doc/debian-policy/ch-controlfields.html#maintainer
+# https://www.debian.org/doc/debian-policy/ch-controlfields.html#version
 def binary_control(
     root: Path, plan: Plan, arch: str, name: str, depends: str, synopsis: str
 ) -> Path:
     owner: str = os.environ.get("GITHUB_REPOSITORY_OWNER", "local-build")
     maintainer: str = f"{PACKAGE} <{owner}@users.noreply.github.com>"
     version: str = package_version(plan, "deb")
+    # Debian changelog entries require a numeric zone. Compress the installed packaging changelog
+    # with level nine and omit the gzip clock.
+    # https://www.debian.org/doc/debian-policy/ch-source.html#debian-changelog-debian-changelog
+    # https://www.debian.org/doc/debian-policy/ch-docs.html#changelog-files-and-release-notes
+    # https://docs.python.org/3.11/library/gzip.html#gzip.compress
     date: str = formatdate(plan["serial"], usegmt=True).replace("GMT", "+0000")
     changelog: str = f"""{PACKAGE} ({version}) stable; urgency=medium
 
@@ -29,6 +38,10 @@ def binary_control(
     (doc / "changelog.Debian.gz").write_bytes(
         gzip.compress(changelog.encode(), compresslevel=9, mtime=0)
     )
+    # Create separate source and binary paragraphs. The indented continuation is the long
+    # description. dpkg resolves any against DEB_HOST_ARCH.
+    # https://www.debian.org/doc/debian-policy/ch-controlfields.html#syntax-of-control-files
+    # https://www.debian.org/doc/debian-policy/ch-controlfields.html#architecture
     control: str = f"""Source: {PACKAGE}
 Section: kernel
 Priority: optional
@@ -43,6 +56,10 @@ Description: {synopsis}
 """
     # dpkg-gencontrol computes Installed-Size from the data archive tree.
     # Keep the input files, substvars and DEBIAN directory out of that tree.
+    # Delegate Installed-Size and architecture fields to dpkg-gencontrol. Pass the actual staging
+    # directory and capture the final control paragraph on stdout.
+    # https://www.debian.org/doc/debian-policy/ch-controlfields.html#installed-size
+    # https://manpages.debian.org/trixie/dpkg-dev/dpkg-gencontrol.1.en.html#OPTIONS
     with tempfile.TemporaryDirectory() as directory:
         work: Path = Path(directory)
         (work / "control").write_text(control)
@@ -59,6 +76,9 @@ Description: {synopsis}
             cwd=work,
             env=dict(os.environ, DEB_HOST_ARCH=arch),
         )
+    # Add control metadata only after calculating payload size. DEBIAN is the builder's control
+    # tree and must never count as installed data.
+    # https://manpages.debian.org/trixie/dpkg/dpkg-deb.1.en.html#DESCRIPTION
     scripts: Path = root / "DEBIAN"
     scripts.mkdir()
     (scripts / "control").write_bytes(fields)

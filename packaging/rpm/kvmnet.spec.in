@@ -1,4 +1,7 @@
-# The payload is already stripped. Never rewrite kernel modules with userspace BRP.
+# Keep RPM post-processing away from the signed module bytes. Kbuild already stripped them before
+# signing and the manual is already compressed.
+# https://github.com/torvalds/linux/blob/v7.4/scripts/package/kernel.spec#L89-L101
+# https://docs.kernel.org/admin-guide/module-signing.html#signed-modules-and-stripping
 %global debug_package %{nil}
 %global __os_install_post %{nil}
 %global _build_id_links none
@@ -9,6 +12,12 @@ Name: @PACKAGE@
 Version: @VERSION@
 Release: @SERIAL@
 URL: @URL@
+# Declare runtime and scriptlet tools explicitly for the prebuilt payload. The tracker depends on
+# one exact image build and owns the MIT administration tools.
+# https://rpm.org/docs/latest/manual/spec.html#license
+# https://rpm.org/docs/latest/manual/spec.html#dependencies
+# https://rpm.org/docs/latest/manual/spec.html#autoreqprov
+# https://github.com/torvalds/linux/blob/v7.4/scripts/package/kernel.spec#L37-L43
 License: MIT
 Summary: Linux with Google TCP BBR v3 for cloud servers
 Requires: kvmnet-image-%{abi} = %{version}-%{release}
@@ -18,6 +27,10 @@ AutoReqProv: no
 %description
 Kernel tracking package and boot policy for cloud servers.
 
+# Use distinct names for installed ABIs. Scriptlet dependencies ensure the initramfs builder and
+# boot manager are available in the required transaction phases.
+# https://rpm.org/docs/latest/manual/spec.html#package--nname
+# https://rpm.org/docs/latest/manual/spec.html#requires
 %package -n kvmnet-image-%{abi}
 License: GPL-2.0-only AND MIT
 Summary: Cloud kernel image and modules
@@ -29,6 +42,10 @@ AutoReqProv: no
 %description -n kvmnet-image-%{abi}
 Versioned image and modules for %{abi}.
 
+# Both GPU stacks require the same versioned DRM owner. Express the NVIDIA dual license and the
+# additional notices retained in the driver package.
+# https://rpm.org/docs/latest/manual/spec.html#dependencies
+# https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/COPYING#L1-L24
 %package -n kvmnet-drm-%{abi}
 License: GPL-2.0-only AND MIT
 Summary: Shared DRM core for %{abi}
@@ -52,6 +69,10 @@ AutoReqProv: no
 %description -n kvmnet-nvidia-%{abi}
 Signed open NVIDIA kernel modules for compute and unified memory.
 
+# Pin the NVIDIA subscription to its user-space release. Keep AMD tracking independent so neither
+# subscription pulls in the other driver.
+# https://rpm.org/docs/latest/manual/spec.html#dependencies
+# https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/README.md#L16-L21
 %package -n @NVIDIA_PACKAGE@
 Summary: Track cloud kernels with NVIDIA @NVIDIA_VERSION@
 Requires: @PACKAGE@ = %{version}-%{release}
@@ -82,6 +103,9 @@ AutoReqProv: no
 %description -n @AMDGPU_PACKAGE@
 Keep AMD GPU modules and the kernel at the same ABI.
 
+# Merge the separate staging trees only in the build root. File lists below assign each installed
+# path to a single package.
+# https://rpm.org/docs/latest/manual/spec.html#install
 %install
 mkdir -p "%{buildroot}"
 cp -a "@ROOT@/." "%{buildroot}/"
@@ -92,8 +116,10 @@ cp -a "@AMDGPU@/." "%{buildroot}/"
 cp -a "@DRM@/." "%{buildroot}/"
 cp -a "@AMDGPU_META@/." "%{buildroot}/"
 
-# Match Linux scripts/package/kernel.spec. depmod rewrites these files
-# whenever an optional driver is installed or removed.
+# Record generated indexes as owned without bundling stale content. This also lets RPM account for
+# them during erase.
+# https://github.com/torvalds/linux/blob/v7.4/scripts/package/kernel.spec#L114-L136
+# https://rpm.org/docs/latest/manual/spec.html#ghost
 for index in alias alias.bin builtin.alias.bin builtin.bin dep dep.bin \
              devname softdep symbols symbols.bin weakdep; do
     file="/usr/lib/modules/%{abi}/modules.$index"
@@ -101,6 +127,11 @@ for index in alias alias.bin builtin.alias.bin builtin.bin dep dep.bin \
     echo "%%ghost $file"
 done > depmod.list
 
+# Generate an initramfs for the installed ABI and verify the boot entry. Reinstallation must not
+# add a duplicate entry.
+# https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#Package_scripts
+# https://man7.org/linux/man-pages/man8/dracut.8.html#OPTIONS
+# https://github.com/rhboot/grubby/blob/c01b0d5bb182bde35b464d14996acf354a3ada2e/grubby.8#L80-L92
 %post -n kvmnet-image-%{abi}
 set -eu
 depmod -a %{abi}
@@ -112,15 +143,26 @@ if ! grubby --info=/boot/vmlinuz-%{abi} 2>/dev/null | grep -q '^kernel='; then
 fi
 grubby --info=/boot/vmlinuz-%{abi} | grep -q '^kernel='
 
+# Defer selection until image and optional driver scriptlets have finished. The transaction can
+# then validate the complete module tree.
+# https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#Transaction_scripts
 %posttrans
 /usr/sbin/kvmnet configure rpm
 
+# Zero remaining instances means final erase. A reinstall must keep the entry and a running kernel
+# must never lose it.
+# https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#Package_scripts
+# https://github.com/rhboot/grubby/blob/c01b0d5bb182bde35b464d14996acf354a3ada2e/grubby.8#L88-L92
 %preun -n kvmnet-image-%{abi}
 if [ "$1" -eq 0 ]; then
     [ "$(uname -r)" != "%{abi}" ] || exit 1
     grubby --remove-kernel=/boot/vmlinuz-%{abi} || exit 1
 fi
 
+# Refresh the affected module index on each driver or shared DRM change, including final removal
+# when the image is still installed.
+# https://manpages.debian.org/trixie/kmod/depmod.8.en.html#DESCRIPTION
+# https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#Package_scripts
 %post -n kvmnet-drm-%{abi}
 depmod -a %{abi}
 
@@ -145,10 +187,16 @@ if [ -s /boot/System.map-%{abi} ] && [ -d /lib/modules/%{abi} ]; then
     depmod -a %{abi}
 fi
 
+# Own private directories and license files. Preserve a locally edited kernel-install hook on
+# upgrade.
+# https://rpm.org/docs/latest/manual/spec.html#dir
+# https://rpm.org/docs/latest/manual/spec.html#config
+# https://rpm.org/docs/latest/manual/spec.html#license-since-rpm--411
 %files
 %defattr(-,root,root,-)
 %license /usr/share/licenses/@PACKAGE@
 /usr/sbin/kvmnet
+/usr/share/man/man8/kvmnet.8.gz
 /usr/lib/kvmnet
 %dir /usr/share/kvmnet
 /usr/lib/systemd/system/kvmnet.*
@@ -157,6 +205,10 @@ fi
 /usr/lib/systemd/system/systemd-sysctl.service.d/kvmnet.conf
 %config(noreplace) /etc/kernel/install.d/99-kvmnet.install
 
+# The image owns the generated initramfs. Exclude both optional driver trees, then separate the
+# shared drm.ko from AMD's subtree.
+# https://rpm.org/docs/latest/manual/spec.html#ghost
+# https://rpm.org/docs/latest/manual/spec.html#files-section
 %files -n kvmnet-image-%{abi} -f depmod.list
 %defattr(-,root,root,-)
 /boot/vmlinuz-%{abi}

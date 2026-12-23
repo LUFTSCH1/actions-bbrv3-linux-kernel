@@ -2,10 +2,21 @@
 Description=Daily actions-bbrv3-linux-kernel update and post-boot cleanup
 
 [Timer]
+# Check the running kernel after boot for pending cleanup and check daily for upgrades. Both
+# events run the same gated service.
+# https://github.com/systemd/systemd/blob/v257/man/systemd.timer.xml#L110-L135
+# https://github.com/systemd/systemd/blob/v257/man/systemd.timer.xml#L190-L201
 OnBootSec=10min
 OnCalendar=daily
+# Spread downloads across hosts and catch up a missed calendar event. The marker must exist before
+# the timer is enabled.
+# https://github.com/systemd/systemd/blob/v257/man/systemd.timer.xml#L265-L284
+# https://github.com/systemd/systemd/blob/v257/man/systemd.timer.xml#L354-L372
 RandomizedDelaySec=30min
 Persistent=true
 
+# Install under timers.target only on explicit enable. Direct package installation leaves
+# scheduling opt-in.
+# https://man7.org/linux/man-pages/man5/systemd.unit.5.html#[INSTALL]_SECTION_OPTIONS
 [Install]
 WantedBy=timers.target

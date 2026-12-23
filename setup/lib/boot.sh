@@ -1,6 +1,15 @@
 # shellcheck shell=sh
+# Pass the ABI as data to the menu parser. The returned value is a GRUB path, including its
+# submenu for version-specific entries.
+# https://www.gnu.org/software/grub/manual/grub/grub.html#default
+# https://pubs.opengroup.org/onlinepubs/9799919799/utilities/awk.html#tag_20_06_04
 grub_entry() { awk -v want="$1" -f "$lib/menu.awk" "$2"; }
 
+# Check the image and matching initramfs under the distribution's actual filenames before making
+# either a candidate.
+# https://kernel-team.pages.debian.net/kernel-handbook/ch-update-hooks.html#s-kernel-hooks-initramfs
+# https://man7.org/linux/man-pages/man8/dracut.8.html#SYNOPSIS
+# https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L25-L42
 check_pair() {
     [ -s "/boot/vmlinuz-$1" ] || die "Missing image $1"
     case "$family" in
@@ -9,12 +18,17 @@ check_pair() {
         apk)
             initrd=/boot/initramfs-$1
             if [ "$1" = kvmnet ]; then
-                # apk writes its database even when a trigger fails.
+                # Reject a broken package status even if the transaction already updated the
+                # installed version.
+                # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-query.8.scd#L114-L123
+                # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/src/commit.c#L500-L511
                 for package in mkinitfs linux-luft-cloud-bbrv3; do
                     [ "$(apk query --installed --fields status "$package")" = 'Status: installed' ] ||
                         die "Check $package before selecting $abi"
                 done
-                # An old initramfs can still exist under this stable filename.
+                # The suffix marker ties the trigger to this ABI. It is written before mkinitfs
+                # runs, which is why the package status and file checks are also needed.
+                # https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L39-L46
                 grep -qxF -- '-kvmnet' "/lib/modules/$abi/initramfs-suffix" ||
                     die "No mkinitfs trigger for $abi"
             fi ;;
@@ -22,6 +36,10 @@ check_pair() {
     [ -s "$initrd" ] || die "Missing $initrd"
 }
 
+# Generate a provisional menu before modifying any live configuration. Only replace our marked
+# hook and never follow a symlink supplied in its place.
+# https://github.com/rhboot/grub2/blob/grub-2.12/util/grub-mkconfig.in#L274-L300
+# https://man7.org/linux/man-pages/man1/mktemp.1.html#DESCRIPTION
 grub_select() (
     set -eu
     dir=/boot/grub
@@ -35,11 +53,18 @@ grub_select() (
     grub-mkconfig -o "$scratch/grub.cfg"
     choice=$(grub_entry "$1" "$scratch/grub.cfg") || die "GRUB has no entry for $1"
     grub_entry "$2" "$scratch/grub.cfg" >/dev/null || die "No GRUB fallback for $2"
-    # Stage the hook on its own filesystem. /boot can be a separate mount.
+    # A rename across mount points can fail with EXDEV. Stage each replacement in its own parent
+    # filesystem and retain the previous hook until validation succeeds.
+    # https://man7.org/linux/man-pages/man2/rename.2.html#ERRORS
+    # https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#trap
     stage=$(mktemp -d "${hook%/*}/.kvmnet.XXXXXX")
     trap 'rm -rf "$scratch" "$stage"' EXIT
     if [ -e "$hook" ]; then cp -p "$hook" "$stage/old"; fi
-    # A late default in 09_* keeps grub-reboot and all distro menu generators intact.
+    # Run between the distribution header and Linux menu. Preserve the header's boot_once choice
+    # so a one-boot recovery request still wins.
+    # https://github.com/rhboot/grub2/blob/grub-2.12/util/grub.d/00_header.in#L54-L72
+    # https://github.com/rhboot/grub2/blob/grub-2.12/util/grub.d/10_linux.in#L103-L111
+    # https://www.gnu.org/software/grub/manual/grub/grub.html#default
     cat > "$stage/new" <<EOF
 #!/bin/sh
 # Managed by kvmnet
@@ -51,6 +76,10 @@ GRUB
 EOF
     chmod 755 "$stage/new"
     mv -f "$stage/new" "$hook"
+    # Validate the regenerated default and both entries before renaming the final menu. Restore
+    # the previous hook on failure.
+    # https://github.com/rhboot/grub2/blob/grub-2.12/util/grub-mkconfig.in#L293-L307
+    # https://man7.org/linux/man-pages/man2/rename.2.html#DESCRIPTION
     if grub-mkconfig -o "$scratch/final" &&
         grep -Fq "set default='$choice'" "$scratch/final" &&
         [ "$(grub_entry "$1" "$scratch/final")" = "$choice" ] &&
@@ -62,8 +91,11 @@ EOF
     die 'GRUB regeneration failed'
 )
 
+# Validate both the direct LABEL form and the graphical menu form. The latter needs exactly one
+# MENU DEFAULT pointing to the requested label.
+# https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/syslinux/update-extlinux#L103-L119
+# https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/syslinux/update-extlinux#L186-L214
 extlinux_entries() {
-    # Alpine starts menu.c32 and selects a LABEL with MENU DEFAULT.
     awk -v want="$1" -v backup="$2" '
         toupper($1) == "DEFAULT" { loader=$2; defaults++ }
         toupper($1) == "LABEL" { label=$2; labels[label]++ }
@@ -82,6 +114,11 @@ extlinux_entries() {
     ' "$3"
 }
 
+# Update the generator input, then verify its output. Restore that input and regenerate if the
+# selected label or fallback is missing.
+# https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/syslinux/update-extlinux#L1-L24
+# https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/syslinux/update-extlinux#L190-L213
+# https://man7.org/linux/man-pages/man2/rename.2.html#DESCRIPTION
 extlinux_select() (
     set -eu
     file=$3
@@ -103,6 +140,10 @@ extlinux_select() (
     die 'Extlinux did not produce both entries'
 )
 
+# Inspect by kernel pathname. Look for the exact initramfs among all early images and boot
+# arguments.
+# https://github.com/rhboot/grubby/blob/c01b0d5bb182bde35b464d14996acf354a3ada2e/grubby.8#L67-L76
+# https://github.com/rhboot/grubby/blob/c01b0d5bb182bde35b464d14996acf354a3ada2e/grubby.8#L187-L199
 bls_entry() (
     entry=$(grubby --info="/boot/vmlinuz-$1") || exit 1
     # grubby may include early microcode and $tuned_initrd in the list.
@@ -121,6 +162,11 @@ bls_entry() (
     '
 )
 
+# Require two usable boot pairs before switching. Read back the selected RPM kernel because grubby
+# exposes the effective default separately.
+# https://github.com/rhboot/grubby/blob/c01b0d5bb182bde35b464d14996acf354a3ada2e/grubby.8#L141-L148
+# https://github.com/rhboot/grubby/blob/c01b0d5bb182bde35b464d14996acf354a3ada2e/grubby.8#L175-L190
+# https://www.gnu.org/software/grub/manual/grub/grub.html#default
 select_kernel() {
     check_pair "$1"
     check_pair "$2"

@@ -1,5 +1,9 @@
 #!/bin/sh
 # All package manager and boot writes are stubbed.
+# Use disposable paths and stand-ins for every package and boot write. A failed assertion must
+# leave the host untouched.
+# https://man7.org/linux/man-pages/man1/mktemp.1.html#DESCRIPTION
+# https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#trap
 set -eu
 lib=setup/lib
 . ./setup/lib/boot.sh
@@ -7,6 +11,11 @@ lib=setup/lib
 die() { echo "$*" >&2; exit 1; }
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+# Exercise both generated entry forms. Require matching boot files even when an identical kernel
+# appears at two menu levels.
+# https://github.com/rhboot/grub2/blob/grub-2.12/util/grub.d/10_linux.in#L103-L111
+# https://github.com/rhboot/grub2/blob/grub-2.12/util/grub.d/10_linux.in#L290-L310
+# https://www.gnu.org/software/grub/manual/grub/grub.html#default
 cat > "$tmp/grub" <<'EOF'
 menuentry 'Debian' $menuentry_id_option 'gnulinux-simple-disk' {
     linux /boot/vmlinuz-7.3.10-190-luft-cloud-bbrv3-0123456789ab root=/dev/vda1
@@ -40,6 +49,10 @@ active=$abi
 if grub_entry test "$tmp/grub"; then die 'Matched an invalid initrd'; fi
 if grub_entry 7.3.1 "$tmp/grub"; then die 'Matched a kernel prefix'; fi
 
+# Distinguish graphical MENU DEFAULT from a direct default label and check the kernel and
+# initramfs together.
+# https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/syslinux/update-extlinux#L103-L119
+# https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/syslinux/update-extlinux#L186-L214
 cat > "$tmp/extlinux" <<'EOF'
 DEFAULT menu.c32
 LABEL virt
@@ -63,7 +76,10 @@ for change in 's/LABEL kvmnet/LABEL 0/' '/MENU DEFAULT/d' '/INITRD initramfs-vir
 done
 if extlinux_entries virt virt "$tmp/extlinux"; then die 'Accepted wrong default'; fi
 
-# Exercise repeated selection and recovery without writing to /etc or /boot.
+# Regenerate and read back the selection twice. Simulate bad output to exercise recovery of the
+# generator input.
+# https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/syslinux/update-extlinux#L190-L214
+# https://man7.org/linux/man-pages/man2/rename.2.html#DESCRIPTION
 (
     export PATH="$tmp:$PATH"
     cd "$tmp"
@@ -90,7 +106,10 @@ EOF
     extlinux_entries kvmnet virt menu
 )
 
-# Simulate menu regeneration after an update, including a changed submenu ID.
+# Vary the generated IDs between upgrades. Verify persistence, preservation of one-shot boots and
+# recovery on failed regeneration.
+# https://github.com/rhboot/grub2/blob/grub-2.12/util/grub.d/00_header.in#L54-L72
+# https://github.com/rhboot/grub2/blob/grub-2.12/util/grub-mkconfig.in#L274-L300
 (
     export PATH="$tmp:$PATH"
     lib=$PWD/setup/lib
@@ -141,7 +160,10 @@ EOF
     [ -L hooks/09_kvmnet ]
 )
 
-# Simulate the distribution changing the BLS default after a kernel upgrade.
+# Model a changing distribution default. Require explicit read-back and a usable initramfs even
+# when early microcode appears first.
+# https://github.com/rhboot/grubby/blob/c01b0d5bb182bde35b464d14996acf354a3ada2e/grubby.8#L141-L148
+# https://github.com/rhboot/grubby/blob/c01b0d5bb182bde35b464d14996acf354a3ada2e/grubby.8#L175-L199
 (
     family=rpm
     check_pair() { :; }
@@ -173,7 +195,11 @@ EOF
     [ "$(cat "$tmp/default")" = "/boot/vmlinuz-$backup" ]
 )
 
-# Exercise the packaged hooks with a private state directory and command stubs.
+# Record the invocation sequence at each native hook boundary. An inactive policy and unrelated
+# package events must not select an image.
+# https://manpages.debian.org/trixie/dpkg/dpkg-trigger.1.en.html#OPTIONS
+# https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#Transaction_scripts
+# https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk.8.scd#L452-L461
 (
     mkdir "$tmp/events"
     for script in deb/refresh deb/select rpm/refresh apk/refresh; do
@@ -215,8 +241,10 @@ run select
 run select' ] || die 'Unexpected trigger sequence'
 )
 
-# Reject replacing a newer pending ABI, mixing vendor flavours, or deleting
-# a running kernel. Do not use a real package manager, even as non-root.
+# Exercise exact package selection and the dry run independently. Include residual package states
+# and incomplete upgrades in the negative cases.
+# https://manpages.debian.org/trixie/dpkg/dpkg-query.1.en.html#OPTIONS
+# https://manpages.debian.org/trixie/dpkg/dpkg.1.en.html#OPTIONS
 select_kernel() { [ "$1" = "$abi" ] && [ "$2" = "$fallback" ]; }
 installed_deb() {
     [ "$1" = linux-nvidia-7.3.10-189-luft-cloud-bbrv3-ffffffffffff ] ||
@@ -265,6 +293,10 @@ if (original=custom; printf '%s\n' "$installed" | vendor_versions | newest); the
 [ "$(deb_flavour 6.12.57+deb13-cloud-amd64)" = cloud-amd64 ]
 [ "$(deb_flavour 6.8.0-55-generic)" = generic ]
 [ "$(deb_flavour 6.1.0-31-rt-amd64)" = unknown ]
+# Use versioned kernel-core fixtures across two architectures. Check that erase arguments stay
+# within one protected architecture and ABI family.
+# https://rpm.org/docs/6.1.x/man/rpm.8#QUERY_OPTIONS
+# https://rpm.org/docs/6.1.x/man/rpm.8#ERASE_OPTIONS
 family=rpm
 original=6.12.0-1.el10.x86_64
 uname() { echo x86_64; }
@@ -291,12 +323,17 @@ kvmnet-nvidia-7.3.10-189-luft-cloud-bbrv3-ffffffffffff
 kvmnet-amdgpu-7.3.10-189-luft-cloud-bbrv3-ffffffffffff
 kvmnet-drm-7.3.10-189-luft-cloud-bbrv3-ffffffffffff
 kernel-core-6.12.0-9.el10.x86_64' ]
+# Keep Alpine on the recorded flavour when more than one distribution kernel is installed.
+# https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-info.8.scd#L42-L46
+# https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/linux-lts/APKBUILD#L1-L20
 family=apk
 original=6.18.2-0-virt
 [ "$(printf '%s\n' lts virt | vendor_versions | newest)" = virt ]
 
-# Standalone BusyBox ash may prefer applets to PATH. Keep these commands
-# local even when the test runs as root.
+# Use shell functions for commands that BusyBox may resolve internally. Redirect package state and
+# boot paths to fixture files before running the command.
+# https://github.com/mirror/busybox/blob/371fe9f71d445d18be28c82a2a6d82115c8af19d/shell/Config.src#L118-L132
+# https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#dot
 cat > "$tmp/kvmnet" <<'EOF'
 id() { echo 0; }
 uname() {
@@ -320,7 +357,11 @@ sed 's|^lib=/usr/lib/kvmnet$|lib=.|; s|^state=/etc/kvmnet$|state=.|
 grep -qxF 'lib=.' "$tmp/kvmnet"
 grep -qxF 'state=.' "$tmp/kvmnet"
 cp setup/lib/retain.sh "$tmp"
-# Simulate an Alpine sys installation. Stop at the first download.
+# Stop preflight before networking. Exercise cron activation and refusal of a missing fallback or
+# disabled trigger without operating a real service.
+# https://github.com/OpenRC/openrc/blob/e65a0cd8cd70221862c6b1464bd342763e2458c0/man/rc-update.8#L48-L56
+# https://github.com/OpenRC/openrc/blob/e65a0cd8cd70221862c6b1464bd342763e2458c0/man/rc-service.8#L72-L79
+# https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L1-L10
 sed 's|/etc/kvmnet/|./|g; s|/usr/share/kvmnet/|./|g
     s|/boot|./boot|g; s|/etc/|./|g; s|/proc/|./|g; s|/sys/|./|g
     s|/var/lib/dkms|./dkms-db|g; s|/\.dockerenv|./.dockerenv|g' setup/install.sh >> "$tmp/preflight"
@@ -414,6 +455,10 @@ EOF
     echo image > boot/vmlinuz-kvmnet
     echo previous > boot/initramfs-kvmnet
     echo new-kvmnet > upgrade
+    # Emulate replacement of the installed command and a stale initramfs. A failed trigger must
+    # select the fallback until the pair is repaired.
+    # https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L39-L46
+    # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-query.8.scd#L114-L123
     cat > new-kvmnet <<'EOF'
 #!/bin/sh
 set -eu
@@ -458,6 +503,10 @@ EOF
         '-q) echo 6.12.0-1.el10.x86_64 ;; -qa) echo "kvmnet-image-$(cat abi)" ;; *) exit 1 ;; esac' > rpm
     printf '%s\n' '#!/bin/sh' 'echo "$*" >> calls' > apt-get
     cp apt-get dnf
+    # Model dependency resolution against a specific installed release. Reject a missing module,
+    # wrong version or mismatched tracker before any update.
+    # https://manpages.debian.org/trixie/kmod/modprobe.8.en.html#OPTIONS
+    # https://manpages.debian.org/trixie/kmod/modinfo.8.en.html#OPTIONS
     cat > modprobe <<'EOF'
 #!/bin/sh
 test "$1 $2 $3" = "-S $(cat abi) --show-depends" || exit 1
@@ -477,10 +526,12 @@ case "$4:$5" in
 esac
 EOF
     chmod +x dpkg-query rpm apt-get dnf modprobe modinfo
+    # Repeat the native install, restore and upgrade paths for both families. Verify that boot
+    # selection and automatic maintenance have independent states.
+    # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-idempotency
+    # https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#Transaction_scripts
     for format in deb rpm; do
         if [ "$format" = deb ]; then stock=6.12.9-cloud-amd64; else stock=6.12.0-1.el10.x86_64; fi
-        # First native install selects the project without arming a timer.
-        # A restore remains in force on the next package transaction.
         rm -f family original selected enabled menu-target
         echo "$stock" > running
         echo image > "boot/vmlinuz-$stock"

@@ -1,13 +1,28 @@
 [Unit]
 Description=Use FQ by default on the cloud kernel
+# Join early sysctl setup without a dependency on normal service startup. Finish staging before
+# systemd-sysctl reads the configuration.
+# https://github.com/systemd/systemd/blob/v257/man/systemd.unit.xml#L1026-L1039
+# https://github.com/systemd/systemd/blob/v257/man/systemd.unit.xml#L809-L828
 DefaultDependencies=no
 Before=systemd-sysctl.service
+# Match the project release glob and exclude containers, which share their host's kernel.
+# https://github.com/systemd/systemd/blob/v257/man/systemd.unit.xml#L1462-L1478
+# https://github.com/systemd/systemd/blob/v257/man/systemd.unit.xml#L1385-L1404
 ConditionKernelVersion=*-luft-cloud-bbrv3-*
 ConditionVirtualization=!container
+# An existing replacement for the distribution file signals local policy. Preserve runtime
+# overrides too. An identically named file under /etc has priority over /run.
+# https://github.com/systemd/systemd/blob/v257/man/systemd.unit.xml#L1689-L1700
+# https://man7.org/linux/man-pages/man5/sysctl.d.5.html#CONFIGURATION_DIRECTORIES_AND_PRECEDENCE
 ConditionPathExists=!/etc/sysctl.d/50-default.conf
 ConditionPathExists=!/run/sysctl.d/50-default.conf
 ConditionPathExists=!/run/sysctl.d/50-kvmnet.conf
 
+# A oneshot writes a volatile input for the normal sysctl pass. A fresh boot into the distribution
+# kernel therefore has no project file to undo.
+# https://github.com/systemd/systemd/blob/v257/man/systemd.service.xml#L209-L215
+# https://man7.org/linux/man-pages/man8/systemd-sysctl.service.8.html#DESCRIPTION
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/install -DTm 0644 /usr/lib/kvmnet/50-kvmnet.conf /run/sysctl.d/50-kvmnet.conf

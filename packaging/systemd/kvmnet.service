@@ -1,10 +1,20 @@
 [Unit]
 Description=Update actions-bbrv3-linux-kernel and retain a distribution fallback
+# Run only while maintenance is enabled. Request and order after network readiness for package
+# downloads.
+# https://github.com/systemd/systemd/blob/v257/man/systemd.unit.xml#L1689-L1700
+# https://github.com/systemd/systemd/blob/v257/man/systemd.unit.xml#L641-L655
+# https://github.com/systemd/systemd/blob/v257/man/systemd.unit.xml#L809-L828
 ConditionPathExists=/etc/kvmnet/enabled
 Wants=network-online.target
 After=network-online.target
 
 [Service]
+# Oneshot has no default start timeout. Bound a stalled update and lower CPU and disk priority to
+# favour server workloads.
+# https://github.com/systemd/systemd/blob/v257/man/systemd.service.xml#L602-L613
+# https://github.com/systemd/systemd/blob/v257/man/systemd.exec.xml#L1278-L1287
+# https://github.com/systemd/systemd/blob/v257/man/systemd.exec.xml#L1361-L1369
 Type=oneshot
 ExecStart=/usr/sbin/kvmnet maintain
 TimeoutStartSec=45min

@@ -1,5 +1,9 @@
 #!/bin/sh
 set -eu
+# Run late on kernel-install add, after native boot entries exist. Do not activate policy on
+# removal or after the administrator has restored the distribution default.
+# https://github.com/systemd/systemd/blob/v257/man/kernel-install.xml#L106-L135
+# https://github.com/systemd/systemd/blob/v257/man/kernel-install.xml#L178-L193
 if [ "$1" = add ] && [ -s /etc/kvmnet/selected ]; then
     /usr/sbin/kvmnet select
 fi
