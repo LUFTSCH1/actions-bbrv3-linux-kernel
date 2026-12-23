@@ -21,7 +21,7 @@ URL: @URL@
 License: MIT
 Summary: Linux with Google TCP BBR v3 for cloud servers
 Requires: kvmnet-image-%{abi} = %{version}-%{release}
-Requires: grubby, systemd, /usr/bin/install
+Requires: grubby, systemd
 AutoReqProv: no
 
 %description
@@ -199,10 +199,8 @@ fi
 /usr/share/man/man8/kvmnet.8.gz
 /usr/lib/kvmnet
 %dir /usr/share/kvmnet
-/usr/lib/systemd/system/kvmnet.*
-/usr/lib/systemd/system/kvmnet-qdisc.service
-%dir /usr/lib/systemd/system/systemd-sysctl.service.d
-/usr/lib/systemd/system/systemd-sysctl.service.d/kvmnet.conf
+/usr/lib/systemd/system/kvmnet.service
+/usr/lib/systemd/system/kvmnet.timer
 %config(noreplace) /etc/kernel/install.d/99-kvmnet.install
 
 # The image owns the generated initramfs. Exclude both optional driver trees, then separate the

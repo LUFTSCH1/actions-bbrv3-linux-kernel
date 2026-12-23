@@ -43,13 +43,13 @@ printf '%s\n' "$out"
 
 ### 区分分段、排队和请求延迟
 
-在两端分别用 `tc -s qdisc show` 核对测试接口的出口计数增量。对 [fq_codel](https://www.rfc-editor.org/rfc/rfc8290.html) 分开记录 `dropped`、`drop_overlimit` 和 `ecn_mark`。队列更换时计数会重置，每次切换后重新取基线。TCP 重传还可能来自路径丢包、乱序或 ACK 延迟。若 [fq](https://man7.org/linux/man-pages/man8/tc-fq.8.html) 的 [`flows_plimit`](https://github.com/torvalds/linux/blob/master/net/sched/sch_fq.c) 增加，说明有流触及该接口的单流排队上限。接收端出口还承载 ACK 和其他连接，单凭这个计数无法判断哪条流丢包，也不能据此计算正向丢包率。
+分别记录两端测试接口的出口丢弃、拥塞标记和积压量。队列计数包含 ACK 和其他连接的流量，不能直接换算成正向丢包率。TCP 重传还可能来自路径丢包、乱序或 ACK 延迟。
 
 在同一台来宾中用两对 veth 连接发送端、路由器和接收端，三者各用一个网络命名空间。只在路由器中开启转发。在它通往两端的出口各加一半目标往返延迟，让 [netem](https://man7.org/linux/man-pages/man8/tc-netem.8.html) 处于发送端 TCP 队列之后。先用空载 ping 核对时延。
 
 1. 保持端点队列一致，先用默认卸载设置，再仅在这两对 veth 上关闭 TSO、GSO 和 GRO。记录实际开关和 CPU 成本。若差距缩小，再逐项切换以区分各项影响。
 2. 固定卸载设置，在数据方向加限速和有限队列。队列要容纳延迟期间在途的包，另给突发留出空间。分别测试低于和高于瓶颈的负载。记录每轮前后各出口的丢弃量，单列 iperf3 预热区间的重传。队列计数包含预热和控制流量。
-3. 在相同负载下只切换发送端的 `fq` 和 `fq_codel`。用独立连接定时发送小请求，报告样本量、超时和延迟分位数。将请求耗时与 [iperf3 采样的 TCP RTT](https://github.com/esnet/iperf/blob/3.18/src/iperf_api.c) 分开列出。
+3. 用独立连接定时发送小请求，报告样本量、超时和延迟分位数。将请求耗时与 [iperf3 采样的 TCP RTT](https://github.com/esnet/iperf/blob/3.18/src/iperf_api.c) 分开列出。
 
 三端共享同一台来宾的 CPU。记录实际抢占、软中断占用及发包间隔偏差。定时器精度会影响 netem 的限速和突发，隔离测试也没有经过 VirtIO 网卡与宿主机网络。
 

@@ -500,9 +500,10 @@ class ConfigTests(unittest.TestCase):
                     self.assertGreater(build.section_sizes(tree, tools)[".text"], 0)
                     subprocess.run([tools / "llvm-strip", "-g", "vmlinux"], cwd=tree, check=True)
 
-    # Inspect each staged filesystem. Check command documentation and conditional FQ input on DEB
-    # and RPM, and fixed-name boot metadata on APK.
+    # Check the manual and matching maintenance units on DEB and RPM, and the fixed-name
+    # boot metadata on APK. None of the packages should install system-wide sysctl policy.
     # https://www.debian.org/doc/debian-policy/ch-docs.html#manual-pages
+    # https://github.com/systemd/systemd/blob/v257/man/systemd.timer.xml#L42-L48
     # https://man7.org/linux/man-pages/man5/sysctl.d.5.html#CONFIGURATION_DIRECTORIES_AND_PRECEDENCE
     # https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L15-L29
     def test_package_templates(self) -> None:
@@ -522,26 +523,19 @@ class ConfigTests(unittest.TestCase):
                         Path("packaging/kvmnet.8").read_bytes(),
                     )
                 units: Path = root / "usr/lib/systemd/system"
-                default: Path = root / "usr/lib/kvmnet/50-kvmnet.conf"
                 apk_hook: Path = root / "lib/apk/commit_hooks.d/kvmnet"
                 self.assertEqual(apk_hook.is_file(), fmt == "apk")
-                self.assertFalse((root / "usr/lib/sysctl.d").exists())
-                self.assertFalse((root / "etc/sysctl.d").exists())
+                self.assertFalse(any(root.rglob("sysctl.d")))
                 release: Path = root / "usr/share/kernel/kvmnet/kernel.release"
                 suffix: Path = root / "lib/modules" / abi / "kernel-suffix"
                 if fmt == "apk":
                     self.assertEqual(release.read_bytes(), (abi + "\n").encode())
                     self.assertEqual(suffix.read_bytes(), b"-kvmnet\n")
                     self.assertFalse(units.exists())
-                    self.assertFalse(default.exists())
                 else:
-                    self.assertIn("net.core.default_qdisc = fq", default.read_text())
-                    unit: str = (units / "kvmnet-qdisc.service").read_text()
-                    self.assertIn("Before=systemd-sysctl.service", unit)
-                    self.assertIn("/run/sysctl.d/50-kvmnet.conf", unit)
-                    self.assertIn("ConditionKernelVersion=*-luft-cloud-bbrv3-*", unit)
-                    dropin: Path = units / "systemd-sysctl.service.d/kvmnet.conf"
-                    self.assertIn("Wants=kvmnet-qdisc.service", dropin.read_text())
+                    self.assertEqual(
+                        {p.name for p in units.iterdir()}, {"kvmnet.service", "kvmnet.timer"}
+                    )
                     self.assertFalse(release.exists())
                     self.assertFalse(suffix.exists())
             spec: Path = Path(tmp) / "kernel.spec"
@@ -752,6 +746,12 @@ class DebianPackageTests(unittest.TestCase):
             self.assertEqual((tree / "usr/lib/kvmnet/abi").read_text().strip(), abi)
             self.assertTrue(os.access(tree / "usr/sbin/kvmnet", os.X_OK))
             self.assertTrue((tree / "usr/share/man/man8/kvmnet.8.gz").is_file())
+            # Check the actual archive too. The two units belong to the maintenance timer.
+            # https://github.com/systemd/systemd/blob/v257/man/systemd.timer.xml#L42-L48
+            self.assertEqual(
+                {p.name for p in (tree / "usr/lib/systemd/system").iterdir()},
+                {"kvmnet.service", "kvmnet.timer"},
+            )
             kernel: Path = next(base.glob(f"{image}_*_{arch}.deb"))
             control: Path = base / "control"
             subprocess.run(["dpkg-deb", "-e", kernel, control], check=True)
@@ -837,10 +837,8 @@ class NativePackageTests(unittest.TestCase):
         }
         for owned_dir, owner in (
             ("/usr/share/kvmnet", policy),
-            ("/usr/lib/systemd/system/systemd-sysctl.service.d", policy),
-            ("/usr/lib/systemd/system/systemd-sysctl.service.d/kvmnet.conf", policy),
-            ("/usr/lib/systemd/system/kvmnet-qdisc.service", policy),
-            ("/usr/lib/kvmnet/50-kvmnet.conf", policy),
+            ("/usr/lib/systemd/system/kvmnet.service", policy),
+            ("/usr/lib/systemd/system/kvmnet.timer", policy),
             ("/usr/share/man/man8/kvmnet.8.gz", policy),
             (f"/usr/lib/modules/{abi}/kernel/drivers/gpu/drm", shared),
         ):

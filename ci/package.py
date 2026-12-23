@@ -86,16 +86,12 @@ def tools(root: Path, fmt: PackageFormat, abi: str) -> None:
         # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/src/commit.c#L500-L511
         install("packaging/apk/daily", root / "etc/periodic/daily/kvmnet", 0o755)
         install("packaging/apk/refresh", root / "lib/apk/commit_hooks.d/kvmnet", 0o755)
-    # Ship the FQ setting as private input to a kernel-conditional service. A permanent sysctl.d
-    # file would also affect distribution kernels.
-    # https://man7.org/linux/man-pages/man5/sysctl.d.5.html#CONFIGURATION_DIRECTORIES_AND_PRECEDENCE
-    # https://man7.org/linux/man-pages/man5/systemd.unit.5.html#UNIT_FILE_LOAD_PATH
     else:
-        install("packaging/50-kvmnet.conf", root / "usr/lib/kvmnet/50-kvmnet.conf")
-        units: Path = Path("packaging/systemd")
-        for path in units.rglob("*"):
-            if path.is_file():
-                install(path, root / "usr/lib/systemd/system" / path.relative_to(units))
+        # Install only the maintenance pair. The timer activates the service of the same name.
+        # https://github.com/systemd/systemd/blob/v257/man/systemd.timer.xml#L42-L48
+        # https://man7.org/linux/man-pages/man5/systemd.unit.5.html#UNIT_FILE_LOAD_PATH
+        for unit in ("kvmnet.service", "kvmnet.timer"):
+            install(Path("packaging/systemd") / unit, root / "usr/lib/systemd/system" / unit)
         # Install the hook in the native kernel event directory. The tools own the selection
         # policy and the image package only registers its own boot files.
         # https://kernel-team.pages.debian.net/kernel-handbook/ch-update-hooks.html#s-kernel-hooks

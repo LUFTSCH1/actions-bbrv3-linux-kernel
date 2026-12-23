@@ -92,27 +92,21 @@ uname -r
 cat /proc/sys/net/ipv4/tcp_available_congestion_control
 cat /proc/sys/net/ipv4/tcp_congestion_control
 cat /sys/module/tcp_bbr/version
-cat /proc/sys/net/core/default_qdisc
-tc -s qdisc show
 ss -tin
 ```
 
-内核默认使用 BBR v3 和 `fq`，无需加载模块或另写 sysctl。`tcp_congestion_control` 应为 `bbr`，`/sys/module/tcp_bbr/version` 应为 `3`。`ss` 显示当前连接使用的算法名。
+未被发行版或管理员配置覆盖时，内核默认使用 BBR v3（`bbr`）和 [`fq`](https://docs.kernel.org/admin-guide/sysctl/net.html#default-qdisc)。多队列网卡通常以 `mq` 为根队列，默认算法用于各发送队列。
+
+`/sys/module/tcp_bbr/version` 应为 `3`。`ss` 显示当前连接使用的拥塞控制算法。
 
 需要显式指定时，sysctl 使用 `net.ipv4.tcp_congestion_control=bbr`，应用向 `TCP_CONGESTION` 传入 `bbr`，iperf3 使用 `-C bbr`。系统默认值只影响新建套接字。已有监听套接字可能继续传递原设置。切回提供 `bbr` 的发行版内核后，相同配置选用该内核自带的实现。
-
-[`fq`](https://man7.org/linux/man-pages/man8/tc-fq.8.html) 可按 TCP 指定的时间发包。BBR v3 也支持 TCP 内部 pacing。检查[实际出口队列](https://docs.kernel.org/admin-guide/sysctl/net.html#default-qdisc)时，多队列网卡要查看 `mq` 下的各个子队列。修改默认值不会替换已有队列。
-
-DEB 和 RPM 的跟踪包在项目内核上启动时，将 `50-kvmnet.conf` 放入 `/run/sysctl.d/`，由 systemd 在 [`50-default.conf`](https://github.com/systemd/systemd/blob/main/sysctl.d/50-default.conf) 之后读取。重启到发行版内核时，临时文件随 `/run` 清空。Alpine 直接使用内核默认值。软件包不会执行 `tc qdisc replace`，也不会改写管理员的 sysctl 文件。
-
-如需其他队列，在 `/etc/sysctl.d/90-local.conf` 指定 `net.core.default_qdisc`。遵循 [sysctl.d 的文件排序](https://man7.org/linux/man-pages/man5/sysctl.d.5.html)，同名的 `/etc/sysctl.d/50-kvmnet.conf` 也可覆盖本项目的值。已在 `/etc/sysctl.d/` 或 `/run/sysctl.d/` 替换 `50-default.conf` 时，项目跳过这一步。
 
 **只有本机作为 TCP 发送端时，BBR 才直接控制发送速率。** 纯 DNAT 或 SNAT 节点不终止 TCP 连接。用户态 QUIC 也由其自身控制拥塞。转发节点应另测 PPS、软中断、丢包和 conntrack。flowtable 可能跳过后续转发钩子，部署计量探针时要核对统计位置。
 
 ## 验证层次
 
 1. 构建程序检查源码中的 BBR v3 版本、注册名称、Kbuild 目标、默认算法与实际内核版本。关键功能缺失即失败。
-2. [启动测试](../tests/boot.sh) 在 QEMU TCG 中以 512 MiB 或 192 MiB 引导生成的镜像和小型 initramfs，检查 VirtIO 设备、BTF、TUN、双栈 TCP 和 [kTLS AES-128-GCM 收发](../tests/tcp.c)以及 nftables 转发规则。使用 iproute2 的 `tc` 设置并回读 `eth0` 的根队列，确认 `fq` 生效。采集内存数据后，依次加载 `sch_pie` 和 `sch_fq_pie` 模块，检查[模块签名异常标记](https://docs.kernel.org/admin-guide/tainted-kernels.html)，再切换到 `fq_pie`。结果保存在 `boot.log`。amd64 还要用单 vCPU 的 `qemu64` 模型重跑整套检查，`boot-qemu64.log` 须显示未暴露 AES、AVX 和 AVX2。
+2. [启动测试](../tests/boot.sh) 在 QEMU TCG 中以 512 MiB 或 192 MiB 引导生成的镜像和小型 initramfs，检查 VirtIO 设备、BTF、TUN、双栈 TCP 和 [kTLS AES-128-GCM 收发](../tests/tcp.c)以及 nftables 转发规则。采集内存数据后加载可选模块，检查[模块签名异常标记](https://docs.kernel.org/admin-guide/tainted-kernels.html)。结果保存在 `boot.log`。amd64 还要用单 vCPU 的 `qemu64` 模型重跑整套检查，`boot-qemu64.log` 须显示未暴露 AES、AVX 和 AVX2。
 3. [来宾程序](../tests/init.sh)验证用户命名空间和子 cgroup 的 I/O 权重读写，使用 `runc` 启动[最小 OCI 容器](../tests/oci.json)，检查 OverlayFS 写时复制、PID 隔离和 seccomp，再通过 veth 和网桥测试跨网络命名空间通信。
 4. DEB 和 RPM 各自再用 `max` 模型启动，强制模块验签，加载 AMDGPU 及其依赖，检查 `/dev/kfd` 和拓扑目录。结果写入 `boot-amdgpu.log`。这次启动不参与普通内存采样，也无法验证物理显卡或 ROCm 运算。
 5. [仓库测试](../tests/repositories.sh) 在五个发行版的容器内读取签名索引并检查各架构的包。它不会修改容器引导项。
