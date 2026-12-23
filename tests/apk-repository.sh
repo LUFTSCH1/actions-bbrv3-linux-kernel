@@ -3,6 +3,10 @@
 set -eu
 abi=${1:?expected Alpine kernel release}
 site=$(cd site && pwd)
+# Run each client against the same read-only v3 repository without network fallback. Mount only
+# its APK public key.
+# https://docs.docker.com/reference/cli/docker/container/run/#network
+# https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-repositories.5.scd#L82-L89
 for image in alpine:3.23 alpine:3.24; do
     docker run --rm --network=none -e ABI="$abi" \
         -v "$site/LICENSE:/project-license:ro" \
@@ -10,6 +14,10 @@ for image in alpine:3.23 alpine:3.24; do
         "$image" sh -ec '
         echo "v3 /repo" > /tmp/repositories
         mkdir /empty
+        # Refresh each architecture explicitly and compare the downloaded bytes to the staged
+        # artifact.
+        # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk.8.scd#L189-L203
+        # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk.8.scd#L252-L257
         for arch in x86_64 aarch64; do
             mkdir "/tmp/$arch"
             cd "/tmp/$arch"
@@ -18,6 +26,10 @@ for image in alpine:3.23 alpine:3.24; do
             apk --arch "$arch" --keys-dir /public --repositories-file /tmp/repositories \
                 --no-cache-packages fetch linux-luft-cloud-bbrv3
             cmp ./*.apk /repo/"$arch"/*.apk
+            # Check the signature, license and initramfs dependency. A private package script
+            # would compete with the native trigger.
+            # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-verify.8.scd#L9-L21
+            # https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L12-L46
             apk verify --keys-dir /public ./*.apk
             apk adbdump --keys-dir /public ./*.apk > manifest
             grep -Eq "^[[:space:]]+origin: linux-luft-cloud-bbrv3$" manifest
@@ -27,12 +39,20 @@ for image in alpine:3.23 alpine:3.24; do
                 echo "Expected the native mkinitfs trigger to own initramfs" >&2
                 exit 1
             fi
+            # A second verify with an empty trust directory must fail to prove that the positive
+            # test exercised authentication.
+            # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk.8.scd#L200-L203
             if apk verify --keys-dir /empty ./*.apk >/dev/null 2>&1; then
                 echo "APK verified without the repository key for $arch" >&2
                 exit 1
             fi
 
             # update-extlinux reads the flavour from the kernel.release directory.
+            # Inspect the extracted payload without a transaction. Check notices and the two
+            # metadata paths used by mkinitfs and update-extlinux.
+            # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-extract.8.scd#L8-L24
+            # https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L12-L42
+            # https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/syslinux/update-extlinux#L182-L205
             mkdir root
             apk extract --keys-dir /public --destination root ./*.apk
             test -s root/boot/vmlinuz-kvmnet

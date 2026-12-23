@@ -20,10 +20,64 @@ from ci.models import PackagedBuild, ReleaseManifest, RepositoryManifest, Source
 from ci.naming import ARCHES, kernel_abi, package_files
 from ci.source import digest
 
+# Require explicit opt-in for the full repository round trip. The policy tests below use only
+# synthetic inputs and temporary keys.
+# https://docs.python.org/3.11/library/unittest.html#unittest.skipUnless
 SIGNING: Final[bool] = os.environ.get("KVMNET_TEST_SIGNING") == "1"
 
 
+# Test the process boundary for both trial and production. Child processes must not inherit
+# encoded signing inputs and production cannot silently use trial keys.
+# https://docs.python.org/3.11/library/os.html#os.environ
+# https://docs.python.org/3.11/library/subprocess.html#subprocess.run
 class SignaturePolicy(unittest.TestCase):
+    def test_signing_inputs_are_private_before_collecting_artifacts(self) -> None:
+        variables: dict[str, str] = {
+            "RELEASE_GPG_B64": "one",
+            "RELEASE_APK_B64": "two",
+            "RELEASE_MLDSA_B64": "three",
+        }
+        for production in (True, False):
+            with patch.dict(os.environ, variables):
+                secrets = repository.take_signing_keys(production)
+                self.assertTrue(variables.keys().isdisjoint(os.environ))
+                if production:
+                    self.assertEqual(
+                        secrets,
+                        {"archive.secret": "one", "kvmnet.ec": "two", "kvmnet.mldsa": "three"},
+                    )
+                else:
+                    self.assertIsNone(secrets)
+        with patch.dict(os.environ, {}, clear=True), self.assertRaises(KeyError):
+            repository.take_signing_keys(True)
+
+    # Debian control fields start in column one. The same text inside a continuation
+    # cannot compensate for a missing package or turn a valid index into an oversized one.
+    # https://www.debian.org/doc/debian-policy/ch-controlfields.html#syntax-of-control-files
+    def test_apt_counts_only_package_fields(self) -> None:
+        def index(count: int) -> bytes:
+            packages = [f"Package: sample-{i}\nDescription: example\n" for i in range(count)]
+            packages[0] += " Package: prose\n"
+            return "\n".join(packages).encode()
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            chdir(tmp),
+            patch.object(repository, "output", return_value=index(7)) as output,
+            patch.object(repository, "run"),
+            patch.object(repository, "detached") as sign,
+        ):
+            repository.apt("trial")
+            sign.assert_called_once()
+            sign.reset_mock()
+            output.return_value = index(6)
+            with self.assertRaisesRegex(ValueError, "APT package count"):
+                repository.apt("trial")
+            sign.assert_not_called()
+
+    # Confirm that both RPM macro generations resolve to the same full signing fingerprint.
+    # https://rpm.org/docs/4.20.x/man/rpmsign.8.html#configuring-signing-keys
+    # https://rpm.org/docs/6.1.x/man/rpmsign.1#CONFIGURATION
     def test_rpm_uses_the_same_fingerprint_on_both_signers(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
             repo: Path = repository.SITE / "rpm/x86_64"
@@ -41,6 +95,11 @@ class SignaturePolicy(unittest.TestCase):
             self.assertEqual(verify[-1], pkg)
             self.assertIn("_pkgverify_level all", verify)
 
+    # Exercise machine-readable key records with wrong algorithms, capabilities or extra keys.
+    # Only one supported signer is expected.
+    # https://github.com/gpg/gnupg/blob/a17cd7e9089bb4b89cb0edc5731778c4d1906a0f/doc/DETAILS#L128-L134
+    # https://github.com/gpg/gnupg/blob/a17cd7e9089bb4b89cb0edc5731778c4d1906a0f/doc/DETAILS#L195-L211
+    # https://github.com/gpg/gnupg/blob/a17cd7e9089bb4b89cb0edc5731778c4d1906a0f/doc/DETAILS#L250-L255
     def test_only_one_ed25519_signing_key(self) -> None:
         sec: str = "sec:u:255:22:DEAD:100:200::u:::scSC:::::ed25519:::"
         listing: str = f"{sec}\nfpr:::::::::FINGERPRINT:\n"
@@ -55,6 +114,9 @@ class SignaturePolicy(unittest.TestCase):
             with self.subTest(wrong=wrong), self.assertRaises(ValueError):
                 repository.signing_key(wrong)
 
+    # Verify the detached signature against the exact checksum bytes and ensure a modified message
+    # fails verification.
+    # https://docs.openssl.org/3.5/man1/openssl-pkeyutl/#ml-dsa-44-ml-dsa-65-and-ml-dsa-87-algorithms
     def test_post_quantum_signature_on_exact_checksum_bytes(self) -> None:
         if not SIGNING and (
             not shutil.which("openssl")
@@ -96,6 +158,11 @@ class SignaturePolicy(unittest.TestCase):
             self.assertNotEqual(subprocess.run(verify, capture_output=True).returncode, 0)
 
 
+# Build minimal native packages so the signing test exercises real index writers without compiling
+# Linux.
+# https://manpages.debian.org/trixie/apt-utils/apt-ftparchive.1.en.html#DESCRIPTION
+# https://manpages.debian.org/trixie/createrepo-c/createrepo_c.8.en.html#OPTIONS
+# https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-mkndx.8.scd#L13-L45
 def tiny_packages(metadata: SourceManifest) -> RepositoryManifest:
     builds: list[PackagedBuild] = []
     for arch, deb_arch in ARCHES.items():
@@ -139,6 +206,11 @@ def tiny_packages(metadata: SourceManifest) -> RepositoryManifest:
     return {**metadata, "builds": builds}
 
 
+# Test signing and verification independently. Reimport only the disposable trial inputs in a
+# fresh home to exercise the production decoding and pin checks.
+# https://manpages.debian.org/trixie/apt/apt-secure.8.en.html#SIGNED_REPOSITORIES
+# https://dnf.readthedocs.io/en/latest/conf_ref.html#repo-gpgcheck-label
+# https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-verify.8.scd#L9-L21
 @unittest.skipUnless(SIGNING, "requires the Ubuntu signing toolchain and Docker")
 class SigningIntegration(unittest.TestCase):
     def test_signed_repositories_and_independent_verification(self) -> None:
@@ -155,7 +227,7 @@ class SigningIntegration(unittest.TestCase):
             home: Path = Path(tmp)
             os.environ["GNUPGHOME"] = tmp
             try:
-                key, ec, pq = repository.prepare_keys(home, production=False)
+                key, ec, pq = repository.prepare_keys(home, None)
                 repository.apt(key)
                 repository.rpm(home, key)
                 repository.apk(ec)
@@ -184,7 +256,9 @@ class SigningIntegration(unittest.TestCase):
                 site.mkdir()
                 try:
                     with patch.object(repository, "SITE", site):
-                        imported, _, _ = repository.prepare_keys(Path(fresh), production=True)
+                        imported, _, _ = repository.prepare_keys(
+                            Path(fresh), repository.take_signing_keys(True)
+                        )
                     self.assertEqual(imported, key)
                     self.assertEqual({p.name: digest(p) for p in (site / "keys").iterdir()}, pins)
                 finally:
