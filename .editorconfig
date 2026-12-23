@@ -1,5 +1,10 @@
+# Stop inheritance at this root so a parent workspace cannot change repository formatting.
+# https://spec.editorconfig.org/#file-format
 root = true
 
+# Match Git LF checkout policy and the text tests. Keep Python, shell and TOML indentation at four
+# spaces.
+# https://spec.editorconfig.org/#supported-pairs
 [*]
 charset = utf-8
 end_of_line = lf
@@ -8,5 +13,7 @@ trim_trailing_whitespace = true
 indent_style = space
 indent_size = 4
 
+# Use two spaces for YAML nesting as a project convention.
+# https://spec.editorconfig.org/#supported-pairs
 [*.{yml,yaml}]
 indent_size = 2

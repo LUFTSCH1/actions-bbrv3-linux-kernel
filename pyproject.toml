@@ -1,3 +1,8 @@
+# Check all build and test modules against the oldest supported Python on the Linux runner. Keep
+# strict optional and annotation diagnostics enabled.
+# https://mypy.readthedocs.io/en/stable/config_file.html#confval-python_version
+# https://mypy.readthedocs.io/en/stable/config_file.html#confval-platform
+# https://mypy.readthedocs.io/en/stable/config_file.html#confval-strict
 [tool.mypy]
 python_version = "3.11"
 platform = "linux"
@@ -5,10 +10,18 @@ files = ["ci", "tests"]
 strict = true
 cache_dir = "work/mypy"
 
+# Use the same language floor as mypy. The project chooses 100 columns for code and a cache within
+# the ignored workspace.
+# https://docs.astral.sh/ruff/settings/#target-version
+# https://docs.astral.sh/ruff/settings/#line-length
+# https://docs.astral.sh/ruff/settings/#cache-dir
 [tool.ruff]
 target-version = "py311"
 line-length = 100
 cache-dir = "work/ruff"
 
+# Check imports, syntax, undefined names and annotations explicitly so formatting and linting own
+# separate decisions.
+# https://docs.astral.sh/ruff/settings/#lint_select
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "I", "ANN"]

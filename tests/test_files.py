@@ -1,26 +1,100 @@
+import ast
 import re
 import subprocess
 import unittest
 from pathlib import Path
 
 
+# Include tracked and new files, even in a fresh archive with an empty index. Use NUL to keep
+# whitespace inside a path from changing membership.
+# https://git-scm.com/docs/git-ls-files.html#_options
+def project_files() -> list[Path]:
+    names: bytes = subprocess.check_output(["git", "ls-files", "-co", "--exclude-standard", "-z"])
+    return [Path(name) for name in names.decode("utf8").split("\0") if name]
+
+
+# Our review rule requires a reason and a nearby source. Match comment lines only so a URL
+# used by the program itself does not satisfy the check. Reviewers check the actual claim.
+# https://peps.python.org/pep-0008/#comments
+# https://docs.kernel.org/process/coding-style.html#commenting
+BASIS: re.Pattern[str] = re.compile(
+    r"^[ \t]*(?:#|//) (?!https://)\S.*\n[ \t]*(?:#|//) https://\S+$", re.MULTILINE
+)
+
+
 class Repository(unittest.TestCase):
+    # Compare bytes before newline translation. Relative links also have to work in a checkout
+    # without a documentation renderer.
+    # https://git-scm.com/docs/gitattributes.html#_checking_out_and_checking_in
     def test_text_and_relative_links(self) -> None:
-        tracked: str = subprocess.check_output(
-            ["git", "ls-files", "-co", "--exclude-standard", "-z"]
-        ).decode("utf8")
-        for name in tracked.rstrip("\0").split("\0"):
-            path: Path = Path(name)
-            with self.subTest(path=name):
+        for path in project_files():
+            with self.subTest(path=path):
                 text: str = path.read_bytes().decode("utf8")
                 self.assertNotIn("\r", text)
                 self.assertFalse(text.startswith("\ufeff"))
                 self.assertTrue(text.endswith("\n"))
-                if name.endswith(".md"):
+                if path.suffix == ".md":
                     for link in re.findall(r"\]\(([^)# ]+)(?:#[^)]*)?\)", text):
                         if "://" not in link:
                             self.assertTrue((path.parent / link).is_file(), link)
 
+    # Check each maintained source format offline. JSON has no comment syntax, so its consumer
+    # documents the contract. A moving branch would invalidate a line-specific reference.
+    # https://docs.github.com/en/repositories/working-with-files/using-files/getting-permanent-links-to-files#creating-a-permanent-link-to-a-code-snippet
+    # https://www.rfc-editor.org/rfc/rfc8259.html#section-2
+    def test_sources_document_their_basis(self) -> None:
+        for path in project_files():
+            if path.name == "LICENSE" or path.suffix in {".md", ".8", ".json"}:
+                continue
+            with self.subTest(path=path):
+                text: str = path.read_text(encoding="utf8")
+                self.assertIsNotNone(BASIS.search(text), "Missing rationale and source link")
+                for url in re.findall(
+                    r"(?m)^[ \t]*(?:#|//) (https://github\.com/\S+/blob/\S+)$", text
+                ):
+                    self.assertNotRegex(url, r"/blob/(?:main|master|HEAD)/")
+                    self.assertRegex(url, r"#L[1-9]\d*(?:-L[1-9]\d*)?$")
+
+    # Source positions are one-based. Include the block immediately above a definition as
+    # well as internal branch notes. Overload declarations share their implementation's policy.
+    # https://docs.python.org/3.11/library/ast.html#ast.AST.lineno
+    # https://docs.python.org/3.11/library/typing.html#typing.overload
+    def test_ci_definitions_have_local_references(self) -> None:
+        for path in Path("ci").rglob("*.py"):
+            text: str = path.read_text(encoding="utf8")
+            lines: list[str] = text.splitlines()
+            for node in ast.parse(text).body:
+                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    continue
+                if any(isinstance(d, ast.Name) and d.id == "overload" for d in node.decorator_list):
+                    continue
+                start: int = min((d.lineno for d in node.decorator_list), default=node.lineno) - 1
+                while start and (not lines[start - 1].strip() or lines[start - 1].startswith("#")):
+                    start -= 1
+                with self.subTest(path=path, definition=node.name):
+                    self.assertIsNotNone(BASIS.search("\n".join(lines[start : node.end_lineno])))
+
+    # APT normally tolerates some transient index errors. Cover both spellings used by the
+    # installer, CI wrappers and disposable test images. Retries alone do not change this mode.
+    # https://manpages.debian.org/trixie/apt/apt-get.8.en.html#OPTIONS
+    # https://github.com/Debian/apt/blob/2.9.26/apt-pkg/update.cc#L49-L61
+    def test_apt_refresh_rejects_partial_indexes(self) -> None:
+        for path in project_files():
+            if path.suffix not in {".yml", ".yaml", ".sh", ".Dockerfile"} and path.name != "kvmnet":
+                continue
+            script: str = path.read_text(encoding="utf8").replace("\\\n", " ")
+            for line in script.splitlines():
+                if line.lstrip().startswith("#"):
+                    continue
+                for command in re.split(r"&&|\|\||;", line):
+                    if re.search(r"\b(?:apt-get|llvm_apt)\b.*\bupdate\b", command):
+                        with self.subTest(path=path, command=command):
+                            self.assertRegex(
+                                command, r"(?:--error-on|APT::Update::Error-Mode)=any\b"
+                            )
+
+    # Standalone downloads need the copyright and permission notice in the file itself.
+    # https://opensource.org/license/mit
     def test_standalone_scripts_carry_the_project_license(self) -> None:
         license_text: str = Path("LICENSE").read_text(encoding="utf8")
         self.assertIn("Copyright (c) 2026 LUFTSCH1", license_text)
@@ -29,6 +103,36 @@ class Repository(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertTrue(Path(path).read_text().startswith(f"#!/bin/sh\n{header}\n"))
 
+    # In our two-space YAML layout a step belongs directly under steps. Check the
+    # adjacent comment block, ignoring the more deeply indented contents of run scripts.
+    # actionlint separately validates the complete workflow syntax.
+    # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idsteps
+    # https://spec.editorconfig.org/#supported-pairs
+    def test_workflow_steps_have_local_references(self) -> None:
+        for path in Path(".github/workflows").iterdir():
+            if path.suffix not in {".yml", ".yaml"}:
+                continue
+            lines: list[str] = path.read_text(encoding="utf8").splitlines()
+            prefix: str | None = None
+            for index, line in enumerate(lines):
+                if line.strip() == "steps:":
+                    prefix = line.removesuffix("steps:") + "  "
+                    continue
+                if prefix is None or not line.strip() or line.lstrip().startswith("#"):
+                    continue
+                if not line.startswith(prefix):
+                    prefix = None
+                    continue
+                if not line.startswith(prefix + "- "):
+                    continue
+                start: int = index
+                while start and lines[start - 1].startswith(prefix + "#"):
+                    start -= 1
+                with self.subTest(path=path, step=line.strip()):
+                    self.assertIsNotNone(BASIS.search("\n".join(lines[start:index])))
+
+    # This project follows the official actions' major release series through Dependabot.
+    # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idstepsuses
     def test_actions_use_major_versions(self) -> None:
         for file in Path(".github/workflows").glob("*.yml"):
             actions: list[str] = re.findall(r"uses:\s+([^ \n]+)", file.read_text())

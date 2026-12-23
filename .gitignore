@@ -1,9 +1,17 @@
+# Anchor release products to the root so similarly named package fixture paths remain visible.
+# https://git-scm.com/docs/gitignore.html#_pattern_format
 /work/
 /out/
 /site/
 /assets/
+# Exclude interpreter caches anywhere. These patterns apply only to untracked files.
+# https://git-scm.com/docs/gitignore.html#_pattern_format
 __pycache__/
 *.py[cod]
+# Reduce accidental staging of signing material and local environments. Keep actual key generation
+# outside the checkout.
+# https://git-scm.com/docs/gitignore.html#_description
+# https://docs.github.com/en/actions/reference/security/secure-use#use-secrets-for-sensitive-information
 *.key
 *.pem
 *.secret

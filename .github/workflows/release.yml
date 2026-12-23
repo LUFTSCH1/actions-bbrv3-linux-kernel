@@ -60,6 +60,10 @@ jobs:
       ubuntu: ${{ steps.resolve.outputs.ubuntu }}
       publish: ${{ steps.resolve.outputs.publish }}
     steps:
+      # Read the event commit and index for the recipe digest. ci.plan checks HEAD against
+      # GITHUB_SHA before emitting the plan.
+      # https://github.com/actions/checkout/blob/3d3c42e5aac5ba805825da76410c181273ba90b1/README.md#L31-L37
+      # https://docs.github.com/en/actions/reference/workflows-and-actions/variables#default-environment-variables
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -88,9 +92,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      # Source preparation fetches public upstream references independently. Do not retain the
+      # project token for those operations.
+      # https://github.com/actions/checkout/blob/3d3c42e5aac5ba805825da76410c181273ba90b1/README.md#L108-L115
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      # Run the offline suite again for scheduled and manual releases, which do not depend on an
+      # earlier push check.
+      # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idstepsrun
+      # https://docs.python.org/3.11/library/unittest.html#test-discovery
       - name: Run pre-build checks
         run: sh tests/check.sh
       # Treat upstream metadata as data. Write JSON with a literal format before preparing the
@@ -134,6 +145,9 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
     steps:
+      # Use the same tracked Kconfig fragments and package scripts in each cell. Only the source
+      # bundle crosses jobs.
+      # https://github.com/actions/checkout/blob/3d3c42e5aac5ba805825da76410c181273ba90b1/README.md#L31-L37
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -144,12 +158,19 @@ jobs:
         with:
           name: source
           path: out/source
+      # Select native utilities for the matrix architecture and take the compiler pin from the
+      # downloaded plan.
+      # https://docs.kernel.org/kbuild/llvm.html#the-llvm-argument
+      # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idstrategymatrix
       - name: Install native tools and the planned LLVM release
         run: sh ci/install-build-tools.sh ${{ matrix.arch }} --manifest out/source/manifest.json
       # Probe the emulator before the long compile. The three-hour ceiling is our runner budget.
       # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idtimeout-minutes
       - name: Check QEMU devices and initramfs tools
         run: sh tests/boot.sh --preflight ${{ matrix.arch }}
+      # Pass the package format from the fixed matrix allowlist. ci.build resolves the actual
+      # machine architecture on the native runner.
+      # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idstrategymatrix
       - run: python3 -m ci.build ${{ matrix.format }}
       # failure() overrides the default success check. A failure before QEMU starts can leave no
       # boot log.
@@ -190,6 +211,10 @@ jobs:
     env:
       EXPECTED_PLAN: ${{ needs.plan.outputs.plan }}
     steps:
+      # Read the project tree for the corresponding source archive. The signer checks the commit
+      # and needs no persisted Git credentials.
+      # https://github.com/actions/checkout/blob/3d3c42e5aac5ba805825da76410c181273ba90b1/README.md#L31-L37
+      # https://git-scm.com/docs/git-archive.html#_description
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -199,6 +224,9 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: out
+      # Install signing tools and pull the Alpine image before the key-bearing step. No signing
+      # secret is needed to install dependencies.
+      # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idstepsenv
       - name: Prepare repository tools
         run: sh ci/install-signing-tools.sh
       # Exercise the same packaging code in trials. The production key variables exist only in the
@@ -207,6 +235,10 @@ jobs:
       - name: Sign with an ephemeral test identity
         if: needs.plan.outputs.publish != 'true'
         run: python3 -m ci.repository
+      # Pass production inputs only to this step after the protected environment has admitted the
+      # job. Keep private data out of job outputs.
+      # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idstepsenv
+      # https://docs.github.com/en/actions/reference/security/secure-use#use-secrets-for-sensitive-information
       - name: Sign production repositories
         if: needs.plan.outputs.publish == 'true'
         env:
@@ -270,6 +302,9 @@ jobs:
         if: needs.plan.outputs.publish == 'true'
         with:
           path: site
+      # Keep downloadable release assets separate from the Pages tree. Missing assets must fail
+      # the job before the publisher receives a token.
+      # https://github.com/actions/upload-artifact/blob/cf430e030ddbb5b0abf93d22962f4752f3646cd9/README.md#L80-L100
       - uses: actions/upload-artifact@v7
         if: needs.plan.outputs.publish == 'true'
         with:
@@ -294,6 +329,10 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      # Expose the URL returned by the deploy step as the environment URL. A successful deployment
+      # is a prerequisite for publishing the release marker.
+      # https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages#deploying-github-pages-artifacts
+      # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idenvironment
       - id: deployment
         uses: actions/deploy-pages@v5
 
@@ -307,9 +346,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      # Keep the publication token out of the checkout. Only the command publishing the verified
+      # release needs GH_TOKEN.
+      # https://github.com/actions/checkout/blob/3d3c42e5aac5ba805825da76410c181273ba90b1/README.md#L108-L115
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      # Restore the named assets at the exact path used by the independent verifier and release
+      # command.
+      # https://github.com/actions/download-artifact/blob/9000827ccba6bdab643e8b6fd33ac0654aef8333/README.md#L54-L68
       - uses: actions/download-artifact@v8
         with:
           name: release-assets

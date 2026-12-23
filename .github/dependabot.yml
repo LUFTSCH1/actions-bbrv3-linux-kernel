@@ -1,7 +1,14 @@
 version: 2
+# The github-actions ecosystem scans workflow files from the repository root.
+# https://docs.github.com/en/code-security/dependabot/working-with-dependabot/dependabot-options-reference#package-ecosystem-
+# https://docs.github.com/en/code-security/dependabot/working-with-dependabot/dependabot-options-reference#directories-or-directory--
 updates:
   - package-ecosystem: github-actions
     directory: /
+    # Review major action changes together each week. The workflows follow maintainer-published
+    # major tags.
+    # https://docs.github.com/en/code-security/dependabot/working-with-dependabot/dependabot-options-reference#schedule-
+    # https://docs.github.com/en/code-security/dependabot/working-with-dependabot/dependabot-options-reference#groups--
     schedule:
       interval: weekly
     groups:
