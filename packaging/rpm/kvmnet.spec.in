@@ -8,6 +8,7 @@
 Name: @PACKAGE@
 Version: @VERSION@
 Release: @SERIAL@
+URL: @URL@
 License: GPL-2.0-only
 Summary: Linux with Google TCP BBR v3 for cloud servers
 Requires: kvmnet-image-%{abi} = %{version}-%{release}
@@ -88,6 +89,15 @@ cp -a "@AMDGPU@/." "%{buildroot}/"
 cp -a "@DRM@/." "%{buildroot}/"
 cp -a "@AMDGPU_META@/." "%{buildroot}/"
 
+# Match Linux scripts/package/kernel.spec. depmod rewrites these files
+# whenever an optional driver is installed or removed.
+for index in alias alias.bin builtin.alias.bin builtin.bin dep dep.bin \
+             devname softdep symbols symbols.bin weakdep; do
+    file="/usr/lib/modules/%{abi}/modules.$index"
+    rm -f "%{buildroot}$file"
+    echo "%%ghost $file"
+done > depmod.list
+
 %post -n kvmnet-image-%{abi}
 set -eu
 depmod -a %{abi}
@@ -138,10 +148,11 @@ fi
 %defattr(-,root,root,-)
 /usr/sbin/kvmnet
 /usr/lib/kvmnet
+%dir /usr/share/kvmnet
 /usr/lib/systemd/system/kvmnet.*
 %config(noreplace) /etc/kernel/install.d/99-kvmnet.install
 
-%files -n kvmnet-image-%{abi}
+%files -n kvmnet-image-%{abi} -f depmod.list
 %defattr(-,root,root,-)
 /boot/vmlinuz-%{abi}
 /boot/config-%{abi}
@@ -150,12 +161,12 @@ fi
 /usr/lib/modules/%{abi}
 %exclude /usr/lib/modules/%{abi}/updates
 %exclude /usr/lib/modules/%{abi}/kernel/drivers/gpu/drm
-/usr/share/licenses/kvmnet-image-%{abi}
+%license /usr/share/licenses/kvmnet-image-%{abi}
 
 %files -n kvmnet-nvidia-%{abi}
 %defattr(-,root,root,-)
 /usr/lib/modules/%{abi}/updates
-/usr/share/licenses/kvmnet-nvidia-%{abi}
+%license /usr/share/licenses/kvmnet-nvidia-%{abi}
 
 %files -n @NVIDIA_PACKAGE@
 %defattr(-,root,root,-)
@@ -163,14 +174,15 @@ fi
 
 %files -n kvmnet-drm-%{abi}
 %defattr(-,root,root,-)
+%dir /usr/lib/modules/%{abi}/kernel/drivers/gpu/drm
 /usr/lib/modules/%{abi}/kernel/drivers/gpu/drm/drm.ko
-/usr/share/licenses/kvmnet-drm-%{abi}
+%license /usr/share/licenses/kvmnet-drm-%{abi}
 
 %files -n kvmnet-amdgpu-%{abi}
 %defattr(-,root,root,-)
-/usr/lib/modules/%{abi}/kernel/drivers/gpu/drm
+/usr/lib/modules/%{abi}/kernel/drivers/gpu/drm/*
 %exclude /usr/lib/modules/%{abi}/kernel/drivers/gpu/drm/drm.ko
-/usr/share/licenses/kvmnet-amdgpu-%{abi}
+%license /usr/share/licenses/kvmnet-amdgpu-%{abi}
 
 %files -n @AMDGPU_PACKAGE@
 %defattr(-,root,root,-)

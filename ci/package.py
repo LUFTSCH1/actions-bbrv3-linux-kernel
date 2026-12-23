@@ -177,6 +177,7 @@ def rpm(root: Path, meta: Path, dest: Path, plan: Plan, arch: Arch) -> None:
         VERSION=plan["version"],
         SERIAL=plan["serial"],
         PACKAGE=PACKAGE,
+        URL=homepage(),
         ROOT=root.resolve(),
         META=meta.resolve(),
         NVIDIA=driver.resolve(),

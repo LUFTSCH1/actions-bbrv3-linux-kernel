@@ -302,7 +302,7 @@ def main() -> None:
     amd: AmdgpuModules | None = None
     if fmt != "apk":
         amd = amdgpu.split(tree, root, abi)
-        # Ship only the base index. The optional packages run depmod on install.
+        # Validate the base index after splitting. RPM regenerates it at install.
         index_modules(root, tree / "System.map", abi, fmt)
     kernel_notices(tree, root, fmt, abi)
     size: int = sum(p.stat().st_size for p in root.rglob("*") if p.is_file())

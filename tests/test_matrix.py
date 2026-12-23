@@ -33,6 +33,7 @@ from ci.naming import (
     NVIDIA_PACKAGE,
     NVIDIA_VERSION,
     PACKAGE,
+    homepage,
     kernel_abi,
     native_arch,
     package_files,
@@ -457,6 +458,7 @@ class ConfigTests(unittest.TestCase):
                 VERSION=PLAN["version"],
                 SERIAL=PLAN["serial"],
                 PACKAGE=PACKAGE,
+                URL=homepage(),
                 ROOT="r",
                 META="m",
                 NVIDIA="d",
@@ -658,6 +660,9 @@ class NativePackageTests(unittest.TestCase):
             directory: Path = self.root / "usr" / name
             directory.mkdir(parents=True)
             (directory / "fixture").touch()
+        modules: Path = self.root / f"usr/lib/modules/{abi}"
+        for entry in ("modules.dep", "modules.dep.bin", "modules.builtin", "modules.order"):
+            (modules / entry).write_bytes(b"fixture")
         meta, dest = Path("meta"), Path("out")
         package.tools(meta, "rpm", abi)
         driver_fixture(self.root, abi, "rpm")
@@ -670,6 +675,30 @@ class NativePackageTests(unittest.TestCase):
         amd: Path = next(dest.glob("kvmnet-amdgpu-*.rpm"))
         tracker: Path = next(dest.glob(f"{AMDGPU_PACKAGE}-*.rpm"))
         shared: Path = next(dest.glob("kvmnet-drm-*.rpm"))
+        policy: Path = next(dest.glob(f"{PACKAGE}-{PLAN['version']}-*.rpm"))
+        flags: str = subprocess.check_output(
+            ["rpm", "-qp", "--qf", "[%{FILEFLAGS:fflags} %{FILENAMES}\\n]", image], text=True
+        )
+        for entry in ("modules.dep", "modules.dep.bin", "modules.weakdep"):
+            self.assertIn(f"g /usr/lib/modules/{abi}/{entry}\n", flags)
+        for entry in ("modules.builtin", "modules.order"):
+            self.assertIn(f"\n /usr/lib/modules/{abi}/{entry}\n", flags)
+        for payload in (image, shared, driver, amd):
+            licenses: str = subprocess.check_output(
+                ["rpm", "-qp", "--licensefiles", payload], text=True
+            )
+            self.assertIn("/copyright", licenses)
+        listing: dict[Path, list[str]] = {
+            file: subprocess.check_output(["rpm", "-qpl", file], text=True).splitlines()
+            for file in dest.glob("*.rpm")
+        }
+        for owned_dir, owner in (
+            ("/usr/share/kvmnet", policy),
+            (f"/usr/lib/modules/{abi}/kernel/drivers/gpu/drm", shared),
+        ):
+            self.assertEqual(
+                [file for file, paths in listing.items() if owned_dir in paths], [owner]
+            )
         for file in (driver, amd):
             self.assertIn(
                 f"kvmnet-drm-{abi} =", subprocess.check_output(["rpm", "-qpR", file], text=True)

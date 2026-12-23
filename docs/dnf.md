@@ -24,6 +24,16 @@ sudo grubby --info=ALL
 
 DNF 使用 Ed25519 验证 RPM 包和仓库元数据。自动更新使用原生验签。下载 Release 附件时可在另一台机器上[同时验证传统签名与后量子签名](signing.md)。
 
+## 核对模块与许可证
+
+与 [Linux 的 RPM 打包脚本](https://github.com/torvalds/linux/blob/master/scripts/package/kernel.spec) 一样，镜像包保留 `modules.order`、`modules.builtin` 等 Kbuild 文件。由 `depmod` 生成的索引按 [RPM 文件规则](https://rpm.org/docs/latest/manual/spec.html) 记为 `%ghost`，安装、增删驱动时在目标系统更新。仅解包检查时，缺少 `modules.dep` 属于预期行为。
+
+```sh
+abi=$(cat /usr/lib/kvmnet/abi)
+rpm -q --licensefiles "kvmnet-image-$abi"
+modprobe -S "$abi" --show-depends sch_fq_pie
+```
+
 ## 重启与更新
 
 确认新旧启动项的内核路径和 initramfs 正确后，执行 `sudo systemctl reboot`。重启后检查以下结果。
