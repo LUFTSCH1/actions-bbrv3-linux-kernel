@@ -11,6 +11,11 @@ from pathlib import Path
 from remote import BOOTSTRAP, PATHS, bundle, command
 
 
+# Verify that the bootstrap is a separate shell argument and that SSH options or a password cannot
+# be smuggled into the destination.
+# https://man.openbsd.org/ssh.1#DESCRIPTION
+# https://man.openbsd.org/ssh_config.5#ClearAllForwardings
+# https://docs.python.org/3.11/library/shlex.html#shlex.quote
 class RemoteTests(unittest.TestCase):
     def test_destination_is_separate_from_script(self) -> None:
         target: str = "tester@host.example"
@@ -31,13 +36,20 @@ class RemoteTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 command("a@host.example", port)
 
+    # Archive a synthetic committed tree, including license and patch inputs, then change the
+    # working copy. The archive must ignore both edits and unrelated files.
+    # https://git-scm.com/docs/git-archive.html#_description
+    # https://git-scm.com/docs/git-write-tree.html#_description
     def test_export_uses_git_objects_only(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo: Path = Path(tmp)
             subprocess.run(["git", "init", "-q", "--object-format=sha256"], cwd=repo, check=True)
             for path in PATHS:
-                (repo / path).mkdir(parents=True, exist_ok=True)
-                (repo / path / "sample").write_bytes(b"data\n")
+                if path == "LICENSE":
+                    (repo / path).write_bytes(b"license\n")
+                else:
+                    (repo / path).mkdir(parents=True, exist_ok=True)
+                    (repo / path / "sample").write_bytes(b"data\n")
             script: Path = repo / "tests/host.sh"
             script.write_bytes(b"echo tracked\n")
             (repo / "outside").write_bytes(b"private\n")
@@ -49,6 +61,8 @@ class RemoteTests(unittest.TestCase):
                 script_file = tar.extractfile("tests/host.sh")
                 assert script_file is not None
                 self.assertEqual(script_file.read(), b"echo tracked\n")
+                self.assertTrue(tar.getmember("LICENSE").isfile())
+                self.assertTrue(tar.getmember("patches/sample").isfile())
                 self.assertNotIn("tests/local-only", tar.getnames())
                 self.assertNotIn("outside", tar.getnames())
                 self.assertNotIn(".git", tar.getnames())

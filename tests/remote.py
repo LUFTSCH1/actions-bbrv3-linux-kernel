@@ -10,8 +10,26 @@ from pathlib import Path
 from typing import Final
 
 ROOT: Final[Path] = Path(__file__).resolve().parents[1]
-PATHS: Final[tuple[str, ...]] = ("ci", "config", "packaging", "setup", "tests", ".github/workflows")
+# Export committed host checks and their inputs only. Package and source tests also read LICENSE
+# and the tracked portability patch.
+# https://git-scm.com/docs/git-archive.html#_description
+# https://www.gnu.org/licenses/old-licenses/gpl-2.0.en.html#SEC3
+PATHS: Final[tuple[str, ...]] = (
+    "ci",
+    "config",
+    "packaging",
+    "setup",
+    "tests",
+    ".github/workflows",
+    "LICENSE",
+    "patches",
+)
 # No server-specific state, git history or untracked files are transferred.
+# Create private scratch space and start tests with a clean environment, independent HOME and
+# disposable Git index. No remote credentials or machine settings are inputs.
+# https://man7.org/linux/man-pages/man1/mktemp.1.html#DESCRIPTION
+# https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#trap
+# https://git-scm.com/docs/git.html#_environment_variables
 BOOTSTRAP: Final[str] = """set -eu
 umask 077
 job=$(mktemp -d /tmp/kvmnet-test.XXXXXXXX)
@@ -27,6 +45,10 @@ sh tests/host.sh </dev/null
 """
 
 
+# Read one immutable tree. Reject links and special members before passing the stream to the
+# remote extractor.
+# https://git-scm.com/docs/git-archive.html#_description
+# https://docs.python.org/3.11/library/tarfile.html#tarfile.TarInfo.isfile
 def bundle(root: Path, revision: str) -> bytes:
     data: bytes = subprocess.check_output(
         ["git", "archive", "--format=tar", revision, "--", *PATHS], cwd=root
@@ -40,6 +62,11 @@ def bundle(root: Path, revision: str) -> bytes:
     return data
 
 
+# Treat the destination and decimal port as arguments. Disable forwarding and PTY allocation.
+# Leave host authentication to the local OpenSSH client.
+# https://man.openbsd.org/ssh.1#DESCRIPTION
+# https://man.openbsd.org/ssh_config.5#ClearAllForwardings
+# https://man.openbsd.org/ssh_config.5#StrictHostKeyChecking
 def command(target: str, port: str) -> list[str]:
     if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*@[A-Za-z0-9:][A-Za-z0-9:.-]*", target):
         raise ValueError("Expected user@hostname or user@IP")
@@ -65,6 +92,11 @@ def command(target: str, port: str) -> list[str]:
     ]
 
 
+# Resolve HEAD once and reserve stdin on the SSH channel for the archive. Report SSH status 255
+# separately and propagate test failures.
+# https://git-scm.com/docs/git-rev-parse.html#_options
+# https://man.openbsd.org/ssh.1#EXIT_STATUS
+# https://docs.python.org/3.11/library/subprocess.html#subprocess.run
 def main() -> int:
     if len(sys.argv) != 1 or not sys.stdin.isatty():
         sys.exit("Run interactively without arguments. OpenSSH handles authentication.")

@@ -2,6 +2,11 @@
 # Invoked in a disposable checkout. Do not run any installer or boot a guest.
 set -eu
 cd "$(dirname "$0")/.."
+# Collect comparable identity, memory and free-space data from the running host without installing
+# or loading a kernel.
+# https://man7.org/linux/man-pages/man5/os-release.5.html#DESCRIPTION
+# https://man7.org/linux/man-pages/man5/proc_meminfo.5.html#DESCRIPTION
+# https://pubs.opengroup.org/onlinepubs/9799919799/utilities/df.html#tag_20_33_10
 [ "$(uname -s)" = Linux ] || { echo 'Linux required' >&2; exit 1; }
 arch=$(uname -m)
 printf 'machine=%s kernel=%s\n' "$arch" "$(uname -r)"
@@ -12,6 +17,12 @@ for path in / /boot /tmp; do
         df -Pk "$path" | awk -v p="$path" 'END {print p, "free KiB:", $4}'
     fi
 done
+# Treat device paths and live defaults as observations. A host can lack KVM acceleration or have
+# an administrator-selected queue.
+# https://github.com/torvalds/linux/blob/v7.4/drivers/net/Kconfig#L391-L413
+# https://github.com/torvalds/linux/blob/v7.4/lib/Kconfig.debug#L398-L409
+# https://docs.kernel.org/admin-guide/sysctl/net.html#default-qdisc
+# https://docs.kernel.org/networking/ip-sysctl.html#tcp-variables
 for feature in /dev/kvm /dev/net/tun /sys/kernel/btf/vmlinux; do
     if [ -e "$feature" ]; then echo "$feature present"; else echo "$feature absent"; fi
 done
@@ -26,7 +37,11 @@ else
     echo 'SKIP QEMU accelerator list (no emulator installed)'
 fi
 
-# A private empty Git index lets the file tests inspect the exported sources.
+# A Git archive has no index. Initialize one only in the exported temporary directory so the
+# repository checks can enumerate its files.
+# https://git-scm.com/docs/git-init.html#_description
+# https://git-scm.com/docs/git-ls-files.html#_options
+# https://docs.python.org/3.11/library/unittest.html#test-discovery
 if command -v git >/dev/null && command -v python3 >/dev/null &&
     python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
     if [ ! -e .git ] && [ "${KVMNET_TEMP_CHECKOUT:-}" = 1 ]; then git init -q; fi
@@ -37,6 +52,10 @@ else
     sh tests/boot-policy.sh
 fi
 
+# Compile the probe locally if possible and check the current algorithm over loopback. Allow an
+# IPv4-only host without weakening guest requirements.
+# https://man7.org/linux/man-pages/man7/tcp.7.html#DESCRIPTION
+# https://docs.kernel.org/networking/ip-sysctl.html#tcp-variables
 if command -v cc >/dev/null && [ -r /proc/sys/net/ipv4/tcp_congestion_control ]; then
     out=$(mktemp -d)
     trap 'rm -rf "$out"' EXIT
