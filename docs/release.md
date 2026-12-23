@@ -113,10 +113,12 @@ linux-image-aarch64-7.3.10-1797700000-luft-cloud-bbrv3-a1b2c3d4e5f6.apk
 | 路径 | 验证方式 |
 | --- | --- |
 | `apt/dists/stable/` | APT 验证 InRelease 或 Release.gpg，再按索引校验两个架构的包。每个 deb 在 Release 另附独立签名 |
-| `rpm/{x86_64,aarch64}/` | rpmsign 签署每个 RPM，单独签署 repodata/repomd.xml |
+| `rpm/{x86_64,aarch64}/` | rpmsign 签署每个 RPM，主索引、文件清单和变更记录用 gzip 压缩，单独签署 `repodata/repomd.xml` |
 | `apk/{x86_64,aarch64}/` | apk-tools 3 对包与 Packages.adb 使用ECDSA P-384 签名 |
 | `keys/` | `archive.asc` 供 APT、RPM 和发布清单使用，`kvmnet.ec.pub` 供 APK 使用，`kvmnet.mldsa.pub` 供发布清单使用 |
 | `manifest.json` 与 `SHA256SUMS` | 前者有 OpenPGP 签名，后者覆盖前者与最终附件，须同时验证 Ed25519 和 ML-DSA-65 |
+
+签名任务将同一个 OpenPGP 完整指纹传给 [RPM 4.20](https://rpm.org/docs/4.20.x/man/rpmsign.8.html) 的 `%_gpg_name` 和 [RPM 6](https://rpm.org/docs/6.0.x/man/rpmsign.1) 的 `%_openpgp_sign_id`。每个包都必须在只导入本次公钥的独立密钥库中通过 `rpmkeys` 校验，才能生成仓库索引。
 
 [验签步骤与兼容范围](signing.md)包括完整发布、单个附件和试跑报告的验证方法。首次正式发布前如已生成 RSA 密钥，按上文重新生成三套密钥并更新 `signing` 环境。工作流会拒绝旧算法或不匹配的公钥。
 

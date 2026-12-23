@@ -1,11 +1,13 @@
 """Check the release signatures without building a kernel or using production keys."""
 
 import base64
+import gzip
 import os
 import shutil
 import subprocess
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from contextlib import chdir
 from pathlib import Path
 from typing import Final
@@ -22,6 +24,23 @@ SIGNING: Final[bool] = os.environ.get("KVMNET_TEST_SIGNING") == "1"
 
 
 class SignaturePolicy(unittest.TestCase):
+    def test_rpm_uses_the_same_fingerprint_on_both_signers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            repo: Path = repository.SITE / "rpm/x86_64"
+            repo.mkdir(parents=True)
+            pkg: Path = repo / "sample.rpm"
+            pkg.touch()
+            key: str = "A1" * 20
+            with patch.object(repository, "run") as run, patch.object(repository, "detached"):
+                repository.rpm(Path(tmp), key)
+            commands = [call.args for call in run.call_args_list]
+            (sign,) = [args for args in commands if args[0] == "rpmsign"]
+            self.assertIn(f"_gpg_name {key}", sign)
+            self.assertIn(f"_openpgp_sign_id {key}", sign)
+            (verify,) = [args for args in commands if "--checksig" in args]
+            self.assertEqual(verify[-1], pkg)
+            self.assertIn("_pkgverify_level all", verify)
+
     def test_only_one_ed25519_signing_key(self) -> None:
         sec: str = "sec:u:255:22:DEAD:100:200::u:::scSC:::::ed25519:::"
         listing: str = f"{sec}\nfpr:::::::::FINGERPRINT:\n"
@@ -170,6 +189,21 @@ class SigningIntegration(unittest.TestCase):
                     self.assertEqual({p.name: digest(p) for p in (site / "keys").iterdir()}, pins)
                 finally:
                     subprocess.run(["gpgconf", "--kill", "gpg-agent"])
+
+        for arch in ARCHES:
+            repo: Path = repository.SITE / "rpm" / arch
+            (primary,) = (repo / "repodata").glob("*-primary.xml.gz")
+            packages: ET.Element = ET.fromstring(gzip.decompress(primary.read_bytes()))
+            self.assertEqual(len(packages), 7)
+            for entry in packages:
+                location: ET.Element | None = entry.find("{*}location")
+                assert location is not None
+                rpm: Path = repo / location.attrib["href"]
+                license_tag: str = subprocess.check_output(
+                    ["rpm", "-qp", "--qf", "%{LICENSE}", rpm], text=True
+                )
+                self.assertEqual(entry.findtext("{*}format/{*}license"), license_tag)
+                self.assertEqual(entry.findtext("{*}checksum"), digest(rpm))
 
         subprocess.run(["sh", "tests/repositories.sh"], check=True)
         with chdir(repository.ASSETS):

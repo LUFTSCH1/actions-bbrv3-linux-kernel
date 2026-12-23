@@ -326,6 +326,9 @@ def rpm(home: Path, key: str) -> None:
                 "rpmsign",
                 "--define",
                 f"_openpgp_sign_id {key}",
+                # RPM 4 reads only the GnuPG-specific macro. Pin both to the same key.
+                "--define",
+                f"_gpg_name {key}",
                 "--define",
                 "_openpgp_sign gpg",
                 "--define",
@@ -336,7 +339,8 @@ def rpm(home: Path, key: str) -> None:
                 pkg,
             )
             run(*rpmkeys, "--define", "_pkgverify_level all", "--checksig", pkg)
-        run("createrepo_c", "--checksum", "sha256", "--compress-type", "gz", repo)
+        # --compress-type only affects additional metadata, not the primary index.
+        run("createrepo_c", "--checksum", "sha256", "--general-compress-type", "gz", repo)
         detached(repo / "repodata/repomd.xml", key)
 
 
