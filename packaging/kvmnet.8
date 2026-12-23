@@ -5,7 +5,7 @@
 kvmnet \- manage the cloud kernel and a distribution fallback
 .SH SYNOPSIS
 .B kvmnet
-.RB [ status | select | enable | maintain | prune | restore ]
+.RB [ status | select | restore ]
 .SH DESCRIPTION
 Run as root on the installed host.
 Boot selection takes effect at the next reboot.
@@ -14,8 +14,7 @@ Keep console access available when changing the default kernel.
 .SH COMMANDS
 .TP
 .B status
-Show the running and installed kernels, distribution fallback, network defaults,
-and maintenance state.
+Show the running kernel, installed kernel, fallback and tracked drivers.
 This is the default command.
 The selected entry records the last successful selection by
 .B kvmnet
@@ -24,23 +23,9 @@ and may differ from a boot loader changed by another tool.
 .B select
 Check the installed kernel and fallback, then select the cloud kernel.
 Package hooks will refresh the selection on upgrades.
-Leave the maintenance schedule unchanged.
-.TP
-.B enable
-Select the cloud kernel and enable scheduled maintenance.
-.TP
-.B maintain
-If maintenance is enabled and the installed cloud kernel is running,
-prune superseded versions and request updates for the tracked packages.
-Reboot to use an updated kernel.
-.TP
-.B prune
-Remove eligible older packages after booting the tracked cloud kernel.
-Requires enabled maintenance.
-Keep the running kernel and the newest compatible distribution fallback.
 .TP
 .B restore
-Disable scheduled maintenance and automatic selection on upgrades.
+Disable automatic selection on upgrades.
 Select the distribution fallback and leave the packages installed.
 Reboot and verify the running kernel before removing any cloud kernel packages.
 .SH FILES
@@ -50,9 +35,6 @@ Distribution release used to identify compatible fallback kernels.
 .TP
 .I /etc/kvmnet/selected
 Recorded selection, present while package hooks manage the default.
-.TP
-.I /etc/kvmnet/enabled
-Marker for scheduled maintenance.
 .SH EXIT STATUS
 Zero on success.
 A nonzero exit status indicates an error.

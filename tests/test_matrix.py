@@ -42,6 +42,28 @@ from ci.naming import (
 from ci.source import NVIDIA_PATCH, NVIDIA_SOURCE, digest
 from ci.validation import check_boot, check_config, network_cflags
 
+
+# The boot payload is a closed list. Debian and RPM store the ABI on the tracker, while
+# Alpine already has a native release file for update-extlinux.
+# https://www.debian.org/doc/debian-policy/ch-docs.html#copyright-information
+# https://rpm.org/docs/latest/manual/spec.html#license-since-rpm--411
+# https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/syslinux/update-extlinux#L182-L205
+def boot_files(fmt: str, abi: str) -> set[str]:
+    common = {"usr/sbin/kvmnet", "usr/lib/kvmnet/boot.sh", "usr/lib/kvmnet/fallback.sh"}
+    if fmt != "rpm":
+        common.add("usr/lib/kvmnet/menu.awk")
+    if fmt == "apk":
+        return common | {
+            "lib/apk/commit_hooks.d/kvmnet",
+            f"lib/modules/{abi}/kernel-suffix",
+            "usr/share/kernel/kvmnet/kernel.release",
+        }
+    common.update({"usr/lib/kvmnet/abi", "usr/share/man/man8/kvmnet.8.gz"})
+    if fmt == "deb":
+        return common | {"etc/kernel/postinst.d/kvmnet", f"usr/share/doc/{PACKAGE}/copyright"}
+    return common | {"etc/kernel/install.d/99-kvmnet.install", f"usr/share/licenses/{PACKAGE}/MIT"}
+
+
 # Keep the upstream split-source identity distinct from the installed name.
 # https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/tcp_bbr3.c#L2204-L2210
 SPLIT: Final[BBRInfo] = {"name": "bbr3", "file": "tcp_bbr3.c"}
@@ -500,11 +522,11 @@ class ConfigTests(unittest.TestCase):
                     self.assertGreater(build.section_sizes(tree, tools)[".text"], 0)
                     subprocess.run([tools / "llvm-strip", "-g", "vmlinux"], cwd=tree, check=True)
 
-    # Check the manual and matching maintenance units on DEB and RPM, and the fixed-name
-    # boot metadata on APK. None of the packages should install system-wide sysctl policy.
+    # Compare complete file sets so an unrelated helper, unit or configuration fails the test.
+    # The tracker owns boot selection. Only GRUB users need the menu parser.
     # https://www.debian.org/doc/debian-policy/ch-docs.html#manual-pages
-    # https://github.com/systemd/systemd/blob/v257/man/systemd.timer.xml#L42-L48
-    # https://man7.org/linux/man-pages/man5/sysctl.d.5.html#CONFIGURATION_DIRECTORIES_AND_PRECEDENCE
+    # https://kernel-team.pages.debian.net/kernel-handbook/ch-update-hooks.html#s-kernel-hooks
+    # https://man7.org/linux/man-pages/man8/kernel-install.8.html#DESCRIPTION
     # https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L15-L29
     def test_package_templates(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ):
@@ -513,8 +535,10 @@ class ConfigTests(unittest.TestCase):
                 root.mkdir()
                 abi: str = kernel_abi(PLAN, fmt)
                 package.tools(root, fmt, abi)
-                self.assertEqual((root / "usr/lib/kvmnet/abi").read_bytes(), (abi + "\n").encode())
-                self.assertTrue((root / "usr/lib/kvmnet/menu.awk").is_file())
+                self.assertEqual(
+                    {f.relative_to(root).as_posix() for f in root.rglob("*") if f.is_file()},
+                    boot_files(fmt, abi),
+                )
                 manual: Path = root / "usr/share/man/man8/kvmnet.8.gz"
                 self.assertEqual(manual.is_file(), fmt != "apk")
                 if fmt != "apk":
@@ -522,22 +546,14 @@ class ConfigTests(unittest.TestCase):
                         gzip.decompress(manual.read_bytes()),
                         Path("packaging/kvmnet.8").read_bytes(),
                     )
-                units: Path = root / "usr/lib/systemd/system"
-                apk_hook: Path = root / "lib/apk/commit_hooks.d/kvmnet"
-                self.assertEqual(apk_hook.is_file(), fmt == "apk")
-                self.assertFalse(any(root.rglob("sysctl.d")))
-                release: Path = root / "usr/share/kernel/kvmnet/kernel.release"
-                suffix: Path = root / "lib/modules" / abi / "kernel-suffix"
-                if fmt == "apk":
+                    self.assertEqual(
+                        (root / "usr/lib/kvmnet/abi").read_bytes(), (abi + "\n").encode()
+                    )
+                else:
+                    release: Path = root / "usr/share/kernel/kvmnet/kernel.release"
+                    suffix: Path = root / "lib/modules" / abi / "kernel-suffix"
                     self.assertEqual(release.read_bytes(), (abi + "\n").encode())
                     self.assertEqual(suffix.read_bytes(), b"-kvmnet\n")
-                    self.assertFalse(units.exists())
-                else:
-                    self.assertEqual(
-                        {p.name for p in units.iterdir()}, {"kvmnet.service", "kvmnet.timer"}
-                    )
-                    self.assertFalse(release.exists())
-                    self.assertFalse(suffix.exists())
             spec: Path = Path(tmp) / "kernel.spec"
             package.template(
                 "packaging/rpm/kvmnet.spec.in",
@@ -746,11 +762,17 @@ class DebianPackageTests(unittest.TestCase):
             self.assertEqual((tree / "usr/lib/kvmnet/abi").read_text().strip(), abi)
             self.assertTrue(os.access(tree / "usr/sbin/kvmnet", os.X_OK))
             self.assertTrue((tree / "usr/share/man/man8/kvmnet.8.gz").is_file())
-            # Check the actual archive too. The two units belong to the maintenance timer.
-            # https://github.com/systemd/systemd/blob/v257/man/systemd.timer.xml#L42-L48
+            # Check the built binary separately. dpkg-gencontrol also sees the Debian changelog.
+            # https://www.debian.org/doc/debian-policy/ch-docs.html#changelog-files-and-release-notes
+            # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-removedetails
             self.assertEqual(
-                {p.name for p in (tree / "usr/lib/systemd/system").iterdir()},
-                {"kvmnet.service", "kvmnet.timer"},
+                {f.relative_to(tree).as_posix() for f in tree.rglob("*") if f.is_file()},
+                boot_files("deb", abi) | {f"usr/share/doc/{PACKAGE}/changelog.Debian.gz"},
+            )
+            self.assertTrue(os.access(base / "meta-control/postrm", os.X_OK))
+            self.assertEqual(
+                (base / "meta-control/postrm").read_bytes(),
+                Path("packaging/deb/postrm").read_bytes(),
             )
             kernel: Path = next(base.glob(f"{image}_*_{arch}.deb"))
             control: Path = base / "control"
@@ -835,10 +857,17 @@ class NativePackageTests(unittest.TestCase):
             file: subprocess.check_output(["rpm", "-qpl", file], text=True).splitlines()
             for file in dest.glob("*.rpm")
         }
+        # rpm -qpl includes explicitly owned directories as well as files. Account for every
+        # entry, including the directory shared by the optional GPU tracking packages.
+        # https://rpm.org/docs/latest/manual/spec.html#dir
+        # https://rpm.org/docs/6.1.x/man/rpm.8#QUERY_OPTIONS
+        self.assertEqual(
+            {name.removeprefix("/") for name in listing[policy]},
+            boot_files("rpm", abi)
+            | {"usr/share/kvmnet", "usr/lib/kvmnet", f"usr/share/licenses/{PACKAGE}"},
+        )
         for owned_dir, owner in (
             ("/usr/share/kvmnet", policy),
-            ("/usr/lib/systemd/system/kvmnet.service", policy),
-            ("/usr/lib/systemd/system/kvmnet.timer", policy),
             ("/usr/share/man/man8/kvmnet.8.gz", policy),
             (f"/usr/lib/modules/{abi}/kernel/drivers/gpu/drm", shared),
         ):

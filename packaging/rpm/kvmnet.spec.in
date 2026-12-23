@@ -13,7 +13,10 @@ Version: @VERSION@
 Release: @SERIAL@
 URL: @URL@
 # Declare runtime and scriptlet tools explicitly for the prebuilt payload. The tracker depends on
-# one exact image build and owns the MIT administration tools.
+# one exact image build and owns the MIT administration tools. Selection and final removal
+# query installed kernel-core versions via rpm and verify the BLS default with grubby.
+# https://rpm.org/docs/6.1.x/man/rpm.8#QUERY_OPTIONS
+# https://github.com/rhboot/grubby/blob/c01b0d5bb182bde35b464d14996acf354a3ada2e/grubby.8#L175-L176
 # https://rpm.org/docs/latest/manual/spec.html#license
 # https://rpm.org/docs/latest/manual/spec.html#dependencies
 # https://rpm.org/docs/latest/manual/spec.html#autoreqprov
@@ -21,7 +24,8 @@ URL: @URL@
 License: MIT
 Summary: Linux with Google TCP BBR v3 for cloud servers
 Requires: kvmnet-image-%{abi} = %{version}-%{release}
-Requires: grubby, systemd
+Requires: grubby, rpm
+Requires(preun): grubby, rpm
 AutoReqProv: no
 
 %description
@@ -149,6 +153,24 @@ grubby --info=/boot/vmlinuz-%{abi} | grep -q '^kernel='
 %posttrans
 /usr/sbin/kvmnet configure rpm
 
+# The old tracker also runs preun during upgrades. Release the default only on final erase,
+# and only if grubby still reports our recorded choice. Leave a later administrator choice alone.
+# https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#Package_scripts
+# https://github.com/rhboot/grubby/blob/c01b0d5bb182bde35b464d14996acf354a3ada2e/grubby.8#L175-L176
+%preun
+set -eu
+if [ "$1" -eq 0 ] && [ ! -L /etc/kvmnet ] && [ -f /etc/kvmnet/family ] &&
+    grep -qxF rpm /etc/kvmnet/family; then
+    if [ -s /etc/kvmnet/selected ]; then
+        current=$(grubby --default-kernel)
+        if [ "$current" = "/boot/vmlinuz-$(cat /etc/kvmnet/selected)" ]; then
+            /usr/sbin/kvmnet restore
+        fi
+    fi
+    rm -f /etc/kvmnet/selected /etc/kvmnet/original /etc/kvmnet/family
+    rmdir /etc/kvmnet 2>/dev/null || :
+fi
+
 # Zero remaining instances means final erase. A reinstall must keep the entry and a running kernel
 # must never lose it.
 # https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#Package_scripts
@@ -199,8 +221,6 @@ fi
 /usr/share/man/man8/kvmnet.8.gz
 /usr/lib/kvmnet
 %dir /usr/share/kvmnet
-/usr/lib/systemd/system/kvmnet.service
-/usr/lib/systemd/system/kvmnet.timer
 %config(noreplace) /etc/kernel/install.d/99-kvmnet.install
 
 # The image owns the generated initramfs. Exclude both optional driver trees, then separate the

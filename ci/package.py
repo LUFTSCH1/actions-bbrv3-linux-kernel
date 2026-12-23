@@ -66,32 +66,33 @@ def tools(root: Path, fmt: PackageFormat, abi: str) -> None:
             gzip.compress(Path("packaging/kvmnet.8").read_bytes(), compresslevel=9, mtime=0)
         )
     install("setup/kvmnet", root / "usr/sbin/kvmnet", 0o755)
-    for file in Path("setup/lib").iterdir():
-        install(file, root / "usr/lib/kvmnet" / file.name)
-    (root / "usr/lib/kvmnet/abi").write_text(abi + "\n", newline="\n")
+    # List each runtime helper explicitly. BLS uses grubby directly, so only GRUB hosts need
+    # the menu parser. Local files in setup/lib must never become part of a binary package.
+    # https://www.debian.org/doc/debian-policy/ch-opersys.html#s-fhs
+    # https://github.com/rhboot/grubby/blob/c01b0d5bb182bde35b464d14996acf354a3ada2e/grubby.8#L141-L148
+    for name in ("boot.sh", "fallback.sh"):
+        install(Path("setup/lib") / name, root / "usr/lib/kvmnet" / name)
+    if fmt != "rpm":
+        install("setup/lib/menu.awk", root / "usr/lib/kvmnet/menu.awk")
     # Extlinux finds the label through kernel.release and mkinitfs reads kernel-suffix. Provide
     # both so a changing ABI keeps one boot filename.
     # https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/syslinux/update-extlinux#L182-L212
     # https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L12-L41
     if fmt == "apk":
-        # update-extlinux derives the stable LABEL from the kernel.release directory.
-        install(root / "usr/lib/kvmnet/abi", root / "usr/share/kernel/kvmnet/kernel.release")
+        release: Path = root / "usr/share/kernel/kvmnet/kernel.release"
+        release.parent.mkdir(parents=True, exist_ok=True)
+        release.write_text(abi + "\n", newline="\n")
         # mkinitfs otherwise splits the ABI after the last digit followed by a dash.
         modules: Path = root / "lib/modules" / abi
         modules.mkdir(parents=True, exist_ok=True)
         (modules / "kernel-suffix").write_text("-kvmnet\n", newline="\n")
-        # Use Alpine's native maintenance directory and post-commit stage. A package post-install
-        # script would run too early to check the generated initramfs.
+        # Check the generated initramfs after native triggers finish. A post-install script
+        # would run before mkinitfs.
         # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk.8.scd#L448-L461
         # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/src/commit.c#L500-L511
-        install("packaging/apk/daily", root / "etc/periodic/daily/kvmnet", 0o755)
         install("packaging/apk/refresh", root / "lib/apk/commit_hooks.d/kvmnet", 0o755)
     else:
-        # Install only the maintenance pair. The timer activates the service of the same name.
-        # https://github.com/systemd/systemd/blob/v257/man/systemd.timer.xml#L42-L48
-        # https://man7.org/linux/man-pages/man5/systemd.unit.5.html#UNIT_FILE_LOAD_PATH
-        for unit in ("kvmnet.service", "kvmnet.timer"):
-            install(Path("packaging/systemd") / unit, root / "usr/lib/systemd/system" / unit)
+        (root / "usr/lib/kvmnet/abi").write_text(abi + "\n", newline="\n")
         # Install the hook in the native kernel event directory. The tools own the selection
         # policy and the image package only registers its own boot files.
         # https://kernel-team.pages.debian.net/kernel-handbook/ch-update-hooks.html#s-kernel-hooks
@@ -201,6 +202,10 @@ def debian(root: Path, meta: Path, dest: Path, plan: Plan, arch: str) -> None:
             (scripts / "conffiles").write_text("/etc/kernel/postinst.d/kvmnet\n")
             (scripts / "triggers").write_text("interest-noawait kvmnet-select\n")
             install("packaging/deb/select", scripts / "postinst", 0o755)
+            # dpkg calls postrm after removing the helpers and again on purge. Keep those
+            # paths independent of the files and dependencies of the removed tracker.
+            # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-removedetails
+            install("packaging/deb/postrm", scripts / "postrm", 0o755)
         # Set archive ownership without root and choose xz level 6 for supported dpkg readers. All
         # payload files here are root-owned.
         # https://manpages.debian.org/trixie/dpkg/dpkg-deb.1.en.html#OPTIONS
@@ -276,7 +281,11 @@ def rpm(root: Path, meta: Path, dest: Path, plan: Plan, arch: Arch) -> None:
 # https://docs.docker.com/reference/cli/docker/container/run/#options
 def alpine(root: Path, dest: Path, plan: Plan, arch: Arch) -> None:
     version: str = package_version(plan, "apk")
-    # mkinitfs handles install, upgrade and removal via the modules trigger.
+    # Only final removal needs a script. apk purges the payload before post-deinstall and
+    # skips this path on replacement. Keep the script outside the installed filesystem.
+    # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-mkpkg.8.scd#L39-L42
+    # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/src/database.c#L3224-L3236
+    cleanup: Path = Path("packaging/apk/post-deinstall").resolve()
     subprocess.run(
         [
             "docker",
@@ -286,12 +295,16 @@ def alpine(root: Path, dest: Path, plan: Plan, arch: Arch) -> None:
             "-v",
             f"{root.resolve()}:/payload:ro",
             "-v",
+            f"{cleanup}:/post-deinstall:ro",
+            "-v",
             f"{dest.resolve()}:/out",
             ALPINE,
             "apk",
             "mkpkg",
             "--files",
             "/payload",
+            "--script",
+            "post-deinstall:/post-deinstall",
             "-I",
             f"name:{PACKAGE}",
             "-I",

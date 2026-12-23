@@ -11,8 +11,8 @@ lib=/usr/lib/kvmnet
 state=/etc/kvmnet
 # shellcheck source=setup/lib/boot.sh
 . "$lib/boot.sh"
-# shellcheck source=setup/lib/retain.sh
-. "$lib/retain.sh"
+# shellcheck source=setup/lib/fallback.sh
+. "$lib/fallback.sh"
 [ "$(id -u)" = 0 ] || die 'Run as root'
 
 # Only automate an installation that owns a boot image for its running release. Alpine uses a
@@ -66,7 +66,6 @@ check_host() {
 # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-idempotency
 # https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#Transaction_scripts
 # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk.8.scd#L448-L461
-abi=$(cat "$lib/abi")
 running=$(uname -r)
 action=${1:-status}
 fresh=no
@@ -85,11 +84,17 @@ else
     fi
 fi
 # Map the current ABI to its boot filename and select a compatible distribution fallback before
-# changing policy.
+# changing policy. Alpine publishes its ABI in the file used by update-extlinux.
+# https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/syslinux/update-extlinux#L182-L205
 # https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L15-L29
 # https://kernel-team.pages.debian.net/kernel-handbook/ch-packaging.html#s-arch-dep
-active=$abi
-if [ "$family" = apk ]; then active=kvmnet; fi
+if [ "$family" = apk ]; then
+    abi=$(cat /usr/share/kernel/kvmnet/kernel.release)
+    active=kvmnet
+else
+    abi=$(cat "$lib/abi")
+    active=$abi
+fi
 installed=$(kernels)
 fallback=$(printf '%s\n' "$installed" | vendor_versions | newest) || die 'No compatible distribution kernel found'
 
@@ -154,133 +159,28 @@ select_project() {
     printf '%s\n' "$abi" > "$state/selected"
 }
 
-# Enable scheduling only on request. Start Alpine's shared cron daemon if necessary and reload
-# systemd before using the shipped timer.
-# https://github.com/OpenRC/openrc/blob/e65a0cd8cd70221862c6b1464bd342763e2458c0/man/rc-update.8#L48-L56
-# https://github.com/OpenRC/openrc/blob/e65a0cd8cd70221862c6b1464bd342763e2458c0/man/rc-service.8#L72-L79
-# https://man7.org/linux/man-pages/man1/systemctl.1.html#COMMANDS
-enable_policy() {
-    select_project
-    if [ "$family" = apk ]; then
-        rc-update add crond default
-        rc-service --ifnotstarted crond start
-    else
-        systemctl daemon-reload
-    fi
-    # A persistent timer may catch up immediately. Publish the opt-in marker before starting it.
-    # https://github.com/systemd/systemd/blob/v257/man/systemd.timer.xml#L354-L372
-    [ -f "$state/enabled" ] || touch "$state/enabled"
-    if [ "$family" != apk ]; then
-        systemctl enable --now kvmnet.timer
-    fi
-}
-
-# Use the running release as the confirmation of a successful boot. Do not prune or install a
-# further update while the new image awaits a reboot.
+# Report recorded selections separately from the running kernel. A one-shot boot can differ.
+# https://www.gnu.org/software/grub/manual/grub/grub.html#default
 # https://man7.org/linux/man-pages/man1/uname.1.html#DESCRIPTION
-maintain() {
-    [ -f "$state/enabled" ] || die 'Automatic maintenance is disabled'
-    if [ "$running" != "$abi" ]; then
-        echo "Waiting for verified boot of $abi. Running $running. Fallback is $fallback."
-        return 0
-    fi
-    prune
-    # Use portable 1024-byte blocks. The project budgets separately for boot files and for
-    # staging, including larger optional drivers.
-    # https://pubs.opengroup.org/onlinepubs/9799919799/utilities/df.html#tag_20_33_04
-    # https://pubs.opengroup.org/onlinepubs/9799919799/utilities/df.html#tag_20_33_10
-    if [ "$family" = apk ]; then boot=32768; total=65536; else boot=65536; total=163840; fi
-    set -- linux-luft-cloud-bbrv3
-    if [ -n "$driver" ]; then
-        set -- "$@" "linux-luft-cloud-bbrv3-nvidia-$driver"
-        total=262144
-    fi
-    if [ "$amdgpu" = yes ]; then
-        set -- "$@" linux-luft-cloud-bbrv3-amdgpu
-        total=$((total + 98304))
-    fi
-    [ "$(df -Pk /boot | awk 'END {print $4}')" -ge "$boot" ] &&
-        [ "$(df -Pk / | awk 'END {print $4}')" -ge "$total" ] || die 'Insufficient free space'
-    # Abort on incomplete APT updates or proposed removals. Refresh DNF metadata and request
-    # upgrades only for the selected trackers.
-    # https://manpages.debian.org/trixie/apt/apt-get.8.en.html#OPTIONS
-    # https://manpages.debian.org/trixie/debconf-doc/debconf.7.en.html#Frontends
-    # https://dnf.readthedocs.io/en/latest/command_ref.html#upgrade-command
-    case "$family" in
-        deb)
-            export DEBIAN_FRONTEND=noninteractive
-            apt-get update -o APT::Update::Error-Mode=any
-            apt-get -y --no-remove install "$@" ;;
-        rpm) dnf -y --refresh upgrade "$@" ;;
-        apk)
-            # Require a working fallback and the mkinitfs trigger before replacing the fixed
-            # image. Keep the package constrained to the tagged repository.
-            # https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L1-L10
-            # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-add.8.scd#L45-L48
-            # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-repositories.5.scd#L42-L50
-            check_pair "$fallback"
-            if [ -f /etc/mkinitfs/mkinitfs.conf ]; then
-                disabled=$(set +u; . /etc/mkinitfs/mkinitfs.conf >/dev/null; printf %s "${disable_trigger:-}")
-                case "$disabled" in
-                    yes|YES|true|TRUE|1) die 'Enable the mkinitfs trigger before upgrading' ;;
-                esac
-            fi
-            apk --no-cache add --upgrade linux-luft-cloud-bbrv3@kvmnet ;;
-    esac
-    # Read back the installed ABI from disk. Retry with the upgraded command only when policy is
-    # still enabled and the selection marker is stale.
-    # https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#Transaction_scripts
-    # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk.8.scd#L452-L461
-    target=$(cat "$lib/abi")
-    if [ "$target" != "$abi" ]; then
-        [ -f "$state/enabled" ] && [ -s "$state/selected" ] || die 'Boot selection disabled'
-        [ "$(cat "$state/selected")" = "$target" ] || /usr/sbin/kvmnet select
-    fi
-    check_driver "$target"
-    echo "Selected $target. Running $running."
-}
-
-# Report live namespace defaults separately from recorded boot selection. Existing sockets and
-# device queues can use other settings.
-# https://docs.kernel.org/networking/ip-sysctl.html#tcp-variables
-# https://docs.kernel.org/admin-guide/sysctl/net.html#default-qdisc
 case "$action" in
     status)
         printf 'running=%s\ninstalled=%s\nfallback=%s\n' "$running" "$abi" "$fallback"
         if [ -n "$driver" ]; then printf 'nvidia=%s\n' "$driver"; fi
         if [ "$amdgpu" = yes ]; then printf 'amdgpu=%s\n' "$(cat /usr/share/kvmnet/amdgpu-abi)"; fi
-        printf 'tcp_congestion_control=%s\ndefault_qdisc=%s\n' \
-            "$(cat /proc/sys/net/ipv4/tcp_congestion_control)" "$(cat /proc/sys/net/core/default_qdisc)"
-        if [ -s "$state/selected" ]; then printf 'selected=%s\n' "$(cat "$state/selected")"; fi
-        if [ -f "$state/enabled" ]; then echo 'maintenance=on'; else echo 'maintenance=off'; fi ;;
+        if [ -s "$state/selected" ]; then printf 'selected=%s\n' "$(cat "$state/selected")"; fi ;;
     # Keep the debconf channels free even when a package invokes the public selection command
     # directly.
     # https://kernel-team.pages.debian.net/kernel-handbook/ch-update-hooks.html#s-kernel-hooks
     select|configure)
         exec </dev/null >&2
         select_project ;;
-    enable) enable_policy ;;
-    # Clear policy before restoring the fallback so later upgrades leave it alone. Disable only
-    # our timer and leave Alpine's shared cron service alone.
-    # https://man7.org/linux/man-pages/man1/systemctl.1.html#COMMANDS
-    # https://github.com/OpenRC/openrc/blob/e65a0cd8cd70221862c6b1464bd342763e2458c0/man/rc-update.8#L48-L56
+    # Stop future reselection only after the loader accepts the fallback. A failed restore must
+    # leave the previous selection intact so that the operation can be retried.
+    # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-idempotency
+    # https://www.gnu.org/software/grub/manual/grub/grub.html#default
     restore)
-        rm -f "$state/selected"
-        if [ -f "$state/enabled" ]; then
-            rm -f "$state/enabled"
-            if [ "$family" != apk ]; then systemctl disable --now kvmnet.timer; fi
-        fi
         select_kernel "$fallback" "$fallback"
+        rm -f "$state/selected"
         echo "Reboot into $fallback before removing packages." ;;
-    # Use a single directory creation without parents as the maintenance lock. Remove it on shell
-    # exit. Only the two commands matched here can be dispatched.
-    # https://pubs.opengroup.org/onlinepubs/9799919799/utilities/mkdir.html#tag_20_79_14
-    # https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#trap
-    prune|maintain)
-        [ -f "$state/enabled" ] || die 'Policy disabled'
-        if [ "$running" = "$abi" ]; then check_driver "$abi"; fi
-        mkdir /run/kvmnet.lock 2>/dev/null || die 'Maintenance in progress'
-        trap 'rmdir /run/kvmnet.lock' EXIT
-        "$1" ;;
-    *) die 'Usage: kvmnet [status|enable|select|prune|maintain|restore]' ;;
+    *) die 'Usage: kvmnet [status|select|restore]' ;;
 esac

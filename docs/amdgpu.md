@@ -43,4 +43,4 @@ rocminfo
 
 ## 更新与回退
 
-`linux-luft-cloud-bbrv3-amdgpu` 精确依赖同一修订的内核跟踪包和版本化模块包。两种 GPU 驱动都自动安装同一份 DRM 核心模块。`kvmnet maintain` 一起更新，确认新内核启动后才清理旧版本。驱动异常时排空任务，按[恢复流程](recovery.md)先启动原厂内核，再移除项目模块。
+`linux-luft-cloud-bbrv3-amdgpu` 精确依赖同一修订的内核跟踪包和版本化模块包。两种 GPU 驱动都自动安装同一份 DRM 核心模块。通过 APT 或 DNF 同时更新内核与驱动跟踪包。确认新内核与驱动工作正常后再清理旧版本。驱动异常时排空任务，按[恢复流程](recovery.md)先启动原厂内核，再移除项目模块。

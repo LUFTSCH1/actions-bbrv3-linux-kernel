@@ -65,9 +65,13 @@ grub_select() (
     # https://github.com/rhboot/grub2/blob/grub-2.12/util/grub.d/00_header.in#L54-L72
     # https://github.com/rhboot/grub2/blob/grub-2.12/util/grub.d/10_linux.in#L103-L111
     # https://www.gnu.org/software/grub/manual/grub/grub.html#default
+    # dpkg retains configuration after remove. The generated hook must then be inert, even
+    # if a later kernel update regenerates the menu before the tracker is purged.
+    # https://www.debian.org/doc/debian-policy/ch-files.html#behavior
     cat > "$stage/new" <<EOF
 #!/bin/sh
 # Managed by kvmnet
+[ -x /usr/sbin/kvmnet ] || exit 0
 cat <<'GRUB'
 if [ -z "\${boot_once}" ]; then
     set default='$choice'
@@ -122,6 +126,9 @@ extlinux_entries() {
 extlinux_select() (
     set -eu
     file=$3
+    # A rename replaces the link itself. Refuse a redirected configuration and leave it intact.
+    # https://man7.org/linux/man-pages/man2/rename.2.html#DESCRIPTION
+    [ ! -L "$file" ] || die "Unexpected symlink at $file"
     scratch=$(mktemp -d "${file%/*}/.kvmnet.XXXXXX")
     trap 'rm -rf "$scratch"' EXIT
     cp -p "$file" "$scratch/new"

@@ -26,8 +26,9 @@ for image in alpine:3.23 alpine:3.24; do
             apk --arch "$arch" --keys-dir /public --repositories-file /tmp/repositories \
                 --no-cache-packages fetch linux-luft-cloud-bbrv3
             cmp ./*.apk /repo/"$arch"/*.apk
-            # Check the signature, license and initramfs dependency. A private package script
-            # would compete with the native trigger.
+            # Only final removal has a private script. Verify the exact set of script keys
+            # so a second initramfs builder cannot slip into install or upgrade.
+            # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-mkpkg.8.scd#L39-L42
             # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-verify.8.scd#L9-L21
             # https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L12-L46
             apk verify --keys-dir /public ./*.apk
@@ -35,10 +36,8 @@ for image in alpine:3.23 alpine:3.24; do
             grep -Eq "^[[:space:]]+origin: linux-luft-cloud-bbrv3$" manifest
             grep -Eq "^[[:space:]]+license: GPL-2[.]0-only AND MIT$" manifest
             grep -Eq "^[[:space:]]+- mkinitfs$" manifest
-            if grep -q "^scripts:" manifest; then
-                echo "Expected the native mkinitfs trigger to own initramfs" >&2
-                exit 1
-            fi
+            scripts=$(sed -n "/^scripts:/,/^[^ ]/s/^  \\([a-z-]*\\):.*/\\1/p" manifest)
+            test "$scripts" = post-deinstall
             # A second verify with an empty trust directory must fail to prove that the positive
             # test exercised authentication.
             # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk.8.scd#L200-L203
@@ -61,7 +60,8 @@ for image in alpine:3.23 alpine:3.24; do
             cmp /project-license "$notices/MIT"
             for file in copyright GPL-2.0 Linux-syscall-note; do test -s "$notices/$file"; done
             printf "%s\n" "$ABI" > expected
-            cmp expected root/usr/lib/kvmnet/abi
+            test ! -e root/usr/lib/kvmnet/abi
+            test ! -e root/etc
             cmp expected root/usr/share/kernel/kvmnet/kernel.release
             printf "%s\n" "-kvmnet" > suffix
             cmp suffix "root/lib/modules/$ABI/kernel-suffix"

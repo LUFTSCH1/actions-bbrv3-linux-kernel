@@ -1,14 +1,14 @@
 # Debian 与 Ubuntu
 
-适用于 amd64、arm64 的 KVM 及[硬件匹配的独立服务器](kernel.md#独立服务器)，使用 GRUB 2 和 initramfs-tools。CI 用 Debian 13、Ubuntu 24.04 检查仓库。根文件系统可用 ext4、XFS 或 Btrfs。需要 systemd 和可用的发行版内核。
+适用于 amd64、arm64 的 KVM 及[硬件匹配的独立服务器](kernel.md#独立服务器)，使用 GRUB 2 和 initramfs-tools。CI 用 Debian 13、Ubuntu 24.04 检查仓库。根文件系统可用 ext4、XFS 或 Btrfs。保留可启动的发行版内核。
 
 ## 安装
 
 首次安装前从发行版内核启动，确认能从服务商控制台选择备用内核。检查 [模块与驱动取舍](drivers.md)，确认 Secure Boot 已关闭，无 DKMS 依赖。根分区至少留出 160 MiB，`/boot` 至少留出 64 MiB。若 initramfs 较大，按现有镜像大小增加余量。
 
-已配好项目签名源的系统可直接运行 `sudo apt-get update && sudo apt-get install linux-luft-cloud-bbrv3`。跟踪包会记录原厂风味并选择项目内核。仅装包不会开启定时升级和清理。需要这两项功能时运行 `sudo kvmnet enable`。
+已配好项目签名源的系统可直接运行 `sudo apt-get update && sudo apt-get install linux-luft-cloud-bbrv3`。跟踪包会记录原厂风味并选择项目内核。
 
-首次配置软件源并启用定时维护，请从可信的项目版本取得 [安装脚本](../setup/install.sh)。`BASE` 为 Pages 根地址，`PIN` 为维护者通过可信渠道发布的 `archive.asc` 文件 SHA-256。这个值有 64 位，和 OpenPGP 指纹不同。
+首次配置软件源，请从可信的项目版本取得 [安装脚本](../setup/install.sh)。`BASE` 为 Pages 根地址，`PIN` 为维护者通过可信渠道发布的 `archive.asc` 文件 SHA-256。这个值有 64 位，和 OpenPGP 指纹不同。
 
 ```sh
 sudo apt-get update
@@ -23,22 +23,20 @@ sudo kvmnet status
 
 普通安装不包含显卡驱动。计算节点可按需加上 [AMD 的 `--amdgpu`](amdgpu.md) 或 [NVIDIA 的 `--nvidia=版本号`](nvidia.md)，两个选项可同时使用。
 
-APT 使用 Ed25519 验证仓库。自动更新使用原生验签。下载 Release 附件时可在另一台机器上[同时验证传统签名与后量子签名](signing.md)。
+APT 使用 Ed25519 验证仓库。下载 Release 附件时可在另一台机器上[同时验证传统签名与后量子签名](signing.md)。
 
 ## 重启与更新
 
-在控制台准备好后执行 `sudo systemctl reboot`。重新登录后检查以下结果。
+在控制台准备好后执行 `sudo reboot`。重新登录后检查以下结果。
 
 ```sh
 sudo kvmnet status
 apt-cache policy linux-luft-cloud-bbrv3
-systemctl list-timers kvmnet.timer
-sudo journalctl -u kvmnet.service -n 40
 ```
 
-`running` 和 `installed` 应相同，`fallback` 应为发行版内核。核对 [网络设置](kernel.md)。启用维护后，使用 `sudo kvmnet maintain` 立即执行一次维护，使用 `sudo kvmnet prune` 只清理旧版。包名随 ABI 变化，单独使用拒绝安装新依赖的升级模式可能会保留旧版跟踪包。
+`running` 和 `installed` 应相同，`fallback` 应为发行版内核。核对 [网络设置](kernel.md)。新 ABI 对应新的镜像包。更新时运行 `sudo apt-get update` 和 [`sudo apt-get upgrade --with-new-pkgs`](https://manpages.debian.org/trixie/apt/apt-get.8.en.html#OPTIONS)，允许 APT 安装新增依赖。若安装了 GPU 跟踪包，确认它们在同一笔事务中更新。
 
-发行版仍由原有 APT 仓库提供更新。保留原厂跟踪包，例如 `linux-image-cloud-amd64` 或 `linux-generic`。清理只处理首次安装时运行的同类内核。其他风味、独立安装的头文件、被其他包依赖的模块可能继续占用磁盘。
+发行版仍由原有 APT 仓库提供更新。保留原厂跟踪包，例如 `linux-image-cloud-amd64` 或 `linux-generic`。软件包不会自行升级或删除旧内核。清理前核对 APT 的操作清单，保留正在运行的内核、尚待验证的镜像和可用的原厂备用内核及其模块。
 
 ## 启动钩子与包信息
 

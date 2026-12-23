@@ -200,7 +200,7 @@ if [ "$family" = apk ]; then key=kvmnet.ec.pub; fi
 curl -fsSL --proto '=https' --retry 3 "$base/keys/$key" -o "$tmp/key"
 (cd "$tmp" && printf '%s  key\n' "$pin" | sha256sum -c -) || die 'Public key SHA-256 mismatch'
 # Record the initial release once. The package hooks use this state to defer first selection to
-# the explicit enable at the end of installation.
+# the explicit selection at the end of installation.
 # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-idempotency
 mkdir -p /etc/kvmnet
 if [ ! -s /etc/kvmnet/family ]; then
@@ -286,8 +286,9 @@ if [ "$amdgpu" = yes ]; then
         echo 'kvmnet: install AMD GPU firmware for this device before rebooting' >&2
     fi
 fi
-# Activate scheduled maintenance only after the transaction completes. A reboot remains a separate
-# operator decision.
-# https://github.com/systemd/systemd/blob/v257/man/systemd.timer.xml#L354-L372
-/usr/sbin/kvmnet enable
+# Select only after all requested modules are installed. Keep reboot under operator control.
+# https://kernel-team.pages.debian.net/kernel-handbook/ch-update-hooks.html#s-kernel-hooks
+# https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#Transaction_scripts
+# https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/src/commit.c#L500-L511
+/usr/sbin/kvmnet select
 echo 'Default updated. Reboot from the provider console, then run kvmnet status.'

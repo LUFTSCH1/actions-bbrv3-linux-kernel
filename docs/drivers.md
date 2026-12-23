@@ -85,9 +85,13 @@ GPU 模块不随普通安装下载。KFD 编入 `amdgpu.ko`。仅安装 NVIDIA �
 **安装后、重启前**，读取目标内核的 ABI。`uname -r` 此时仍指向正在运行的内核。以下示例核对磁盘、网卡和加密支持。
 
 ```sh
-abi=$(cat /usr/lib/kvmnet/abi)
-cfg=/boot/config-$abi
-case "$abi" in *-kvmnet) cfg=/boot/config-kvmnet ;; esac
+if test -r /usr/share/kernel/kvmnet/kernel.release; then
+    abi=$(cat /usr/share/kernel/kvmnet/kernel.release)
+    cfg=/boot/config-kvmnet
+else
+    abi=$(cat /usr/lib/kvmnet/abi)
+    cfg=/boot/config-$abi
+fi
 grep -E '^CONFIG_(VIRTIO_BLK|SCSI_VIRTIO|VIRTIO_NET|EXT4_FS|DM_CRYPT|MEGARAID_SAS)=' "$cfg"
 ```
 

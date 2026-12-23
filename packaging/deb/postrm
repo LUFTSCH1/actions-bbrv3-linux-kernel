@@ -1,0 +1,29 @@
+#!/bin/sh
+set -eu
+# dpkg removes the helper before postrm. On remove, regenerate without the now inactive
+# GRUB override but preserve configuration for a reinstall. Never run this on upgrade.
+# https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-removedetails
+# https://www.debian.org/doc/debian-policy/ch-files.html#behavior
+case "$1" in remove|purge) ;; *) exit 0 ;; esac
+exec </dev/null >&2
+hook=/etc/grub.d/09_kvmnet
+if [ ! -L "$hook" ] && [ -f "$hook" ] && grep -qxF '# Managed by kvmnet' "$hook"; then
+    # A removed package cannot rely on grub-common or a mounted boot volume. Do not
+    # create a menu on an empty mount point or regenerate twice on an immediate purge.
+    # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-mscriptsinstact
+    # https://github.com/rhboot/grub2/blob/grub-2.12/util/grub-mkconfig.in#L274-L307
+    if [ "$1" = remove ] && [ -s /boot/grub/grub.cfg ] && command -v grub-mkconfig >/dev/null; then
+        grub-mkconfig -o /boot/grub/grub.cfg
+    fi
+    if [ "$1" = purge ]; then rm -f "$hook"; fi
+fi
+
+# Purge only the recorded selection and original distribution identity. Leave any other
+# files in the directory to their owner. dpkg owns the conffile in kernel/postinst.d.
+# https://www.debian.org/doc/debian-policy/ch-files.html#behavior
+# https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-idempotency
+if [ "$1" = purge ] && [ ! -L /etc/kvmnet ] && [ -f /etc/kvmnet/family ] &&
+    grep -qxF deb /etc/kvmnet/family; then
+    rm -f /etc/kvmnet/selected /etc/kvmnet/original /etc/kvmnet/family
+    rmdir /etc/kvmnet 2>/dev/null || :
+fi

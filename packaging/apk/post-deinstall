@@ -1,0 +1,40 @@
+#!/bin/sh
+set -eu
+# apk removes the image, kernel.release and helper before this script on final removal.
+# Leave the generated initramfs and suffix to the distribution's module trigger.
+# https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/src/database.c#L3224-L3236
+# https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L12-L36
+[ ! -L /etc/kvmnet ] && [ -f /etc/kvmnet/family ] &&
+    grep -qxF apk /etc/kvmnet/family || exit 0
+
+# Only replace the exact Extlinux assignment written by the selector. Preserve other
+# settings and any later change of default. syslinux refreshes the menu on /boot changes
+# after removal and handles its own disable_trigger setting.
+# https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/syslinux/APKBUILD#L12
+# https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/syslinux/syslinux.trigger#L1-L7
+# https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/syslinux/update-extlinux#L1-L24
+# https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/syslinux/update-extlinux#L182-L214
+file=/etc/update-extlinux.conf
+if [ ! -L "$file" ] && [ -f "$file" ] && grep -qxF 'default=kvmnet' "$file"; then
+    case "$(cat /etc/kvmnet/original)" in
+        *-virt) fallback=virt ;;
+        *-lts) fallback=lts ;;
+        *) echo 'kvmnet: Unknown distribution kernel' >&2; exit 1 ;;
+    esac
+    test -s "/boot/vmlinuz-$fallback"
+    test -s "/boot/initramfs-$fallback"
+    sed -i "s/^default=kvmnet$/default=$fallback/" "$file"
+fi
+
+# GRUB also watches /boot. Remove only our generator before the native trigger runs.
+# Delete known state files individually to preserve local additions.
+# https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/grub/APKBUILD#L11
+# https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/grub/grub.trigger#L1-L7
+# https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/src/commit.c#L500-L511
+# https://man7.org/linux/man-pages/man1/rmdir.1.html#DESCRIPTION
+hook=/etc/grub.d/09_kvmnet
+if [ ! -L "$hook" ] && [ -f "$hook" ] && grep -qxF '# Managed by kvmnet' "$hook"; then
+    rm -f "$hook"
+fi
+rm -f /etc/kvmnet/selected /etc/kvmnet/original /etc/kvmnet/family
+rmdir /etc/kvmnet 2>/dev/null || :

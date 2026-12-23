@@ -1,6 +1,6 @@
 # Alpine Linux
 
-适用于 Alpine 3.23 起、使用 apk-tools 3 的 x86_64 与 aarch64 磁盘安装系统。CI 使用 Alpine 3.23 和 3.24 读取仓库。支持 Extlinux 或 GRUB 2。使用 OpenRC 与 crond。
+适用于 Alpine 3.23 起、使用 apk-tools 3 的 x86_64 与 aarch64 磁盘安装系统。CI 使用 Alpine 3.23 和 3.24 读取仓库。支持 Extlinux 或 GRUB 2。
 
 每台机器最多 8 个逻辑 CPU。模块用 gzip 压缩。两种架构都保留[内核加密加速](kernel.md#网络与加密)，CPU 特性由宿主机决定。依赖 RAID 或特定网卡的机器请先核对[模块与驱动取舍](drivers.md)。
 
@@ -17,9 +17,9 @@
 
 ## 安装与重启
 
-已配好项目签名源的系统可直接运行 `apk add linux-luft-cloud-bbrv3@kvmnet`。软件包会记录原厂风味并选择项目内核。仅装包不会启动 crond 或启用每日维护。需要每日维护时运行 `kvmnet enable`。
+已配好项目签名源的系统可直接运行 `apk add linux-luft-cloud-bbrv3@kvmnet`。软件包会记录原厂风味并选择项目内核。
 
-首次配置软件源并启用每日维护，请从可信项目版本取得 [安装脚本](../setup/install.sh)。`BASE` 为 Pages 根地址。`PIN` 取维护者独立公布的 **kvmnet.ec.pub** 文件 SHA-256。APK v3 使用 ECDSA P-384 验证包和索引。自动更新只验证原生签名。下载 Release 附件时可在另一台机器上[同时验证传统签名与后量子签名](signing.md)。
+首次配置软件源，请从可信项目版本取得 [安装脚本](../setup/install.sh)。`BASE` 为 Pages 根地址。`PIN` 取维护者独立公布的 **kvmnet.ec.pub** 文件 SHA-256。APK v3 使用 ECDSA P-384 验证包和索引。下载 Release 附件时可在另一台机器上[同时验证传统签名与后量子签名](signing.md)。
 
 ```sh
 apk add --no-cache ca-certificates curl
@@ -41,8 +41,7 @@ GRUB 选择与镜像和 initramfs 匹配的启动项。Extlinux 根据 `/usr/sha
 用待启动版本检查引导元数据。升级后，`uname -r` 仍显示正在运行的旧版本。
 
 ```sh
-abi=$(cat /usr/lib/kvmnet/abi)
-cmp /usr/lib/kvmnet/abi /usr/share/kernel/kvmnet/kernel.release
+abi=$(cat /usr/share/kernel/kvmnet/kernel.release)
 grep -Fx -- '-kvmnet' "/lib/modules/$abi/kernel-suffix"
 grep -Fx -- '-kvmnet' "/lib/modules/$abi/initramfs-suffix"
 test -s /boot/initramfs-kvmnet
@@ -53,8 +52,6 @@ test -s /boot/initramfs-kvmnet
 ```sh
 kvmnet status
 apk policy linux-luft-cloud-bbrv3
-rc-service crond status
-cat /etc/periodic/daily/kvmnet
 ```
 
 ## 使用 Podman
@@ -70,15 +67,15 @@ cat /sys/fs/cgroup/cgroup.controllers
 
 ## 更新
 
-启用维护后，可用 `kvmnet maintain` 立即运行每日任务。安装脚本和维护命令会在替换项目内核前检查备用包、镜像和 initramfs。若检查失败，先按 `/etc/kvmnet/original` 中记录的风味修复原厂内核，确认启动菜单后再试。
+运行 `apk upgrade` 前，按 `/etc/kvmnet/original` 记录的风味确认原厂内核包、镜像和 initramfs 齐全。检查 `/etc/mkinitfs/mkinitfs.conf` 中的触发器仍然启用。单独更新项目包可用 `apk add --upgrade linux-luft-cloud-bbrv3@kvmnet`。
 
-日常 `apk upgrade` 仍负责系统及原厂内核更新。直接用 apk 更新项目包会绕过上述预检查。Extlinux 根据 `/etc/update-extlinux.conf` 的 `default=kvmnet` [重新生成菜单](https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/syslinux/update-extlinux#L182-L213)，GRUB 使用 `/etc/grub.d/09_kvmnet`。两个引导器都使用固定风味名。更新后按上文检查默认项及原厂备用项。
+Extlinux 根据 `/etc/update-extlinux.conf` 的 `default=kvmnet` [重新生成菜单](https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/syslinux/update-extlinux#L182-L213)，GRUB 使用 `/etc/grub.d/09_kvmnet`。两个引导器都使用固定风味名。更新后按上文检查默认项及原厂备用项。
 
-`uname -r` 以 `-luft-cloud-bbrv3-<12 位摘要>-kvmnet` 结尾。[mkinitfs 触发脚本](https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L12-L46) 读取模块目录中的 `kernel-suffix`，固定写入 `/boot/initramfs-kvmnet`。安装、更新和卸载都由发行版触发器处理。安装脚本和 `kvmnet maintain` 要求 `/etc/mkinitfs/mkinitfs.conf` 未禁用触发器。`initramfs-suffix` 在生成镜像前写入，单凭标记不能判定生成成功。
+`uname -r` 以 `-luft-cloud-bbrv3-<12 位摘要>-kvmnet` 结尾。[mkinitfs 触发脚本](https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L12-L46) 读取模块目录中的 `kernel-suffix`，固定写入 `/boot/initramfs-kvmnet`。安装、更新和卸载都由发行版触发器处理。`initramfs-suffix` 在生成镜像前写入，单凭标记不能判定生成成功。
 
 包内的 [post-commit 钩子](https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/src/commit.c#L504-L509) 在发行版触发器结束后检查包状态、当前 ABI 的标记和两套启动文件。项目升级会原地替换镜像。如果新 initramfs 生成失败，钩子会尝试将默认项切到原厂内核，修复后再选回项目内核。执行 `kvmnet restore` 明确回退后，升级不再自动切回。
 
-如果 `mkinitfs` 触发器失败，不要重启。先排除空间或配置问题，再执行 `apk fix mkinitfs`，留意它会重建所有已装内核的 initramfs。确认命令成功，按上文核对项目和原厂两套文件。用 `kvmnet status` 检查 `selected` 和 `installed` 是否一致，并复查实际菜单。若首次使用安装脚本时中断，重跑安装脚本。
+`apk` [可能在 `post-commit` 报错后仍返回成功](https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/src/commit.c#L503-L544)。若看到钩子报错，或 `mkinitfs` 触发器失败，不要重启。先排除空间或配置问题，再执行 `apk fix mkinitfs`，留意它会重建所有已装内核的 initramfs。确认命令成功，按上文核对项目和原厂两套文件。用 `kvmnet status` 检查 `selected` 和 `installed` 是否一致，并复查实际菜单。若首次使用安装脚本时中断，重跑安装脚本。
 
 同名包滚动替换 `vmlinuz-kvmnet`、`initramfs-kvmnet` 和模块目录。升级后旧内核可继续运行，尚未加载的旧版模块可能已不可用。应尽快安排重启。引导所需的 VirtIO 和常用根文件系统已编进内核。若同时装有 virt 和 lts，脚本不会自行删除另一种风味。
 

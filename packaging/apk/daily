@@ -1,8 +1,0 @@
-#!/bin/sh
-set -eu
-# The periodic job remains installed throughout the package lifetime. Require the local opt-in
-# marker so restore disables maintenance without touching cron.
-# https://busybox.net/downloads/BusyBox.html#crond
-if [ -f /etc/kvmnet/enabled ]; then
-    /usr/sbin/kvmnet maintain
-fi
