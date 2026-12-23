@@ -97,11 +97,11 @@ tc -s qdisc show
 ss -tin
 ```
 
-本项目内置 BBR v3，默认名称为 `bbr`，`/sys/module/tcp_bbr/version` 应为 `3`。无需加载模块。已有的 `net.ipv4.tcp_congestion_control=bbr`、套接字选项 `TCP_CONGESTION=bbr` 和 `iperf3 -C bbr` 均可沿用。切回提供 `bbr` 的发行版内核后，相同配置会选中该内核自带的实现。仅凭 `ss` 显示的名称无法判断算法版本。
+内核默认使用 BBR v3 和 `fq`，无需加载模块或另写 sysctl。`tcp_congestion_control` 应为 `bbr`，`/sys/module/tcp_bbr/version` 应为 `3`。`ss` 显示当前连接使用的算法名。
 
-**从试验版升级。** 如果手动指定过 `bbr3`，请把 sysctl、路由和应用中的该值改为 `bbr`。新内核没有 `bbr3` 别名。管理员指定的 `cubic` 仍生效。修改系统默认值只影响随后创建的套接字，已有监听套接字可能继续传递原设置。核对[发布清单](release.md)中的 `google_tip`、`bbr.file` 与 `bbr.name`，并用已签名的 `SHA256SUMS` 校验补丁和源包。
+需要显式指定时，sysctl 使用 `net.ipv4.tcp_congestion_control=bbr`，应用向 `TCP_CONGESTION` 传入 `bbr`，iperf3 使用 `-C bbr`。系统默认值只影响新建套接字。已有监听套接字可能继续传递原设置。切回提供 `bbr` 的发行版内核后，相同配置选用该内核自带的实现。
 
-内核默认队列是 [`fq`](https://man7.org/linux/man-pages/man8/tc-fq.8.html)，可按 TCP 指定的时间发包。BBR v3 也支持 TCP 内部 pacing。检查[实际出口队列](https://docs.kernel.org/admin-guide/sysctl/net.html#default-qdisc)时，多队列网卡要查看 `mq` 下的各个子队列。修改默认值不会替换已有队列。
+[`fq`](https://man7.org/linux/man-pages/man8/tc-fq.8.html) 可按 TCP 指定的时间发包。BBR v3 也支持 TCP 内部 pacing。检查[实际出口队列](https://docs.kernel.org/admin-guide/sysctl/net.html#default-qdisc)时，多队列网卡要查看 `mq` 下的各个子队列。修改默认值不会替换已有队列。
 
 DEB 和 RPM 的跟踪包在项目内核上启动时，将 `50-kvmnet.conf` 放入 `/run/sysctl.d/`，由 systemd 在 [`50-default.conf`](https://github.com/systemd/systemd/blob/main/sysctl.d/50-default.conf) 之后读取。重启到发行版内核时，临时文件随 `/run` 清空。Alpine 直接使用内核默认值。软件包不会执行 `tc qdisc replace`，也不会改写管理员的 sysctl 文件。
 

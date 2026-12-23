@@ -1,4 +1,4 @@
-"""Resolve the three independent TCP insertions that collide in stable Linux."""
+"""Map Google BBR to the Linux build targets and resolve known TCP overlaps."""
 
 import re
 from typing import Final
@@ -8,6 +8,49 @@ CONFLICT: Final[re.Pattern[bytes]] = re.compile(
     rb"^<<<<<<< ours\n(.*?)^\|\|\|\|\|\|\| base\n(.*?)^=======\n(.*?)^>>>>>>> theirs\n",
     re.M | re.S,
 )
+
+
+def bbr_source(source: bytes) -> bytes:
+    """Keep the upstream implementation intact except for its public TCP name."""
+    data, count = re.subn(rb'^([ \t]*\.name[ \t]*=[ \t]*)"bbr3?"', rb'\1"bbr"', source, flags=re.M)
+    if count > 1:
+        raise ValueError("Ambiguous BBR registration")
+    if not count or not re.search(rb"^[ \t]*#\s*define\s+BBR_VERSION\s+3\b", data, re.M):
+        raise ValueError("Expected Google's BBR v3 version and registered TCP name")
+    return data
+
+
+def bbr_config(data: bytes) -> bytes:
+    """Keep v3 help under the original choice and preserve unrelated changes."""
+    data, blocks = re.subn(
+        rb'^config TCP_CONG_BBR\n\ttristate "BBR TCP"\n\tdefault n\n\thelp\n'
+        rb"(?:(?:\t |  )[^\n]*\n|\n)+config TCP_CONG_BBR3$",
+        b"config TCP_CONG_BBR",
+        data,
+        flags=re.M,
+    )
+    data, choices = re.subn(
+        rb'^\tconfig DEFAULT_BBR3\n\t\tbool "BBR3" if TCP_CONG_BBR3=y\n\n',
+        b"",
+        data,
+        flags=re.M,
+    )
+    data = re.sub(rb'^\tdefault "bbr3" if DEFAULT_BBR3\n', b"", data, flags=re.M)
+    if blocks != 1 or choices != 1 or re.search(rb"\b(?:TCP_CONG|DEFAULT)_BBR3\b", data):
+        raise ValueError("Review split BBR Kconfig changes")
+    return data
+
+
+def bbr_makefile(data: bytes) -> bytes:
+    data, count = re.subn(
+        rb"^obj-\$\(CONFIG_TCP_CONG_BBR3\)[ \t]*\+=[ \t]*tcp_bbr3\.o\n",
+        b"",
+        data,
+        flags=re.M,
+    )
+    if count != 1 or b"tcp_bbr3" in data or b"CONFIG_TCP_CONG_BBR3" in data:
+        raise ValueError("Review split BBR Kbuild changes")
+    return data
 
 
 def code(data: bytes) -> bytes:
@@ -31,22 +74,6 @@ def resolve_overlap(name: str, data: bytes) -> bytes | None:
         ):
             return None
         merged = linux + google
-    elif (
-        name == "net/ipv4/Makefile"
-        and not base
-        and anchor == b"obj-$(CONFIG_TCP_CONG_BBR)+=tcp_bbr.o"
-    ):
-        if (
-            b"CONFIG_TCP_CONG_BBR3" in before + linux + after
-            or b"tcp_bbr3.o" in before + linux + after
-        ):
-            raise ValueError(f"Ambiguous TCP overlap in {name}")
-        if (
-            code(linux) != b"obj-$(CONFIG_TCP_CONG_ROCCET)+=tcp_roccet.o\n"
-            or code(google) != b"obj-$(CONFIG_TCP_CONG_BBR3)+=tcp_bbr3.o\n"
-        ):
-            return None
-        merged = google + linux
     elif name == "include/linux/tcp.h" and code(base) == b"recvmsg_inq:1;\n":
         # Extend the bitfield, preserving the complete Linux BPF block verbatim.
         field, _, bpf = linux.partition(b"\n")

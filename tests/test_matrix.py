@@ -243,27 +243,28 @@ class ConfigTests(unittest.TestCase):
                     )
 
     def test_network_optimization_profiles(self) -> None:
-        for bbr in (BBR3, SPLIT):
-            for arch in build.ARCH:
-                for fmt in FORMATS:
-                    flags: dict[str, str] = network_cflags(arch, fmt, bbr["file"])
-                    if arch == "aarch64" and fmt != "apk":
-                        self.assertEqual(flags, {})
-                        continue
-                    self.assertIn(f"net/ipv4/{bbr['file']}", flags)
-                    self.assertIn("net/netfilter/nf_flow_table_ip.c", flags)
-                    self.assertIn("drivers/net/virtio_net.c", flags)
-                    self.assertEqual(set(flags.values()), {"-O2" if fmt == "apk" else "-O3"})
-                    if fmt == "apk":
-                        self.assertIn("net/tls/tls_sw.c", flags)
-                        self.assertIn("lib/crypto/chacha20poly1305.c", flags)
-                        self.assertIn("drivers/net/wireguard/receive.c", flags)
-                        self.assertEqual(
-                            "arch/arm64/crypto/ghash-ce-glue.c" in flags, arch == "aarch64"
-                        )
-                        self.assertEqual(
-                            "arch/x86/crypto/aesni-intel_glue.c" in flags, arch == "x86_64"
-                        )
+        for arch in build.ARCH:
+            for fmt in FORMATS:
+                flags: dict[str, str] = network_cflags(arch, fmt, BBR3["file"])
+                if arch == "aarch64" and fmt != "apk":
+                    self.assertEqual(flags, {})
+                    continue
+                self.assertIn(f"net/ipv4/{BBR3['file']}", flags)
+                self.assertIn("net/netfilter/nf_flow_table_ip.c", flags)
+                self.assertIn("drivers/net/virtio_net.c", flags)
+                self.assertEqual(set(flags.values()), {"-O2" if fmt == "apk" else "-O3"})
+                if fmt == "apk":
+                    self.assertIn("net/tls/tls_sw.c", flags)
+                    self.assertIn("lib/crypto/chacha20poly1305.c", flags)
+                    self.assertIn("drivers/net/wireguard/receive.c", flags)
+                    self.assertEqual(
+                        "arch/arm64/crypto/ghash-ce-glue.c" in flags, arch == "aarch64"
+                    )
+                    self.assertEqual(
+                        "arch/x86/crypto/aesni-intel_glue.c" in flags, arch == "x86_64"
+                    )
+        with self.assertRaisesRegex(ValueError, "BBR"):
+            network_cflags("x86_64", "deb", SPLIT["file"])
         with self.assertRaisesRegex(ValueError, "BBR"):
             network_cflags("x86_64", "deb", "../other.c")
 

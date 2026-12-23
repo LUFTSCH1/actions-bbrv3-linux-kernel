@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import tempfile
@@ -14,7 +15,7 @@ from ci.kernel_org import signed_tar
 from ci.models import BBR, BuildPlan, SourceManifest
 from ci.naming import NVIDIA_VERSION
 from ci.plan import GOOGLE, version_key
-from ci.ports import resolve_overlap
+from ci.ports import bbr_config, bbr_makefile, bbr_source, resolve_overlap
 
 SIGNERS: Final[dict[str, str]] = {
     "ABAF11C65A2970B130ABE3C479BE3E4300411886": "torvalds",
@@ -30,6 +31,8 @@ NVIDIA_SOURCE: Final[str] = f"open-gpu-kernel-modules-{NVIDIA_VERSION}.tar.gz"
 NVIDIA_PATCH: Final[Path] = (
     Path(__file__).resolve().parents[1] / "patches/nvidia" / f"uvm-{NVIDIA_VERSION}.patch"
 )
+NATIVE: Final[str] = "net/ipv4/tcp_bbr.c"
+SPLIT: Final[str] = "net/ipv4/tcp_bbr3.c"
 # Exclude upstream documentation, experiments and deployment scripts.
 SOURCE_PATHS: Final[tuple[str, ...]] = ("net/", "include/", "kernel/bpf/", "tools/include/")
 ALLOWED: Final[re.Pattern[str]] = re.compile(
@@ -152,61 +155,58 @@ def resolve_google(root: Path, heads: Mapping[str, str]) -> str:
 def changed_paths(root: Path, base: str, tip: str) -> list[str]:
     names: str = git(root, "diff", "--no-renames", "--name-only", base, tip, "--", *SOURCE_PATHS)
     paths: list[str] = names.splitlines()
-    if not {"net/ipv4/tcp_bbr.c", "net/ipv4/tcp_bbr3.c"}.intersection(paths):
+    if not {NATIVE, SPLIT}.intersection(paths):
         raise ValueError("No TCP BBR changes in Google series")
     if any(not ALLOWED.fullmatch(p) or ".." in p for p in paths):
         raise ValueError(f"Review the scope of Google's changes: {paths}")
     return paths
 
 
-def use_native_bbr(root: Path, bbr: BBR) -> BBR:
-    """Expose v3 under Linux's existing TCP name and Kbuild target."""
-    ipv4: Path = root / "net/ipv4"
-    source: Path = ipv4 / bbr["file"]
-    native: Path = ipv4 / "tcp_bbr.c"
-    if source == native and bbr["name"] == "bbr":
-        return bbr
-    data: str = source.read_text(encoding="utf8")
-    if bbr["name"] == "bbr3":
-        data, count = re.subn(r'^([ \t]*\.name[ \t]*=[ \t]*)"bbr3"', r'\1"bbr"', data, flags=re.M)
-        if count != 1:
-            raise ValueError("Ambiguous BBR registration")
-    if source != native:
-        # Drop only the reviewed v1 help and the extra v3 choice. Keep the
-        # v3 help, native default mapping and unrelated stable-tree changes.
-        config: Path = ipv4 / "Kconfig"
-        kconfig, blocks = re.subn(
-            r'^config TCP_CONG_BBR\n\ttristate "BBR TCP"\n\tdefault n\n\thelp\n'
-            r"(?:(?:\t |  )[^\n]*\n|\n)+config TCP_CONG_BBR3$",
-            "config TCP_CONG_BBR",
-            config.read_text(encoding="utf8"),
-            flags=re.M,
-        )
-        kconfig, choices = re.subn(
-            r'^\tconfig DEFAULT_BBR3\n\t\tbool "BBR3" if TCP_CONG_BBR3=y\n\n',
-            "",
-            kconfig,
-            flags=re.M,
-        )
-        kconfig = re.sub(r'^\tdefault "bbr3" if DEFAULT_BBR3\n', "", kconfig, flags=re.M)
-        if blocks != 1 or choices != 1 or re.search(r"\b(?:TCP_CONG|DEFAULT)_BBR3\b", kconfig):
-            raise ValueError("Review split BBR Kconfig changes")
-        makefile: Path = ipv4 / "Makefile"
-        rules, removed = re.subn(
-            r"^obj-\$\(CONFIG_TCP_CONG_BBR3\)[ \t]*\+=[ \t]*tcp_bbr3\.o\n",
-            "",
-            makefile.read_text(encoding="utf8"),
-            flags=re.M,
-        )
-        if removed != 1 or "tcp_bbr3" in rules or "CONFIG_TCP_CONG_BBR3" in rules:
-            raise ValueError("Review split BBR Kbuild changes")
-        config.write_text(kconfig, encoding="utf8", newline="\n")
-        makefile.write_text(rules, encoding="utf8", newline="\n")
-        source.unlink()
-        git(root, "add", "--", "net/ipv4/Kconfig", "net/ipv4/Makefile", "net/ipv4/tcp_bbr3.c")
-    native.write_text(data, encoding="utf8", newline="\n")
-    git(root, "add", "--", "net/ipv4/tcp_bbr.c")
-    return algorithm(root)
+def overlay(root: Path, tree: str, files: Mapping[str, bytes | None]) -> str:
+    """Write an unreferenced tree without changing the checkout or its index."""
+    with tempfile.TemporaryDirectory() as tmp:
+        env: dict[str, str] = {**os.environ, "GIT_INDEX_FILE": str(Path(tmp) / "index")}
+
+        def index(*args: str, data: bytes | None = None) -> str:
+            return (
+                subprocess.check_output(["git", "-C", root, *args], env=env, input=data)
+                .decode()
+                .strip()
+            )
+
+        index("read-tree", tree)
+        for name, content in files.items():
+            if content is None:
+                index("update-index", "--force-remove", "--", name)
+            else:
+                oid: str = index("hash-object", "-w", "--stdin", data=content)
+                index("update-index", "--add", "--cacheinfo", f"100644,{oid},{name}")
+        return index("write-tree")
+
+
+def native_series(root: Path, base: str, tip: str) -> tuple[str, str]:
+    """Translate the Google inputs before Git compares them with stable Linux."""
+    paths: list[str] = changed_paths(root, base, tip)
+    if (root / SPLIT).exists() or (SPLIT in paths and NATIVE in paths):
+        raise ValueError("Review overlapping BBR implementations")
+    if SPLIT not in paths:
+        code: bytes = git_bytes(root, "show", f"{tip}:{NATIVE}")
+        translated: bytes = bbr_source(code)
+        return base, tip if translated == code else overlay(root, tip, {NATIVE: translated})
+
+    config: str = "net/ipv4/Kconfig"
+    makefile: str = "net/ipv4/Makefile"
+    if config not in paths or makefile not in paths or git(root, "ls-tree", base, "--", SPLIT):
+        raise ValueError("Review split BBR build rules")
+    # A split series supplies a whole implementation. Use the verified
+    # tarball's v1 file as its preimage, even if Google forked an older v1.
+    files: dict[str, bytes | None] = {
+        NATIVE: bbr_source(git_bytes(root, "show", f"{tip}:{SPLIT}")),
+        SPLIT: None,
+        config: bbr_config(git_bytes(root, "show", f"{tip}:{config}")),
+        makefile: bbr_makefile(git_bytes(root, "show", f"{tip}:{makefile}")),
+    }
+    return overlay(root, base, {NATIVE: (root / NATIVE).read_bytes()}), overlay(root, tip, files)
 
 
 def apply_google(root: Path, patch: bytes) -> None:
@@ -231,15 +231,9 @@ def apply_google(root: Path, patch: bytes) -> None:
 
 
 def transplant(root: Path, base: str, tip: str, output: Path, port: Path | None = None) -> BBR:
+    base, tip = native_series(root, base, tip)
     paths: list[str] = changed_paths(root, base, tip)
-    tracked: set[str] = set(paths)
-    native: str = "net/ipv4/tcp_bbr.c"
-    split: str = "net/ipv4/tcp_bbr3.c"
-    if split in paths:
-        if native in paths or not (root / native).is_file() or (root / split).exists():
-            raise ValueError("Review overlapping BBR implementations")
-        tracked.add(native)
-    git(root, "add", "-f", "--", *sorted(p for p in tracked if (root / p).is_file()))
+    git(root, "add", "-f", "--", *(p for p in paths if (root / p).is_file()))
     original: str = git(root, "write-tree").strip()
     if port and port.is_file():
         # Reviewed replacement diff, scoped to one series AND Google SHA.
@@ -263,26 +257,18 @@ def transplant(root: Path, base: str, tip: str, output: Path, port: Path | None 
         omitted: str = git(root, *staged, "--name-only", tip, "--", *missing).strip()
         if omitted:
             raise ValueError(f"Port omitted Google changes: {omitted}")
-    # Validate the raw port before moving v3 into the native Linux target.
-    if bbr["file"] == "tcp_bbr3.c" and not {"net/ipv4/Kconfig", "net/ipv4/Makefile"} <= actual:
-        raise ValueError("Missing split BBR build rules")
-    bbr = use_native_bbr(root, bbr)
     output.write_bytes(git_bytes(root, *staged, "--full-index", "--binary", original))
     return bbr
 
 
 def algorithm(root: Path) -> BBR:
-    for suffix in ("3", ""):
-        source: Path = root / f"net/ipv4/tcp_bbr{suffix}.c"
-        if not source.is_file():
-            continue
-        code: str = source.read_text(encoding="utf8")
-        names: list[str] = re.findall(r'^[ \t]*\.name\s*=\s*"(bbr3?)"', code, re.M)
-        if len(names) > 1:
-            raise ValueError("Ambiguous BBR registration")
-        if names and re.search(r"^[ \t]*#\s*define\s+BBR_VERSION\s+3\b", code, re.M):
-            return {"file": source.name, "name": names[0]}
-    raise ValueError("Expected Google's BBR v3 version and registered TCP name")
+    source: Path = root / NATIVE
+    if not source.is_file() or (root / SPLIT).exists():
+        raise ValueError("Expected a single native BBR v3 implementation")
+    code: bytes = source.read_bytes()
+    if bbr_source(code) != code:
+        raise ValueError("Expected the native BBR v3 registration")
+    return {"file": source.name, "name": "bbr"}
 
 
 def main() -> None:

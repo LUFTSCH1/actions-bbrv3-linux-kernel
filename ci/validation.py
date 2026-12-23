@@ -82,7 +82,7 @@ AES_GCM_GLUE: Final[dict[Arch, str]] = {
 def network_cflags(
     arch: Arch, fmt: PackageFormat, bbr_file: str, sources: Collection[str] | None = None
 ) -> dict[str, str]:
-    if bbr_file not in ("tcp_bbr.c", "tcp_bbr3.c"):
+    if bbr_file != "tcp_bbr.c":
         raise ValueError("Unrecognized BBR translation unit")
     if arch == "aarch64" and fmt != "apk":
         return {}

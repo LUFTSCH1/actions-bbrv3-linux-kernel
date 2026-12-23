@@ -80,7 +80,7 @@ gh variable set ENABLE_RELEASES --repo "$REPO" --body true
 - 试构建和正式发布仅在确定要编译内核时[解析 LLVM](../ci/llvm.py)。以 [LLVM 最新正式发布](https://github.com/llvm/llvm-project/releases/latest)为准，自动跟进新主版本，排除草稿和预发布版本。六个任务使用[同一个正式标签和工具链来源](#llvm-版本与构建中断)。LLVM 更新本身不触发构建。
 - `plan` 在 `ubuntu-latest` 上记录本轮 Ubuntu 版本（`llvm.ubuntu`）。六个编译任务按同一版本使用 [GitHub 的原生镜像](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)，amd64 使用 `ubuntu-<版本>`，arm64 使用 `ubuntu-<版本>-arm`。这样即使 `latest` 正在分批切换，也能避免混用不同代的 Ubuntu 构建环境。
 - [准备源码](../ci/source.py) 按 [kernel.org 签名说明](https://www.kernel.org/signature.html) 验证解压后的 tar，校验签名者完整主密钥指纹。通过 HTTPS 获取 Google 仓库，按完整提交 ID 固定版本，并验证[补丁基线](#补丁基线)可从目标 Linux 标签追溯。Google 提交不强制验证 GPG 签名。
-- 提取网络栈相关差异后做三方合并。先核对原始移植范围，要求选中的 BBR 实现确实有改动。若省略 Google 改过的文件，内容须已与 Google 目标提交一致。同一文件内的改动仍需逐段审查。之后统一到 Linux 的 `tcp_bbr.c` 和 `bbr`，将最终差异保存为 `bbr.patch`。
+- `source` 任务核对 Google 变更范围，在临时 Git 索引中统一 BBR 的注册名和构建目标，再与 Linux 稳定版做三方合并。合并结果必须改动 `tcp_bbr.c`。省略的文件必须与转换后的目标内容一致。最终差异保存在 `bbr.patch`，供全部构建任务共用。
 - [编译](../ci/build.py) 和 [打包](../ci/package.py) 无发布密钥。[download-artifact v8](https://github.com/actions/download-artifact/releases/tag/v8.0.0) 在传输摘要不符时终止任务。`manifest.json` 和六份构建记录中的 `source_sha256` 列出 Linux 压缩包、分离签名和 `bbr.patch` 的摘要。解包前和签名前分别重算。签名任务核对原始计划、Google 提交、签名者、构建矩阵和签名前的包摘要，再用 `kernel.config` 与启动日志复核[工具链与内存记录](kernel.md#编译器与内存)。只有部署任务持有 Pages 写权限，只有最后归档任务持有 Release 写权限。并发发布串行执行。
 - Alpine 构建任务交付未签名的 APK。签名任务核对构建清单和包的 SHA-256 后，仅在 `apk adbsign` 首次签名时允许读取未签名输入。随后用仓库公钥验包，再生成签名索引。遇到 `UNTRUSTED signature` 时，按日志中的步骤区分签名、验包和索引错误。客户端必须保持验签。
 - 成功标记记录在最新 Release 正文的 HTML 注释中。请保留该注释，不要在同一仓库混发无关的 latest Release。Pages 上线与 Release 创建是两次操作。如果后者失败，站点可能已更新。检查草稿和现有标签，优先重跑失败的归档任务。下一次调度也会重新检查未归档的更新。
@@ -134,7 +134,7 @@ linux-image-aarch64-7.3.10-1797700000-luft-cloud-bbrv3-a1b2c3d4e5f6.apk
 
 Google 可能从 Linux 网络开发分支的普通提交开始维护补丁。准备源码时，流水线只拉取目标 Linux 标签的近期提交历史，遍历包含已合并分支的提交图，再沿 Google 分支的第一父提交链向前检查最多 128 个提交，寻找最近的共同提交。找不到基线、遇到未经确认的合并或 Google 版本已全部进入上游时，停止发布。
 
-[2026 年 9 月的 Google 补丁](https://github.com/google/bbr/compare/c1c3d01e3a9038d3e8f497e773e1f7b5d6b8212a...674859761ded9f32690c7bdaf22ef585531452ed)单独提供 `TCP_CONG_BBR3`。[源码准备](../ci/source.py)用 v3 实现替换 `tcp_bbr.c`，仅调整算法注册名，保留上游许可、版本和内部符号。沿用 Linux 的 `TCP_CONG_BBR`、`DEFAULT_BBR` 和 `DEFAULT_TCP_CONG="bbr"`，保留 v3 帮助文本，移除重复的选择项和编译规则。启动测试核对版本 `3`，再从 CUBIC 切回 `bbr`。
+[2026 年 9 月的 Google 补丁](https://github.com/google/bbr/compare/c1c3d01e3a9038d3e8f497e773e1f7b5d6b8212a...674859761ded9f32690c7bdaf22ef585531452ed)单独提供 `TCP_CONG_BBR3`。[源码准备](../ci/source.py)使用 [Git 临时索引](https://git-scm.com/docs/git-update-index#_using_cacheinfo_or_info_only)生成两棵临时树。基线取已验签的 Linux `tcp_bbr.c`，目标取 Google 的完整 v3 实现，只改公开注册名。保留上游许可、版本和内部符号。Kconfig 沿用 `TCP_CONG_BBR`、`DEFAULT_BBR` 和 `DEFAULT_TCP_CONG="bbr"`，保留 v3 帮助文本。Kbuild 保留原生 `tcp_bbr.o` 和 Linux 的其他编译规则。原始提交与分支保持不变。
 
 [三方合并规则](../ci/ports.py)处理以下相邻改动。
 
@@ -142,9 +142,8 @@ Google 可能从 Linux 网络开发分支的普通提交开始维护补丁。准
 | --- | --- | --- |
 | [tcp.c](https://github.com/gregkh/linux/blob/v7.3.10/net/ipv4/tcp.c) | 断开连接时清零 `rcv_collapse_credit` | 同时清零 `fast_ack_mode` |
 | [tcp.h](https://github.com/torvalds/linux/blob/v7.4/include/linux/tcp.h) | `CONFIG_BPF` 条件块及其 `bpf_tcp_ops_flags` 字段 | 在条件块外增加 `fast_ack_mode` 和 `tlp_orig_data_app_limited` 位域 |
-| [Makefile](https://github.com/torvalds/linux/blob/v7.4/net/ipv4/Makefile) | ROCCET 编译规则 | 合并新增的 BBR3 编译规则，统一入口时只保留 `tcp_bbr.o` |
 
-先用 [`git apply --3way`](https://git-scm.com/docs/git-apply) 合入全部改动。只有出现冲突时，才从 [`diff3`](https://git-scm.com/docs/git-merge#_how_to_resolve_conflicts) 读取 Linux、共同基线和 Google 三方的冲突片段。匹配时忽略水平空白和单行块注释，输出保留原文。同一文件的其他干净改动由 Git 合入。遇到未知冲突或同一文件内有多处冲突时停止构建。最终差异保存在 `bbr.patch`。
+用 [`git apply --3way`](https://git-scm.com/docs/git-apply) 合入转换后的差异。只有出现冲突时，才从 [`diff3`](https://git-scm.com/docs/git-merge#_how_to_resolve_conflicts) 读取 Linux、共同基线和 Google 三方的冲突片段。匹配时忽略水平空白和单行块注释，输出保留原文。同一文件的其他干净改动由 Git 合入。遇到未知冲突或同一文件内有多处冲突时停止构建。最终差异保存在 `bbr.patch`。
 
 ## Python 检查
 
@@ -221,7 +220,7 @@ AMDGPU 和 KFD 来自同一份 Linux 源码，随内核更新。每个常规构�
 
 ### BBR 移植冲突
 
-遇到移植冲突时检查 `work/linux` 的未合并索引和实际变更。只处理相应 Linux 系列与 Google 提交的冲突，使用目标原版源码生成完整、可干净应用的 Git 差异，放入 `patches/<主版本.次版本>/<Google完整SHA>.patch`。这个文件替换自动差异，必须覆盖整套 v3 变更。下次 Google 提交变更即失效。遇到新基线、路径、算法注册方式或 Kconfig 改名时，应先确认上游演进，更新检查和测试后重新试跑。不要忽略冲突或取消启动检查。
+遇到移植冲突时检查 `work/linux` 的未合并索引和实际变更。只处理相应 Linux 系列与 Google 提交的冲突，以转换后的原生 BBR 目标为准，使用目标原版源码生成完整、可干净应用的 Git 差异，放入 `patches/<主版本.次版本>/<Google完整SHA>.patch`。这个文件替换自动差异，必须覆盖整套 v3 变更。下次 Google 提交变更即失效。遇到新基线、路径、算法注册方式或 Kconfig 改名时，应先确认上游演进，更新检查和测试后重新试跑。不要忽略冲突或取消启动检查。
 
 ## 维护依据
 

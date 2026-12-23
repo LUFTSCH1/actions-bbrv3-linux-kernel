@@ -13,10 +13,10 @@ from ci.models import BBR, SourceManifest
 from ci.source import (
     algorithm,
     git,
+    native_series,
     resolve_google,
     source_hashes,
     transplant,
-    use_native_bbr,
     verified_base,
 )
 
@@ -124,6 +124,17 @@ class Transplant(unittest.TestCase):
         with patch("ci.source.GOOGLE", remote):
             self.assertEqual(resolve_google(tree, {"v3": tip}), tip)
         self.assertEqual(git(tree, "rev-parse", "--show-object-format").strip(), "sha1")
+        index: str = git(tree, "write-tree")
+        start, end = native_series(tree, base, tip)
+        prepared: str = git(tree, "diff", start, end)
+        self.assertNotIn("tcp_bbr3.c", prepared)
+        self.assertNotIn("CONFIG_TCP_CONG_BBR3", prepared)
+        self.assertIn('+.name = "bbr"', prepared)
+        self.assertEqual(git(tree, "write-tree"), index)
+        self.assertEqual((ipv4 / "tcp_bbr.c").read_text(), "stable v1\n")
+        self.assertEqual(
+            git(tree, "show", f"{tip}:net/ipv4/tcp_bbr3.c"), V3.replace('"bbr"', '"bbr3"')
+        )
         info: BBR = transplant(tree, base, tip, self.diff)
         self.assertEqual(info, {"name": "bbr", "file": "tcp_bbr.c"})
         git(tree, "apply", "--reverse", str(self.diff))
@@ -225,7 +236,7 @@ class Transplant(unittest.TestCase):
         tip: str = self.commit(V3)
         git(self.root, "checkout", "-q", "--detach", base)
         makefile.write_bytes(bbr + b"obj-$(CONFIG_TCP_CONG_ROCCET) += tcp_roccet.o\n" + bbr3)
-        with self.assertRaisesRegex(ValueError, "Ambiguous TCP overlap"):
+        with self.assertRaisesRegex(ValueError, "Unresolved Google BBR conflict"):
             transplant(self.root, base, tip, self.diff)
         self.assertFalse(self.diff.exists())
 
@@ -310,6 +321,9 @@ class Transplant(unittest.TestCase):
 
     def test_split_changes_require_review(self) -> None:
         source: Path = self.file.with_name("tcp_bbr3.c")
+        self.file.with_name("Kconfig").write_text(NATIVE)
+        self.file.with_name("Makefile").write_text(BBR_RULE)
+        base: str = self.commit("original\n")
         source.write_text(V3.replace('"bbr"', '"bbr3"'))
         for config, rule in (
             (SPLIT + '\tdefault "reno" if DEFAULT_BBR3\n', SPLIT_RULE),
@@ -318,10 +332,15 @@ class Transplant(unittest.TestCase):
         ):
             self.file.with_name("Kconfig").write_text(config)
             self.file.with_name("Makefile").write_text(BBR_RULE + rule)
+            tip: str = self.commit("original\n")
+            git(self.root, "checkout", "-q", "--detach", base)
             with self.assertRaisesRegex(ValueError, "Review split"):
-                use_native_bbr(self.root, algorithm(self.root))
+                transplant(self.root, base, tip, self.diff)
             self.assertEqual(self.file.read_text(), "original\n")
-        source.write_text(V3 + V3)
+            self.assertFalse(self.diff.exists())
+            source.write_text(V3.replace('"bbr"', '"bbr3"'))
+        source.unlink()
+        self.file.write_text(V3 + V3)
         with self.assertRaisesRegex(ValueError, "Ambiguous"):
             algorithm(self.root)
 
@@ -346,7 +365,8 @@ class Transplant(unittest.TestCase):
     def test_split_google_layout(self) -> None:
         self.file.with_name("tcp_bbr3.c").write_text(V3.replace('"bbr"', '"bbr3"'))
         self.file.with_name("Makefile").write_text("obj-$(CONFIG_TCP_CONG_BBR3) += tcp_bbr3.o\n")
-        info: BBR = algorithm(self.root)
-        self.assertEqual(info["name"], "bbr3")
-        with self.assertRaisesRegex(ValueError, "Kbuild"):
-            configure_bbr(self.root, info)
+        with self.assertRaisesRegex(ValueError, "single native"):
+            algorithm(self.root)
+        with self.assertRaisesRegex(ValueError, "overlapping"):
+            transplant(self.root, self.base, self.tip, self.diff)
+        self.assertFalse(self.diff.exists())
