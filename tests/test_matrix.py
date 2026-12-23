@@ -922,9 +922,22 @@ class NativePackageTests(unittest.TestCase):
         # https://rpm.org/docs/latest/manual/spec.html#ghost
         for name in ("vmlinuz", "config", "System.map"):
             self.assertIn(f"m /boot/{name}-{abi}\n", flags)
+        # Ghosts without a buildroot file otherwise verify against mode 0000.
+        # Query all their recorded modes, including indexes absent from this fixture.
+        # https://rpm.org/docs/latest/manual/spec.html#attrmode-user-group-filedirectory
+        # https://rpm.org/docs/6.1.x/man/rpm.8#QUERY_OPTIONS
+        modes: str = subprocess.check_output(
+            ["rpm", "-qp", "--qf", "[%{FILEMODES:perms} %{FILENAMES}\\n]", image], text=True
+        )
+        self.assertIn(f"g /boot/initramfs-{abi}.img\n", flags)
         self.assertIn(f"g /var/lib/rpm-state/kvmnet-{abi}\n", flags)
         for entry in ("modules.dep", "modules.dep.bin", "modules.weakdep"):
             self.assertIn(f"g /usr/lib/modules/{abi}/{entry}\n", flags)
+        for line in flags.splitlines():
+            if line.startswith("g "):
+                path = line[2:]
+                expected = "-rw-------" if path.startswith("/boot/") else "-rw-r--r--"
+                self.assertIn(f"{expected} {path}\n", modes)
         for entry in ("modules.builtin", "modules.order"):
             self.assertIn(f"\n /usr/lib/modules/{abi}/{entry}\n", flags)
         for payload in dest.glob("*.rpm"):

@@ -122,15 +122,18 @@ cp -a "@AMDGPU@/." "%{buildroot}/"
 cp -a "@DRM@/." "%{buildroot}/"
 cp -a "@AMDGPU_META@/." "%{buildroot}/"
 
-# Record generated indexes as owned without bundling stale content. This also lets RPM account for
-# them during erase.
+# Exclude generated indexes from the payload. RPM still verifies the mode of
+# a ghost, so declare the permissions depmod uses, as in kernel-modules-core.
+# An absent buildroot file would otherwise record mode 0000.
+# https://rpm.org/docs/latest/manual/spec.html#attrmode-user-group-filedirectory
+# https://gitlab.com/redhat/centos-stream/rpms/kernel/-/blob/f5b2a5f2ae8040c6072382545d302a4a936cb53c/kernel.spec#L4187-4197
 # https://github.com/torvalds/linux/blob/v7.4/scripts/package/kernel.spec#L114-L136
 # https://rpm.org/docs/latest/manual/spec.html#ghost
 for index in alias alias.bin builtin.alias.bin builtin.bin dep dep.bin \
              devname softdep symbols symbols.bin weakdep; do
     file="/usr/lib/modules/%{abi}/modules.$index"
     rm -f "%{buildroot}$file"
-    echo "%%ghost $file"
+    echo "%%ghost %%attr(0644,root,root) $file"
 done > depmod.list
 
 # Like kernel-core (rpm -qp --scripts, postinstall), mark the ABI pending in rpm-state.
@@ -139,7 +142,10 @@ done > depmod.list
 # https://mirrors.kernel.org/fedora/releases/44/Everything/x86_64/os/Packages/k/kernel-core-6.19.10-300.fc44.x86_64.rpm
 # https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#Transaction_scripts
 # https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#EXIT_STATUS
+# Give our empty pending marker a predictable mode under a restrictive caller umask.
+# https://pubs.opengroup.org/onlinepubs/9799919799/utilities/umask.html
 %post -n kvmnet-image-%{abi}
+umask 022
 mkdir -p /var/lib/rpm-state && touch /var/lib/rpm-state/kvmnet-%{abi}
 
 # Match kernel-core's posttrans. Let the host plugins index modules, run dracut and
@@ -293,8 +299,12 @@ fi
 %missingok /boot/vmlinuz-%{abi}
 %missingok /boot/config-%{abi}
 %missingok /boot/System.map-%{abi}
-%ghost /boot/initramfs-%{abi}.img
-%ghost /var/lib/rpm-state/kvmnet-%{abi}
+# Match kernel-core's private dracut image. Declare both generated modes
+# without changing the host's files or disabling RPM verification.
+# https://gitlab.com/redhat/centos-stream/rpms/kernel/-/blob/f5b2a5f2ae8040c6072382545d302a4a936cb53c/kernel.spec#L4167
+# https://rpm.org/docs/latest/manual/spec.html#attrmode-user-group-filedirectory
+%ghost %attr(0600,root,root) /boot/initramfs-%{abi}.img
+%ghost %attr(0644,root,root) /var/lib/rpm-state/kvmnet-%{abi}
 /usr/lib/modules/%{abi}
 %exclude /usr/lib/modules/%{abi}/updates
 %exclude /usr/lib/modules/%{abi}/kernel/drivers/gpu/drm
