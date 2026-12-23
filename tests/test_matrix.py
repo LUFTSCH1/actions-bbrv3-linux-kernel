@@ -645,6 +645,63 @@ class DebianPackageTests(unittest.TestCase):
                 self.assertEqual(failed.returncode, 5)
                 self.assertEqual(failed.stderr.count(b"Yes "), 1)
 
+    # Keep the linux-base call ahead of the boot loader hooks. A reinstall must not
+    # promote the kernel again, and an old postrm must never retire the new links.
+    # https://manpages.debian.org/trixie/linux-base/linux-update-symlinks.1.en.html#DESCRIPTION
+    # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-mscriptsinstact
+    def test_image_link_lifecycle(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base: Path = Path(tmp)
+            abi: str = PLAN["abi"]
+            image: str = f"/boot/vmlinuz-{abi}"
+            hook: Path = base / "hook"
+            for tool in ("depmod", "linux-update-symlinks", "linux-run-hooks"):
+                stub: Path = base / tool
+                stub.write_text('#!/bin/sh\necho "' + tool + ' $*"\n')
+                stub.chmod(0o755)
+            (base / f"initrd.img-{abi}").write_text("init")
+            for stage, args, change in (
+                ("postinst", ["configure"], "install"),
+                ("postinst", ["configure", "7.4-1"], "upgrade"),
+                ("postrm", ["remove"], "remove"),
+                ("postrm", ["purge"], "remove"),
+                ("postrm", ["upgrade", "7.4-2"], ""),
+            ):
+                package.template("packaging/deb/hook", hook, ABI=abi, STAGE=stage)
+                hook.write_text(hook.read_text().replace("/boot/initrd.", f"{base}/initrd."))
+                result: subprocess.CompletedProcess[str] = subprocess.run(
+                    [hook, *args], env={"PATH": tmp}, text=True, capture_output=True, check=True
+                )
+                expected: list[str] = [f"depmod -a {abi}"] if stage == "postinst" else []
+                if change:
+                    expected.extend(
+                        [
+                            f"linux-update-symlinks {change} {abi} {image}",
+                            f"linux-run-hooks image {stage} {abi} {image} -- {' '.join(args)}",
+                        ]
+                    )
+                self.assertEqual(result.stderr.splitlines(), expected)
+                self.assertFalse(result.stdout)
+
+            # A failing link update must stop dispatch. A later purge can run
+            # without linux-base after dependencies have already been removed.
+            # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-mscriptsinstact
+            package.template("packaging/deb/hook", hook, ABI=abi, STAGE="postrm")
+            links: Path = base / "linux-update-symlinks"
+            links.write_text("#!/bin/sh\nexit 5\n")
+            failed: subprocess.CompletedProcess[bytes] = subprocess.run(
+                [hook, "remove"], env={"PATH": tmp}, capture_output=True
+            )
+            self.assertEqual(failed.returncode, 5)
+            self.assertFalse(failed.stderr)
+            links.unlink()
+            result = subprocess.run(
+                [hook, "purge"], env={"PATH": tmp}, text=True, capture_output=True, check=True
+            )
+            self.assertEqual(
+                result.stderr, f"linux-run-hooks image postrm {abi} {image} -- purge\n"
+            )
+
     # Unpack native binaries and compare their actual control fields, license files, manuals and
     # maintainer modes with the staging contract.
     # https://manpages.debian.org/trixie/dpkg/dpkg-deb.1.en.html#OPTIONS
@@ -772,12 +829,19 @@ class DebianPackageTests(unittest.TestCase):
                 {f.relative_to(tree).as_posix() for f in tree.rglob("*") if f.is_file()},
                 boot_files("deb", abi) | {f"usr/share/doc/{PACKAGE}/changelog.Debian.gz"},
             )
-            self.assertTrue(os.access(base / "meta-control/postrm", os.X_OK))
-            self.assertEqual(
-                (base / "meta-control/postrm").read_bytes(),
-                Path("packaging/deb/postrm").read_bytes(),
-            )
+            # Check both halves of the ordinary-file transition in the built tracker.
+            # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-unpackphase
+            for stage in ("preinst", "postrm"):
+                script: Path = base / "meta-control" / stage
+                self.assertTrue(os.access(script, os.X_OK))
+                self.assertEqual(script.read_bytes(), (Path("packaging/deb") / stage).read_bytes())
             kernel: Path = next(base.glob(f"{image}_*_{arch}.deb"))
+            # Image configuration needs linux-base even on systems without linux-run-hooks.
+            # https://manpages.debian.org/trixie/linux-base/linux-update-symlinks.1.en.html#DESCRIPTION
+            self.assertIn(
+                "linux-base",
+                subprocess.check_output(["dpkg-deb", "-f", kernel, "Depends"], text=True),
+            )
             control: Path = base / "control"
             subprocess.run(["dpkg-deb", "-e", kernel, control], check=True)
             for stage in ("preinst", "postinst", "prerm", "postrm"):

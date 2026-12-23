@@ -1,10 +1,28 @@
 #!/bin/sh
 set -eu
+# dpkg calls the new postrm when unpack fails before configuration. Restore
+# the displaced ordinary file only if no replacement has appeared.
+# https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-unpackphase
+# https://manpages.debian.org/trixie/dpkg/dpkg-maintscript-helper.1.en.html#Removing_a_conffile
+file=/etc/kernel/postinst.d/kvmnet
+if [ "$1" = abort-upgrade ]; then
+    if [ ! -e "$file" ] && [ ! -L "$file" ] &&
+        [ -f "$file.dpkg-remove" ] && [ ! -L "$file.dpkg-remove" ]; then
+        mv "$file.dpkg-remove" "$file"
+    fi
+    exit 0
+fi
+
 # dpkg removes the helper before postrm. On remove, regenerate without the now inactive
 # GRUB override but preserve configuration for a reinstall. Never run this on upgrade.
 # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-removedetails
 # https://www.debian.org/doc/debian-policy/ch-files.html#behavior
 case "$1" in remove|purge) ;; *) exit 0 ;; esac
+# An unpack followed by purge can bypass postinst configure entirely.
+# Retire the same reserved staging path even when no boot state exists.
+# https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-removedetails
+# https://manpages.debian.org/trixie/dpkg/dpkg-maintscript-helper.1.en.html#Removing_a_conffile
+if [ "$1" = purge ]; then rm -f "$file.dpkg-remove"; fi
 exec </dev/null >&2
 hook=/etc/grub.d/09_kvmnet
 if [ ! -L "$hook" ] && [ -f "$hook" ] && grep -qxF '# Managed by kvmnet' "$hook"; then

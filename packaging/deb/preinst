@@ -1,0 +1,37 @@
+#!/bin/sh
+set -eu
+# dpkg treats an existing file with no conffile baseline as locally edited.
+# Earlier builds shipped this hook as ordinary payload. Never move an actual
+# conffile or second-guess dpkg on a local replacement, diversion or mode change.
+# https://github.com/guillemj/dpkg/blob/1.22.22/src/main/configure.c#L426-L460
+# https://www.debian.org/doc/debian-policy/ch-files.html#behavior
+# https://manpages.debian.org/trixie/dpkg/dpkg.1.en.html#DPKG_MAINTSCRIPT_PACKAGE
+[ "$1" = upgrade ] || exit 0
+hook=/etc/kernel/postinst.d/kvmnet
+[ -f "$hook" ] && [ ! -L "$hook" ] || exit 0
+pkg=$DPKG_MAINTSCRIPT_PACKAGE
+conffiles=$(dpkg-query -W -f='${Conffiles}' "$pkg")
+[ -z "$conffiles" ] || exit 0
+# Check the shipped root-owned mode and link count, then rule out a
+# diverted path. A failed diversion lookup must not authorize the move.
+# https://www.gnu.org/software/coreutils/manual/html_node/stat-invocation.html
+# https://manpages.debian.org/trixie/dpkg/dpkg-divert.1.en.html#listpackage
+[ "$(stat -c '%u:%g:%a:%h' "$hook")" = 0:0:755:1 ] || exit 0
+diversion=$(dpkg-divert --listpackage "$hook")
+[ -z "$diversion" ] || exit 0
+
+# Use the installed package's file index only to detect local edits. dpkg
+# generates md5sums at unpack even for an archive without that control file.
+# https://manpages.debian.org/trixie/dpkg/dpkg-query.1.en.html#control~2
+# https://manpages.debian.org/trixie/dpkg-dev/deb-md5sums.5.en.html#DESCRIPTION
+cd /
+digest=$(md5sum "${hook#/}")
+dpkg-query --control-show "$pkg" md5sums | grep -Fxq "$digest" || exit 0
+
+# rm_conffile cannot migrate ordinary payload. Follow dpkg's staging convention
+# so abort-upgrade can restore the old hook and configure can retire the copy.
+# https://manpages.debian.org/trixie/dpkg/dpkg-maintscript-helper.1.en.html#Removing_a_conffile
+# https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-unpackphase
+test ! -e "$hook.dpkg-remove"
+test ! -L "$hook.dpkg-remove"
+mv "$hook" "$hook.dpkg-remove"

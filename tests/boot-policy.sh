@@ -324,6 +324,7 @@ EOF
     mkdir "$tmp/events"
     for script in deb/refresh deb/select rpm/refresh apk/refresh; do
         sed 's|/etc/kvmnet/|./|g; s|/usr/sbin/kvmnet|./kvmnet|g
+            s|/etc/kernel/postinst.d/|./|g
             s|/usr/share/kernel/kvmnet/kernel.release|./abi|g
             s|/usr/lib/kvmnet/abi|./abi|g; s|/var/lib/rpm-state/|./|g' \
             "packaging/$script" > "$tmp/events/${script%/*}-${script#*/}"
@@ -368,6 +369,63 @@ trigger --no-await kvmnet-select
 run configure deb
 run select
 run select' ] || die 'Unexpected trigger sequence'
+)
+
+# Model the old package index before unpack. Only an unchanged ordinary hook
+# may move. After an abort the same input must be safe to upgrade again.
+# https://github.com/guillemj/dpkg/blob/1.22.22/src/main/configure.c#L426-L460
+# https://manpages.debian.org/trixie/dpkg/dpkg-maintscript-helper.1.en.html#Removing_a_conffile
+(
+    dir="$tmp/transition"
+    mkdir -p "$dir/etc/kernel/postinst.d"
+    for script in preinst postrm select; do
+        sed 's|/etc/|etc/|g; s|/boot/|boot/|g; s|^cd /$|cd .|' \
+            "packaging/deb/$script" > "$dir/$script"
+    done
+    cd "$dir"
+    export PATH="$PWD:$PATH" DPKG_MAINTSCRIPT_PACKAGE=linux-luft-cloud-bbrv3
+    printf '%s\n' '#!/bin/sh' 'echo 0:0:755:1' > stat
+    printf '%s\n' '#!/bin/sh' 'echo "${diversion:-}"' > dpkg-divert
+    printf '%s\n' '#!/bin/sh' 'exit 0' > dpkg-trigger
+    cat > dpkg-query <<'EOF'
+#!/bin/sh
+case "$1" in
+    -W) cat conffiles ;;
+    --control-show) cat md5sums ;;
+    *) exit 1 ;;
+esac
+EOF
+    chmod +x stat dpkg-query dpkg-divert dpkg-trigger
+    hook=etc/kernel/postinst.d/kvmnet
+    echo original > "$hook"
+    md5sum "$hook" > md5sums
+    touch conffiles
+    sh preinst install
+    [ -e "$hook" ] || die 'Moved hook on fresh install'
+    diversion=LOCAL sh preinst upgrade
+    [ -e "$hook" ] || die 'Moved diverted hook'
+    echo "$hook" > conffiles
+    sh preinst upgrade
+    [ -e "$hook" ] || die 'Moved dpkg conffile'
+    echo edited > "$hook"
+    : > conffiles
+    sh preinst upgrade
+    [ "$(cat "$hook")" = edited ] && [ ! -e "$hook.dpkg-remove" ] || die 'Moved local hook'
+    echo original > "$hook"
+    sh preinst upgrade
+    [ ! -e "$hook" ] && [ -s "$hook.dpkg-remove" ] || die 'Missed ordinary hook'
+    sh postrm abort-upgrade
+    [ "$(cat "$hook")" = original ] || die 'Lost the previous hook on abort'
+    sh preinst upgrade
+    # A purge directly after unpack bypasses configure, including its cleanup.
+    # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-removedetails
+    sh postrm purge
+    [ ! -e "$hook.dpkg-remove" ] || die 'Stale hook after interrupted upgrade'
+    echo original > "$hook"
+    sh preinst upgrade
+    echo current > "$hook"
+    sh select configure
+    [ "$(cat "$hook")" = current ] && [ ! -e "$hook.dpkg-remove" ] || die 'Stale hook'
 )
 
 # Exercise final removal on disposable paths. All helpers have already disappeared when

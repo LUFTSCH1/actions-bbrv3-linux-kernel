@@ -155,7 +155,14 @@ def debian(root: Path, meta: Path, dest: Path, plan: Plan, arch: str) -> None:
     drm: str = f"linux-drm-{abi}"
     gpu_deps: str = f"{image} (= {version}), {drm} (= {version}), kmod"
     for path, name, depends, description in (
-        (root, image, "kmod, initramfs-tools, debianutils", "Linux with Google TCP BBR v3"),
+        # linux-base supplies linux-update-symlinks for configuration and removal.
+        # https://manpages.debian.org/trixie/linux-base/linux-update-symlinks.1.en.html#DESCRIPTION
+        (
+            root,
+            image,
+            "kmod, initramfs-tools, debianutils, linux-base",
+            "Linux with Google TCP BBR v3",
+        ),
         (meta, PACKAGE, f"{image} (= {version}), grub-common", "Cloud kernel and boot policy"),
         (
             drm_payload(amd, abi),
@@ -201,6 +208,9 @@ def debian(root: Path, meta: Path, dest: Path, plan: Plan, arch: str) -> None:
         elif name == PACKAGE:
             (scripts / "conffiles").write_text("/etc/kernel/postinst.d/kvmnet\n")
             (scripts / "triggers").write_text("interest-noawait kvmnet-select\n")
+            # Only preinst can check the previous ordinary hook against the old file index.
+            # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-unpackphase
+            install("packaging/deb/preinst", scripts / "preinst", 0o755)
             install("packaging/deb/select", scripts / "postinst", 0o755)
             # dpkg calls postrm after removing the helpers and again on purge. Keep those
             # paths independent of the files and dependencies of the removed tracker.

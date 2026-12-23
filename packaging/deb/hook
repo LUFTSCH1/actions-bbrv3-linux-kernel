@@ -12,17 +12,35 @@ export INITRD=Yes
 # initramfs and refuse removal of the running image.
 # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#summary-of-ways-maintainer-scripts-are-called
 # https://manpages.debian.org/trixie/kmod/depmod.8.en.html#DESCRIPTION
+image="/boot/vmlinuz-$abi"
 case "$stage:$1" in
-    postinst:configure) depmod -a "$abi" ;;
+    postinst:configure)
+        depmod -a "$abi"
+        # A previously configured image passes its last version as $2. Keep
+        # the current primary link on a reinstall. linux-base also observes
+        # do_symlinks and link_in_boot in the administrator's kernel-img.conf.
+        # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-mscriptsinstact
+        # https://manpages.debian.org/trixie/linux-base/linux-update-symlinks.1.en.html#DESCRIPTION
+        change=install
+        if [ -n "${2:-}" ]; then change=upgrade; fi
+        linux-update-symlinks "$change" "$abi" "$image" ;;
     prerm:remove)
         if [ "$(uname -r)" = "$abi" ]; then
             echo "Refusing to remove running kernel $abi" >&2
             exit 1
         fi ;;
-    preinst:install|preinst:upgrade|postrm:remove|postrm:purge) ;;
+    postrm:remove|postrm:purge)
+        # Distribution kernels can point the secondary links at our image.
+        # Recompute both pairs before boot loader hooks. postrm may outlive
+        # its dependencies, especially on a later purge.
+        # https://manpages.debian.org/trixie/linux-base/linux-update-symlinks.1.en.html#DESCRIPTION
+        # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-mscriptsinstact
+        if command -v linux-update-symlinks >/dev/null; then
+            linux-update-symlinks remove "$abi" "$image"
+        fi ;;
+    preinst:install|preinst:upgrade) ;;
     *) exit 0 ;;
 esac
-image="/boot/vmlinuz-$abi"
 # Pass the image type, stage, ABI, absolute image path and original dpkg arguments in
 # linux-run-hooks order.
 # https://manpages.debian.org/trixie/linux-base/linux-run-hooks.1.en.html#SYNOPSIS
