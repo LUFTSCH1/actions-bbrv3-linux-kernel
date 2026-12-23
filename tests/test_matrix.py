@@ -631,10 +631,13 @@ class DebianPackageTests(unittest.TestCase):
                         result.stderr,
                     )
                 else:
+                    # With both directories present, Noble's single-directory run-parts
+                    # must still receive exactly the directory used by its official image.
+                    # https://manpages.ubuntu.com/manpages/noble/en/man8/run-parts.8.html#synopsis
                     self.assertEqual(
                         result.stderr,
                         f"Yes --report --exit-on-error --arg={abi} --arg={image} "
-                        f"{base}/etc/preinst.d {base}/share/preinst.d\nupgrade 7.3-1 7.4-2\n",
+                        f"{base}/etc/preinst.d\nupgrade 7.3-1 7.4-2\n",
                     )
                 failed: subprocess.CompletedProcess[bytes] = subprocess.run(
                     args, env={**env, "STATUS": "5"}, capture_output=True
@@ -833,6 +836,29 @@ class NativePackageTests(unittest.TestCase):
         flags: str = subprocess.check_output(
             ["rpm", "-qp", "--qf", "[%{FILEFLAGS:fflags} %{FILENAMES}\\n]", image], text=True
         )
+        # Verify the scriptlet phases and dependency in the built header. The native
+        # plugins own boot entry creation and removal, including the optional Type 1 flag.
+        # https://rpm.org/docs/6.1.x/man/rpm.8#QUERY_OPTIONS
+        # https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#Transaction_scripts
+        # https://man7.org/linux/man-pages/man8/kernel-install.8.html#OPTIONS
+        post, preun = subprocess.check_output(
+            ["rpm", "-qp", "--qf", "%{POSTTRANS}\n---\n%{PREUN}", image], text=True
+        ).split("\n---\n")
+        self.assertIn(f'kernel-install add {abi} "$source"', post)
+        self.assertIn(f"set -- remove {abi}", preun)
+        self.assertIn("--entry-type type1", preun)
+        self.assertNotIn("grubby --add-kernel", post)
+        self.assertNotIn("grubby --remove-kernel", preun)
+        self.assertIn(
+            "/usr/bin/kernel-install", subprocess.check_output(["rpm", "-qpR", image], text=True)
+        )
+        # Allow the distribution's preun plugins to remove the boot payload before
+        # RPM erases the files. Only the pending marker and generated outputs are ghosts.
+        # https://rpm.org/docs/latest/manual/spec.html#missingok-since-rpm--414-in-standalone-form
+        # https://rpm.org/docs/latest/manual/spec.html#ghost
+        for name in ("vmlinuz", "config", "System.map"):
+            self.assertIn(f"m /boot/{name}-{abi}\n", flags)
+        self.assertIn(f"g /var/lib/rpm-state/kvmnet-{abi}\n", flags)
         for entry in ("modules.dep", "modules.dep.bin", "modules.weakdep"):
             self.assertIn(f"g /usr/lib/modules/{abi}/{entry}\n", flags)
         for entry in ("modules.builtin", "modules.order"):

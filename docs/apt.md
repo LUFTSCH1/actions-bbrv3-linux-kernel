@@ -40,9 +40,11 @@ apt-cache policy linux-luft-cloud-bbrv3
 
 ## 启动钩子与包信息
 
-镜像包按 [Debian 内核手册](https://kernel-team.pages.debian.net/kernel-handbook/ch-update-hooks.html) 调用系统钩子。优先使用 [linux-run-hooks](https://manpages.debian.org/trixie/linux-base/linux-run-hooks.1.en.html)，旧系统通过 `run-parts` 调用已有目录下的钩子。钩子失败或缺少对应的 initramfs 时，先修复报错，再完成包配置和重启。
+镜像包按 [Debian 内核手册](https://kernel-team.pages.debian.net/kernel-handbook/ch-update-hooks.html#s-kernel-hooks) 调用系统钩子。Debian 13 由 [linux-run-hooks](https://manpages.debian.org/trixie/linux-base/linux-run-hooks.1.en.html#DESCRIPTION) 处理 `/etc/kernel` 和 `/usr/share/kernel`。缺少该工具时，按 [Ubuntu 24.04 的单目录接口](https://manpages.ubuntu.com/manpages/noble/man8/run-parts.8.html#synopsis) 调用 `/etc/kernel` 下对应阶段的钩子。
 
-安装或更新跟踪包时，以及选用项目内核后更新原厂镜像时，系统通过 [dpkg 触发器](https://manpages.debian.org/trixie/dpkg-dev/deb-triggers.5.en.html) 请求重新选择启动项。这样可以先完成镜像配置和 `zz-update-grub`，再按实际菜单核对项目内核、同风味最新原厂内核和两份 initramfs。已订阅 GPU 驱动时还会校验新 ABI 的模块。受管的 `/etc/grub.d/09_kvmnet` 按菜单路径选择内核，并保留 [`grub-reboot` 的单次选择](https://manpages.debian.org/trixie/grub2-common/grub-reboot.8.en.html)。
+安装或更新跟踪包以及更新原厂内核时，[dpkg 触发器](https://manpages.debian.org/trixie/dpkg-dev/deb-triggers.5.en.html#interest-noawait) 等待镜像配置和 `zz-update-grub` 完成。跟踪包核对项目内核、同风味最新原厂内核和两份 initramfs。已订阅 GPU 驱动时还会校验新 ABI 的模块。
+
+`/etc/grub.d/09_kvmnet` 按菜单路径设置默认项，保留 [grub-reboot 的单次选择](https://manpages.debian.org/trixie/grub2-common/grub-reboot.8.en.html)。现有菜单和钩子符合要求时直接沿用。需要切换时，先在临时目录生成菜单，确认默认项和备用项均可定位后再替换。
 
 重启前确认 APT 已处理完触发器。若配置中断，排除错误后运行 `sudo dpkg --configure -a`，再用 `sudo kvmnet status` 核对 `selected`、`installed` 和 `fallback`。执行 `sudo kvmnet restore` 后，更新不会重新选择项目内核。
 

@@ -1,6 +1,6 @@
 # Fedora 与 Rocky Linux
 
-面向 x86_64、aarch64 的 KVM 及[硬件匹配的独立服务器](kernel.md#独立服务器)，使用 DNF、dracut、GRUB 2、BLS 和 grubby。CI 用 Fedora 44、Rocky Linux 9 和 10 读取仓库。内核保留 SELinux 与 Btrfs。原子桌面、rpm-ostree、UKI 和厂商托管引导不在此流程内。
+面向 x86_64、aarch64 的 KVM 及[硬件匹配的独立服务器](kernel.md#独立服务器)，使用 DNF、kernel-install、dracut、GRUB 2、BLS 和 grubby。CI 用 Fedora 44、Rocky Linux 9 和 10 读取仓库。内核保留 SELinux 与 Btrfs。原子桌面、rpm-ostree、UKI 和厂商托管引导不在此流程内。
 
 ## 安装
 
@@ -48,9 +48,21 @@ rpm -q linux-luft-cloud-bbrv3 kernel-core
 
 `running` 和 `installed` 应相同。`fallback` 应仍是发行版提供的内核。核对 [网络设置](kernel.md)。
 
-项目跟踪包通过 [`%posttrans`](https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7) 在 RPM 事务末尾选择新内核。原厂内核更新时，[kernel-install](https://man7.org/linux/man-pages/man8/kernel-install.8.html) 按文件名执行插件，`99-kvmnet.install` 在发行版更新 BLS 后重新选择项目内核。保留发行版的 `UPDATEDEFAULT` 设置。执行 `sudo kvmnet restore` 后，两个钩子都会停止选择项目内核。
+镜像包在 [RPM 事务末尾](https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#Transaction_scripts) 调用 [kernel-install add](https://man7.org/linux/man-pages/man8/kernel-install.8.html#COMMANDS)。系统插件生成模块索引、initramfs 和 BLS 条目。镜像直接安装到 `/boot`，节省一份常驻副本。卸载时由 `kernel-install remove` 清理对应版本。
 
-选中前检查项目与备用条目的镜像、initramfs 和已订阅的项目驱动。更新后运行 `sudo grubby --default-kernel`。返回路径应为 `/boot/vmlinuz-<installed>`，版本取自 `sudo kvmnet status`。若脚本报错，先用 `sudo grubby --info=ALL` 核对两套启动文件，修复后执行 `sudo kvmnet select` 再复查。
+GRUB 插件会先于 RPM 删除 `vmlinuz`、`config` 和 `System.map`。这三个文件使用 [`%missingok`](https://rpm.org/docs/latest/manual/spec.html#missingok-since-rpm--414-in-standalone-form)，因此仅凭 `rpm -V` 无法判断它们是否缺失。重启前还要检查磁盘上的镜像和 initramfs。
+
+如果发行版自动选中了刚登记的镜像，镜像包会先恢复原默认项。跟踪包核对项目与备用条目的镜像、initramfs 和已订阅的驱动后，再选中项目内核。原厂内核更新时，`99-kvmnet.install` 会在系统插件之后恢复项目选择。执行 `sudo kvmnet restore` 后，更新不会自动切回项目内核。`/etc/sysconfig/kernel` 中的 `UPDATEDEFAULT` 保持原值。
+
+更新后运行 `sudo grubby --default-kernel`，返回路径应为 `/boot/vmlinuz-<installed>`，版本取自 `sudo kvmnet status`。如果登记失败，先不要重启。根据报错修复系统插件或空间问题，再重装对应的镜像包。以下命令适用于已安装跟踪包的系统。
+
+```sh
+abi=$(cat /usr/lib/kvmnet/abi)
+sudo dnf reinstall "kvmnet-image-$abi"
+sudo grubby --info=ALL
+```
+
+核实两套启动文件后，需要启用项目内核时执行 `sudo kvmnet select` 并再次检查默认项。
 
 使用 `sudo dnf upgrade --refresh` 更新系统。若安装了 GPU 跟踪包，确认它们与内核一起更新。发行版内核沿用 DNF 的 `installonly_limit`。项目镜像按 ABI 单独命名，软件包不会自行删除旧版本。清理前保留正在运行的内核、尚待验证的镜像和可用的原厂备用内核及其模块。
 

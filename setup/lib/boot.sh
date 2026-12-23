@@ -14,7 +14,12 @@ check_pair() {
     [ -s "/boot/vmlinuz-$1" ] || die "Missing image $1"
     case "$family" in
         deb) initrd=/boot/initrd.img-$1 ;;
-        rpm) initrd=/boot/initramfs-$1.img ;;
+        rpm)
+            # A failed posttrans can leave apparently usable files. A successful reinstallation
+            # clears the ABI-specific marker. Restoring a distribution kernel stays available.
+            # https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#EXIT_STATUS
+            [ ! -e "/var/lib/rpm-state/kvmnet-$1" ] || die "Reinstall kvmnet-image-$1"
+            initrd=/boot/initramfs-$1.img ;;
         apk)
             initrd=/boot/initramfs-$1
             if [ "$1" = kvmnet ]; then
@@ -36,9 +41,27 @@ check_pair() {
     [ -s "$initrd" ] || die "Missing $initrd"
 }
 
-# Generate a provisional menu before modifying any live configuration. Only replace our marked
-# hook and never follow a symlink supplied in its place.
-# https://github.com/rhboot/grub2/blob/grub-2.12/util/grub-mkconfig.in#L274-L300
+# Debian's zz-update-grub and Alpine's /boot trigger normally supply both entries. Read
+# the menu they produced first. Derive a new path in private only for missing or stale
+# entries, including an initial install with no grub.cfg.
+# https://kernel-team.pages.debian.net/kernel-handbook/ch-update-hooks.html#s-kernel-hooks-loader
+# https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/grub/grub.trigger#L1-L7
+# https://www.gnu.org/software/grub/manual/grub/grub.html#default
+grub_choice() {
+    [ -s "$3" ] && grub_entry "$2" "$3" >/dev/null && grub_entry "$1" "$3"
+}
+
+# Verify the one-shot guard as well as the menu path before reusing or publishing a menu.
+# https://github.com/rhboot/grub2/blob/grub-2.12/util/grub.d/00_header.in#L54-L72
+grub_default() {
+    grep -Fxq 'if [ -z "${boot_once}" ]; then' "$2" &&
+        grep -Fxq "    set default='$1'" "$2"
+}
+
+# Keep one override for both distributions. grub-set-default requires GRUB_DEFAULT=saved.
+# Do not change the administrator's global policy or assume a writable environment block.
+# https://www.gnu.org/software/grub/manual/grub/grub.html#Simple-configuration
+# https://www.gnu.org/software/grub/manual/grub/grub.html#Environment-block
 # https://man7.org/linux/man-pages/man1/mktemp.1.html#DESCRIPTION
 grub_select() (
     set -eu
@@ -50,16 +73,16 @@ grub_select() (
     fi
     scratch=$(mktemp -d "$dir/kvmnet.XXXXXX")
     trap 'rm -rf "$scratch"' EXIT
-    grub-mkconfig -o "$scratch/grub.cfg"
-    choice=$(grub_entry "$1" "$scratch/grub.cfg") || die "GRUB has no entry for $1"
-    grub_entry "$2" "$scratch/grub.cfg" >/dev/null || die "No GRUB fallback for $2"
+    if ! choice=$(grub_choice "$1" "$2" "$dir/grub.cfg"); then
+        grub-mkconfig -o "$scratch/grub.cfg" || die 'Cannot generate a GRUB menu'
+        choice=$(grub_choice "$1" "$2" "$scratch/grub.cfg") || die "Missing GRUB entry for $1 or $2"
+    fi
     # A rename across mount points can fail with EXDEV. Stage each replacement in its own parent
     # filesystem and retain the previous hook until validation succeeds.
     # https://man7.org/linux/man-pages/man2/rename.2.html#ERRORS
     # https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#trap
     stage=$(mktemp -d "${hook%/*}/.kvmnet.XXXXXX")
     trap 'rm -rf "$scratch" "$stage"' EXIT
-    if [ -e "$hook" ]; then cp -p "$hook" "$stage/old"; fi
     # Run between the distribution header and Linux menu. Preserve the header's boot_once choice
     # so a one-boot recovery request still wins.
     # https://github.com/rhboot/grub2/blob/grub-2.12/util/grub.d/00_header.in#L54-L72
@@ -78,16 +101,25 @@ if [ -z "\${boot_once}" ]; then
 fi
 GRUB
 EOF
+    # Reuse a native refresh only when both its selector and our executable hook agree.
+    # A temporary preview cannot attest to the installed menu.
+    # https://pubs.opengroup.org/onlinepubs/9799919799/utilities/cmp.html#tag_20_20_04
+    # https://github.com/rhboot/grub2/blob/grub-2.12/util/grub-mkconfig.in#L274-L300
+    if [ ! -e "$scratch/grub.cfg" ] && [ -x "$hook" ] && cmp -s "$stage/new" "$hook" &&
+        grub_default "$choice" "$dir/grub.cfg"; then
+        exit 0
+    fi
+    if [ -e "$hook" ]; then cp -p "$hook" "$stage/old"; fi
     chmod 755 "$stage/new"
     mv -f "$stage/new" "$hook"
-    # Validate the regenerated default and both entries before renaming the final menu. Restore
-    # the previous hook on failure.
+    # update-grub targets the live file. Use its generator with a private output so a
+    # failed check cannot publish a menu without the fallback. Restore the hook on error.
+    # https://manpages.debian.org/trixie/grub2-common/update-grub.8.en.html#DESCRIPTION
     # https://github.com/rhboot/grub2/blob/grub-2.12/util/grub-mkconfig.in#L293-L307
     # https://man7.org/linux/man-pages/man2/rename.2.html#DESCRIPTION
     if grub-mkconfig -o "$scratch/final" &&
-        grep -Fq "set default='$choice'" "$scratch/final" &&
-        [ "$(grub_entry "$1" "$scratch/final")" = "$choice" ] &&
-        grub_entry "$2" "$scratch/final" >/dev/null &&
+        grub_default "$choice" "$scratch/final" &&
+        [ "$(grub_choice "$1" "$2" "$scratch/final")" = "$choice" ] &&
         mv -f "$scratch/final" "$dir/grub.cfg"; then
         exit 0
     fi
@@ -138,6 +170,12 @@ extlinux_select() (
     if ! cmp -s "$file" "$scratch/new"; then
         cp -p "$file" "$scratch/old"
         mv -f "$scratch/new" "$file"
+    # The syslinux trigger may have already regenerated the menu and updated the boot
+    # sector. Avoid repeating that work when both the input and live entries agree.
+    # https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/syslinux/syslinux.trigger#L1-L7
+    # https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/syslinux/update-extlinux#L182-L214
+    elif [ -s "$4" ] && extlinux_entries "$1" "$2" "$4"; then
+        exit 0
     fi
     if update-extlinux && extlinux_entries "$1" "$2" "$4"; then
         exit 0

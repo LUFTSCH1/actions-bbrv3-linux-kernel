@@ -29,20 +29,14 @@ image="/boot/vmlinuz-$abi"
 # https://github.com/torvalds/linux/blob/v7.4/scripts/package/builddeb#L75-L101
 if command -v linux-run-hooks >/dev/null; then
     linux-run-hooks image "$stage" "$abi" "$image" -- "$@"
-else
-    # Older linux-base and early preinst or late postrm may lack the helper.
-    # Mirror the handbook ABI when linux-base is unavailable. Preserve directory priority in one
-    # run-parts invocation and stop on the first failed hook.
+elif [ -d "/etc/kernel/$stage.d" ]; then
+    # Ubuntu 24.04's kernel scripts pass one directory. Its run-parts rejects a second
+    # operand. Leave /usr/share/kernel and directory precedence to linux-run-hooks.
+    # https://manpages.ubuntu.com/manpages/noble/en/man8/run-parts.8.html#synopsis
     # https://kernel-team.pages.debian.net/kernel-handbook/ch-update-hooks.html#s-kernel-hooks
-    # https://manpages.debian.org/trixie/debianutils/run-parts.8.en.html#OPTIONS
-    export DEB_MAINT_PARAMS="$*"
-    set --
-    for dir in "/etc/kernel/$stage.d" "/usr/share/kernel/$stage.d"; do
-        if [ -d "$dir" ]; then set -- "$@" "$dir"; fi
-    done
-    if [ "$#" -gt 0 ]; then
-        run-parts --report --exit-on-error --arg="$abi" --arg="$image" "$@"
-    fi
+    # https://manpages.debian.org/trixie/linux-base/linux-run-hooks.1.en.html#DESCRIPTION
+    DEB_MAINT_PARAMS="$*" run-parts --report --exit-on-error \
+        --arg="$abi" --arg="$image" "/etc/kernel/$stage.d"
 fi
 # Require a nonempty initrd before completing configuration. Boot selection depends on the
 # artifact produced by the initramfs hook.

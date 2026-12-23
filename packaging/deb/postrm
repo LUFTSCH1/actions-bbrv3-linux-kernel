@@ -12,8 +12,16 @@ if [ ! -L "$hook" ] && [ -f "$hook" ] && grep -qxF '# Managed by kvmnet' "$hook"
     # create a menu on an empty mount point or regenerate twice on an immediate purge.
     # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-mscriptsinstact
     # https://github.com/rhboot/grub2/blob/grub-2.12/util/grub-mkconfig.in#L274-L307
-    if [ "$1" = remove ] && [ -s /boot/grub/grub.cfg ] && command -v grub-mkconfig >/dev/null; then
-        grub-mkconfig -o /boot/grub/grub.cfg
+    # Use the distribution wrapper when grub2-common is still present. A minimal
+    # grub-common installation may only provide the underlying generator.
+    # https://manpages.debian.org/trixie/grub2-common/update-grub.8.en.html#DESCRIPTION
+    # https://packages.debian.org/trixie/amd64/grub-common/filelist
+    if [ "$1" = remove ] && [ -s /boot/grub/grub.cfg ]; then
+        if command -v update-grub >/dev/null; then
+            update-grub
+        elif command -v grub-mkconfig >/dev/null; then
+            grub-mkconfig -o /boot/grub/grub.cfg
+        fi
     fi
     if [ "$1" = purge ]; then rm -f "$hook"; fi
 fi

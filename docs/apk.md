@@ -69,7 +69,7 @@ cat /sys/fs/cgroup/cgroup.controllers
 
 运行 `apk upgrade` 前，按 `/etc/kvmnet/original` 记录的风味确认原厂内核包、镜像和 initramfs 齐全。检查 `/etc/mkinitfs/mkinitfs.conf` 中的触发器仍然启用。单独更新项目包可用 `apk add --upgrade linux-luft-cloud-bbrv3@kvmnet`。
 
-Extlinux 根据 `/etc/update-extlinux.conf` 的 `default=kvmnet` [重新生成菜单](https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/syslinux/update-extlinux#L182-L213)，GRUB 使用 `/etc/grub.d/09_kvmnet`。两个引导器都使用固定风味名。更新后按上文检查默认项及原厂备用项。
+Extlinux 根据 `/etc/update-extlinux.conf` 的 `default=kvmnet` [重新生成菜单](https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/syslinux/update-extlinux#L182-L213)，GRUB 使用 `/etc/grub.d/09_kvmnet`。两个引导器都使用固定风味名。发行版触发器生成的菜单已匹配默认项、备用项及各自的 initramfs 时，项目钩子会沿用现有菜单。更新后按上文检查两套启动项。
 
 `uname -r` 以 `-luft-cloud-bbrv3-<12 位摘要>-kvmnet` 结尾。[mkinitfs 触发脚本](https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L12-L46) 读取模块目录中的 `kernel-suffix`，固定写入 `/boot/initramfs-kvmnet`。安装、更新和卸载都由发行版触发器处理。`initramfs-suffix` 在生成镜像前写入，单凭标记不能判定生成成功。
 

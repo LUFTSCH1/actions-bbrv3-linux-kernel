@@ -84,6 +84,7 @@ if extlinux_entries virt virt "$tmp/extlinux"; then die 'Accepted wrong default'
     cat > update-extlinux <<'EOF'
 #!/bin/sh
 set -eu
+echo generated >> extlinux-runs
 if grep -qx default=kvmnet config; then
     cp extlinux menu
 else
@@ -97,6 +98,13 @@ EOF
     cmp expected config
     extlinux_select kvmnet virt "$tmp/config" "$tmp/menu"
     cmp expected config
+    # A successful trigger already installed the requested menu. A missing fallback
+    # still needs regeneration even when the configuration file has not changed.
+    # https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/syslinux/syslinux.trigger#L1-L7
+    [ "$(cat extlinux-runs)" = generated ] || die 'Repeated a valid Extlinux update'
+    cp direct menu
+    extlinux_select kvmnet virt "$tmp/config" "$tmp/menu"
+    extlinux_entries kvmnet virt menu
     if extlinux_select lts virt "$tmp/config" "$tmp/menu" 2>/dev/null; then
         die 'Accepted a missing Extlinux target'
     fi
@@ -123,6 +131,7 @@ EOF
 #!/bin/sh
 set -eu
 [ "$1" = -o ]
+echo "$2" >> grub-runs
 {
     if [ -x hooks/09_kvmnet ]; then sh hooks/09_kvmnet; fi
     case "$2" in
@@ -137,10 +146,21 @@ EOF
     grub_select "$abi" "$backup"
     grep -Fq "set default='gnulinux-advanced-disk>new-id'" grubdir/grub.cfg
     grep -Fq '${boot_once}' grubdir/grub.cfg
+    # An existing live menu can supply the IDs. Repeated selection should leave a
+    # complete result alone, but refresh a missing override or a stale stock entry.
+    # https://kernel-team.pages.debian.net/kernel-handbook/ch-update-hooks.html#s-kernel-hooks-loader
+    [ "$(wc -l < grub-runs)" -eq 2 ]
+    grub_select "$abi" "$backup"
+    [ "$(wc -l < grub-runs)" -eq 2 ]
+    cp grub grubdir/grub.cfg
+    grub_select "$abi" "$backup"
+    [ "$(wc -l < grub-runs)" -eq 3 ]
+    grep -Fq "set default='gnulinux-advanced-disk>new-id'" grubdir/grub.cfg
     sed 's/new-id/next-id/g; s/6.12.10-/6.12.11-/g' grub > updated
     mv updated grub
     backup=6.12.11-cloud-amd64
     grub_select "$abi" "$backup"
+    [ "$(wc -l < grub-runs)" -eq 5 ]
     grep -Fq "set default='gnulinux-advanced-disk>next-id'" grubdir/grub.cfg
     cp hooks/09_kvmnet saved-hook
     cp grubdir/grub.cfg saved-menu
@@ -199,6 +219,102 @@ EOF
     [ "$(cat "$tmp/default")" = "/boot/vmlinuz-$backup" ]
 )
 
+# Exercise the image scriptlets with private paths. RPM continues after a failed posttrans,
+# even if the native plugin already created a BLS entry. Never call a host boot tool here.
+# https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#EXIT_STATUS
+# https://man7.org/linux/man-pages/man8/kernel-install.8.html#DESCRIPTION
+(
+    dir="$tmp/registration"
+    mkdir -p "$dir/boot" "$dir/modules/$abi" "$dir/pending"
+    for stage in post posttrans preun; do
+        sed -n "/^%$stage -n kvmnet-image-/,/^%/{
+            /^%/d
+            /^#/d
+            s|%{abi}|$abi|g
+            s|uname -r|cat running|g
+            s|/etc/machine-id|machine-id|g
+            s|/boot/|boot/|g
+            s|/var/lib/rpm-state|pending|g
+            s|/usr/lib/modules/|modules/|g
+            p
+        }" packaging/rpm/kvmnet.spec.in > "$dir/$stage"
+    done
+    cd "$dir"
+    export PATH="$PWD:$PATH"
+    echo machine > machine-id
+    echo image > boot/stock
+    echo boot/stock > default
+    echo image > "boot/vmlinuz-$abi"
+    cat > grubby <<'EOF'
+#!/bin/sh
+case "$1" in
+    --default-kernel) cat default ;;
+    --set-default=*) echo "${1#*=}" > default ;;
+    --info=*) echo "kernel=${1#*=}" ;;
+    *) exit 1 ;;
+esac
+EOF
+    cat > grub2-editenv <<'EOF'
+#!/bin/sh
+case "$2" in
+    list) cat environment ;;
+    unset) [ "$3" = tmp_saved_entry ] && echo cleared > environment ;;
+    *) exit 1 ;;
+esac
+EOF
+    # Model 20-grub's pending promotion and a late failure after 95-set-boot-entry.
+    # Reject a source next to an unrelated initrd just as our dracut guard requires.
+    # https://mirrors.kernel.org/fedora/releases/44/Everything/x86_64/os/Packages/g/grub2-common-2.12-56.fc44.noarch.rpm
+    # https://mirrors.kernel.org/fedora/releases/44/Everything/x86_64/os/Packages/d/dracut-108-6.fc44.x86_64.rpm
+    cat > kernel-install <<'EOF'
+#!/bin/sh
+set -eu
+case "$1" in
+    --help) cat help ;;
+    remove) echo "$*" > removal ;;
+    add)
+        [ -s "$3" ] && [ ! -f "${3%/*}/initrd" ] || exit 2
+        echo index > "modules/$2/modules.dep"
+        echo ramdisk > "boot/initramfs-$2.img"
+        echo "boot/vmlinuz-$2" > default
+        [ ! -e fail ] || exit 19 ;;
+    *) exit 1 ;;
+esac
+EOF
+    chmod +x grubby grub2-editenv kernel-install
+    sh post
+    echo "tmp_saved_entry=machine-$abi" > environment
+    touch fail
+    status=0
+    sh posttrans || status=$?
+    [ "$status" -eq 19 ] || die 'Lost the kernel-install failure'
+    [ -e "pending/kvmnet-$abi" ] && grep -qx cleared environment && grep -qx boot/stock default ||
+        die 'Failed registration left the image selectable'
+    rm fail
+    echo unrelated > boot/initrd
+    echo tmp_saved_entry=other > environment
+    sh posttrans
+    [ ! -e "pending/kvmnet-$abi" ] && grep -qx tmp_saved_entry=other environment &&
+        grep -qx unrelated boot/initrd && grep -qx boot/stock default ||
+        die 'Registration changed an unrelated boot setting'
+
+    # The two option spellings are from the Rocky 9 and Fedora 44 preun scripts.
+    # https://dl.rockylinux.org/pub/rocky/9/BaseOS/x86_64/os/Packages/k/kernel-core-5.14.0-741.38.1.el9_9.x86_64.rpm
+    # https://mirrors.kernel.org/fedora/releases/44/Everything/x86_64/os/Packages/k/kernel-core-6.19.10-300.fc44.x86_64.rpm
+    echo "$abi" > running
+    sh preun 1
+    sh preun 0 && die 'Removed the running kernel'
+    [ ! -e removal ]
+    echo stock > running
+    for help in '--entry-type type1' '--entry-type=type1' old; do
+        echo "$help" > help
+        sh preun 0
+        expected="remove $abi"
+        if [ "$help" != old ]; then expected="$expected --entry-type type1"; fi
+        grep -Fxq "$expected" removal
+    done
+)
+
 # Record the invocation sequence at each native hook boundary. An inactive policy and unrelated
 # package events must not select an image.
 # https://manpages.debian.org/trixie/dpkg/dpkg-trigger.1.en.html#OPTIONS
@@ -207,7 +323,9 @@ EOF
 (
     mkdir "$tmp/events"
     for script in deb/refresh deb/select rpm/refresh apk/refresh; do
-        sed 's|/etc/kvmnet/|./|g; s|/usr/sbin/kvmnet|./kvmnet|g; s|/usr/share/kernel/kvmnet/kernel.release|./abi|g' \
+        sed 's|/etc/kvmnet/|./|g; s|/usr/sbin/kvmnet|./kvmnet|g
+            s|/usr/share/kernel/kvmnet/kernel.release|./abi|g
+            s|/usr/lib/kvmnet/abi|./abi|g; s|/var/lib/rpm-state/|./|g' \
             "packaging/$script" > "$tmp/events/${script%/*}-${script#*/}"
     done
     cd "$tmp/events"
@@ -227,7 +345,14 @@ EOF
     cp abi selected
     sh apk-refresh post-commit
     sh deb-refresh "$abi"
+    # No selection while the image is registering, including a vendor add in that
+    # transaction. Only the completed project tracker can start selection then.
+    # https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#Transaction_scripts
     sh rpm-refresh remove vendor
+    sh rpm-refresh add "$abi"
+    touch "kvmnet-$abi"
+    sh rpm-refresh add vendor
+    rm "kvmnet-$abi"
     [ ! -e trace ] || die 'Unexpected boot selection'
     echo changed > abi
     sh apk-refresh post-commit
@@ -262,10 +387,11 @@ run select' ] || die 'Unexpected trigger sequence'
     }' packaging/rpm/kvmnet.spec.in > "$dir/rpm"
     cd "$dir"
     export PATH="$PWD:$PATH"
-    printf '%s\n' '#!/bin/sh' 'echo refreshed > trace' > grub-mkconfig
+    printf '%s\n' '#!/bin/sh' 'echo refreshed > trace' > update-grub
+    printf '%s\n' '#!/bin/sh' 'echo direct > trace' > grub-mkconfig
     printf '%s\n' '#!/bin/sh' 'cat default' > grubby
     printf '%s\n' '#!/bin/sh' 'echo "$1" > trace' > selector
-    chmod +x grub-mkconfig grubby selector
+    chmod +x update-grub grub-mkconfig grubby selector
     hook=etc/grub.d/09_kvmnet
     touch etc/kvmnet/local
     record() {
@@ -288,6 +414,14 @@ run select' ] || die 'Unexpected trigger sequence'
     sh deb purge
     sh deb purge
     [ ! -e trace ] && [ ! -e "$hook" ] && [ ! -e etc/kvmnet/family ] || die 'Failed Debian purge'
+    # Limit PATH to the fixture when emulating grub-common without grub2-common.
+    # https://manpages.debian.org/trixie/grub2-common/update-grub.8.en.html#DESCRIPTION
+    rm update-grub
+    ln -s /bin/grep grep
+    echo '# Managed by kvmnet' > "$hook"
+    PATH="$PWD" /bin/sh deb remove
+    [ "$(cat trace)" = direct ]
+    rm trace grep
     echo local > "$hook"
     sh deb purge
     grep -qx local "$hook"

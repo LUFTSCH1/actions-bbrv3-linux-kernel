@@ -1,9 +1,13 @@
 #!/bin/sh
 set -eu
-# Run late on kernel-install add, after native boot entries exist. Do not activate policy on
-# removal or after the administrator has restored the distribution default.
+# Only distribution adds need reselection. A project add is still inside kernel-install
+# and must return successfully before the tracker's posttrans can select it. A vendor
+# add in the same transaction can also run before that registration.
 # https://github.com/systemd/systemd/blob/v257/man/kernel-install.xml#L106-L135
-# https://github.com/systemd/systemd/blob/v257/man/kernel-install.xml#L178-L193
-if [ "$1" = add ] && [ -s /etc/kvmnet/selected ]; then
+# https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#Transaction_scripts
+[ "$1" = add ] && [ -s /etc/kvmnet/selected ] || exit 0
+case "$2" in *-luft-cloud-bbrv3-*) exit 0 ;; esac
+abi=$(cat /usr/lib/kvmnet/abi)
+if [ ! -e "/var/lib/rpm-state/kvmnet-$abi" ]; then
     /usr/sbin/kvmnet select
 fi

@@ -32,15 +32,17 @@ AutoReqProv: no
 Kernel tracking package and boot policy for cloud servers.
 
 # Use distinct names for installed ABIs. Scriptlet dependencies ensure the initramfs builder and
-# boot manager are available in the required transaction phases.
+# boot manager are available in the required transaction phases. Fedora's grub2-common ships
+# 20-grub.install and 95-set-boot-entry.install for BLS on the supported GRUB systems.
+# https://mirrors.kernel.org/fedora/releases/44/Everything/x86_64/os/Packages/g/grub2-common-2.12-56.fc44.noarch.rpm
 # https://rpm.org/docs/latest/manual/spec.html#package--nname
 # https://rpm.org/docs/latest/manual/spec.html#requires
 %package -n kvmnet-image-%{abi}
 License: GPL-2.0-only AND MIT
 Summary: Cloud kernel image and modules
-Requires: kmod, dracut, grubby
-Requires(post): kmod, dracut, grubby
-Requires(preun): grubby
+Requires: kmod, dracut, grub2-common, grubby, /usr/bin/kernel-install
+Requires(posttrans): kmod, dracut, grub2-common, grubby, /usr/bin/kernel-install, /usr/bin/grub2-editenv
+Requires(preun): kmod, dracut, grub2-common, /usr/bin/kernel-install
 AutoReqProv: no
 
 %description -n kvmnet-image-%{abi}
@@ -131,21 +133,69 @@ for index in alias alias.bin builtin.alias.bin builtin.bin dep dep.bin \
     echo "%%ghost $file"
 done > depmod.list
 
-# Generate an initramfs for the installed ABI and verify the boot entry. Reinstallation must not
-# add a duplicate entry.
-# https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#Package_scripts
-# https://man7.org/linux/man-pages/man8/dracut.8.html#OPTIONS
-# https://github.com/rhboot/grubby/blob/c01b0d5bb182bde35b464d14996acf354a3ada2e/grubby.8#L80-L92
+# Like kernel-core (rpm -qp --scripts, postinstall), mark the ABI pending in rpm-state.
+# RPM runs later scriptlets even on failure. Keep our marker until registration succeeds
+# so neither a simultaneous distribution update nor the tracker can pick an incomplete entry.
+# https://mirrors.kernel.org/fedora/releases/44/Everything/x86_64/os/Packages/k/kernel-core-6.19.10-300.fc44.x86_64.rpm
+# https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#Transaction_scripts
+# https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#EXIT_STATUS
 %post -n kvmnet-image-%{abi}
+mkdir -p /var/lib/rpm-state && touch /var/lib/rpm-state/kvmnet-%{abi}
+
+# Match kernel-core's posttrans. Let the host plugins index modules, run dracut and
+# register BLS. 20-grub.install (lines 67-108) accepts an image already in /boot,
+# avoiding a second permanent copy on small servers.
+# https://mirrors.kernel.org/fedora/releases/44/Everything/x86_64/os/Packages/k/kernel-core-6.19.10-300.fc44.x86_64.rpm
+# https://man7.org/linux/man-pages/man8/kernel-install.8.html#DESCRIPTION
+# https://mirrors.kernel.org/fedora/releases/44/Everything/x86_64/os/Packages/g/grub2-common-2.12-56.fc44.noarch.rpm
+%posttrans -n kvmnet-image-%{abi}
 set -eu
-depmod -a %{abi}
-dracut --force --kver %{abi} /boot/initramfs-%{abi}.img
-test -s /boot/initramfs-%{abi}.img
-if ! grubby --info=/boot/vmlinuz-%{abi} 2>/dev/null | grep -q '^kernel='; then
-    grubby --add-kernel=/boot/vmlinuz-%{abi} --initrd=/boot/initramfs-%{abi}.img \
-        --title="actions-bbrv3-linux-kernel %{abi}" --copy-default
+image=/boot/vmlinuz-%{abi}
+# 50-dracut.install (lines 67-81) reuses any adjacent file named initrd. Only on
+# such hosts give kernel-install a private source, leaving the unrelated file alone.
+# https://mirrors.kernel.org/fedora/releases/44/Everything/x86_64/os/Packages/d/dracut-108-6.fc44.x86_64.rpm
+# https://man7.org/linux/man-pages/man1/mktemp.1.html#DESCRIPTION
+# https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#trap
+source=$image
+if [ -f /boot/initrd ]; then
+    stage=$(mktemp -d /usr/lib/modules/%{abi}/.kvmnet.XXXXXX)
+    trap 'rm -rf "$stage"' EXIT
+    source=$stage/vmlinuz
+    cp -p "$image" "$source"
 fi
-grubby --info=/boot/vmlinuz-%{abi} | grep -q '^kernel='
+# 20-grub.install (lines 153-178) and 95-set-boot-entry.install (lines 14-38) may
+# promote this image when UPDATEDEFAULT=yes. Undo only that change, even on a late
+# plugin error. Standalone images and restored hosts must keep their previous default.
+# https://mirrors.kernel.org/fedora/releases/44/Everything/x86_64/os/Packages/g/grub2-common-2.12-56.fc44.noarch.rpm
+# https://github.com/rhboot/grubby/blob/c01b0d5bb182bde35b464d14996acf354a3ada2e/grubby.8#L175-L190
+previous=$(grubby --default-kernel)
+test -s "$previous"
+status=0
+kernel-install add %{abi} "$source" || status=$?
+current=$(grubby --default-kernel)
+if [ "$current" = "$image" ] && [ "$previous" != "$image" ]; then
+    grubby --set-default="$previous"
+    test "$(grubby --default-kernel)" = "$previous"
+fi
+# A failure between 20-grub and 95-set-boot-entry can leave a pending promotion.
+# The next add would consume it even with UPDATEDEFAULT=no. Clear only this machine's
+# exact BLS ID, never saved_entry, next_entry or another kernel's pending change.
+# https://mirrors.kernel.org/fedora/releases/44/Everything/x86_64/os/Packages/g/grub2-common-2.12-56.fc44.noarch.rpm
+# https://manpages.debian.org/trixie/grub-common/grub-editenv.1.en.html#DESCRIPTION
+if grub2-editenv - list | grep -Fxq "tmp_saved_entry=$(cat /etc/machine-id)-%{abi}"; then
+    grub2-editenv - unset tmp_saved_entry
+fi
+# Plugins may skip unsupported layouts or be masked. Check their outputs before releasing
+# the pending marker. The tracker checks both complete BLS entries before selection.
+# https://man7.org/linux/man-pages/man8/kernel-install.8.html#DESCRIPTION
+# https://manpages.debian.org/trixie/kmod/depmod.8.en.html#DESCRIPTION
+# https://github.com/rhboot/grubby/blob/c01b0d5bb182bde35b464d14996acf354a3ada2e/grubby.8#L67-L76
+[ "$status" -eq 0 ] || exit "$status"
+test -s "$image"
+test -s /usr/lib/modules/%{abi}/modules.dep
+test -s /boot/initramfs-%{abi}.img
+grubby --info="$image" | grep -q '^kernel='
+rm -f /var/lib/rpm-state/kvmnet-%{abi}
 
 # Defer selection until image and optional driver scriptlets have finished. The transaction can
 # then validate the complete module tree.
@@ -171,14 +221,21 @@ if [ "$1" -eq 0 ] && [ ! -L /etc/kvmnet ] && [ -f /etc/kvmnet/family ] &&
     rmdir /etc/kvmnet 2>/dev/null || :
 fi
 
-# Zero remaining instances means final erase. A reinstall must keep the entry and a running kernel
-# must never lose it.
+# Keep running and reinstalled images. Follow kernel-core's preun (rpm -qp --scripts):
+# request only Type #1 removal when supported. Rocky 9 advertises a space after the
+# option, Fedora and Rocky 10 use '='. Older kernel-install accepts just the ABI.
 # https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#Package_scripts
-# https://github.com/rhboot/grubby/blob/c01b0d5bb182bde35b464d14996acf354a3ada2e/grubby.8#L88-L92
+# https://man7.org/linux/man-pages/man8/kernel-install.8.html#OPTIONS
+# https://dl.rockylinux.org/pub/rocky/9/BaseOS/x86_64/os/Packages/k/kernel-core-5.14.0-741.38.1.el9_9.x86_64.rpm
+# https://mirrors.kernel.org/fedora/releases/44/Everything/x86_64/os/Packages/k/kernel-core-6.19.10-300.fc44.x86_64.rpm
 %preun -n kvmnet-image-%{abi}
 if [ "$1" -eq 0 ]; then
     [ "$(uname -r)" != "%{abi}" ] || exit 1
-    grubby --remove-kernel=/boot/vmlinuz-%{abi} || exit 1
+    set -- remove %{abi}
+    if kernel-install --help | grep -q -- '--entry-type[ =]'; then
+        set -- "$@" --entry-type type1
+    fi
+    kernel-install "$@" || exit $?
 fi
 
 # Refresh the affected module index on each driver or shared DRM change, including final removal
@@ -223,16 +280,21 @@ fi
 %dir /usr/share/kvmnet
 %config(noreplace) /etc/kernel/install.d/99-kvmnet.install
 
-# The image owns the generated initramfs. Exclude both optional driver trees, then separate the
-# shared drm.ko from AMD's subtree.
+# 20-grub.install removes all three boot files in preun (Fedora 44, lines 191-217).
+# Ship each once in /boot and allow that removal before RPM erases its payload. A missing
+# image must still fail our posttrans and selection checks. The generated files are ghosts.
+# https://rpm.org/docs/latest/manual/spec.html#missingok-since-rpm--414-in-standalone-form
+# https://mirrors.kernel.org/fedora/releases/44/Everything/x86_64/os/Packages/g/grub2-common-2.12-56.fc44.noarch.rpm
+# Exclude both optional driver trees, then separate the shared drm.ko from AMD's subtree.
 # https://rpm.org/docs/latest/manual/spec.html#ghost
 # https://rpm.org/docs/latest/manual/spec.html#files-section
 %files -n kvmnet-image-%{abi} -f depmod.list
 %defattr(-,root,root,-)
-/boot/vmlinuz-%{abi}
-/boot/config-%{abi}
-/boot/System.map-%{abi}
+%missingok /boot/vmlinuz-%{abi}
+%missingok /boot/config-%{abi}
+%missingok /boot/System.map-%{abi}
 %ghost /boot/initramfs-%{abi}.img
+%ghost /var/lib/rpm-state/kvmnet-%{abi}
 /usr/lib/modules/%{abi}
 %exclude /usr/lib/modules/%{abi}/updates
 %exclude /usr/lib/modules/%{abi}/kernel/drivers/gpu/drm
