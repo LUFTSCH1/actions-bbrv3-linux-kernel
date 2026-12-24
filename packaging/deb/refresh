@@ -7,16 +7,20 @@ exec </dev/null >&2
 # loader hooks have finished.
 # https://kernel-team.pages.debian.net/kernel-handbook/ch-update-hooks.html#s-kernel-hooks-loader
 case "$1" in *-luft-cloud-bbrv3-*) exit 0 ;; esac
-if [ -s /etc/kvmnet/selected ] && [ -x /usr/sbin/kvmnet ]; then
+# A restored GRUB default also names a specific ABI. Let configure refresh that default
+# after a vendor upgrade, even though restore removed the project selection.
+# https://www.gnu.org/software/grub/manual/grub/grub.html#default
+# https://github.com/rhboot/grub2/blob/grub-2.12/grub-core/normal/menu.c#L553-L560
+if [ -s /etc/kvmnet/family ] && [ -x /usr/sbin/kvmnet ]; then
     # The new distribution image is still half-configured here. Let its
     # remaining hooks (including zz-update-grub) finish first.
     # During a dpkg transaction defer selection without holding up the image. Outside dpkg there
-    # is no triggering package, so select directly.
+    # is no triggering package, so apply the same policy directly.
     # https://manpages.debian.org/trixie/dpkg/dpkg-trigger.1.en.html#OPTIONS
     # https://manpages.debian.org/trixie/dpkg-dev/deb-triggers.5.en.html#interest-noawait
     if [ -n "${DPKG_MAINTSCRIPT_PACKAGE:-}" ]; then
         dpkg-trigger --no-await kvmnet-select
     else
-        kvmnet select
+        kvmnet configure deb
     fi
 fi

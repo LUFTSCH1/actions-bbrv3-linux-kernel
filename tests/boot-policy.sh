@@ -341,7 +341,7 @@ EOF
     [ "$(cat trace)" = 'run configure apk' ] || die 'Missed first apk install'
     rm trace
     echo "$abi" > abi
-    touch family
+    echo deb > family
     sh apk-refresh post-commit
     cp abi selected
     sh apk-refresh post-commit
@@ -361,6 +361,11 @@ EOF
     sh deb-select configure
     sh deb-select triggered kvmnet-select
     sh rpm-refresh add vendor
+    # After restore only the recorded distribution remains. Neither invocation may force
+    # the project selection. The trigger must still run after zz-update-grub.
+    # https://kernel-team.pages.debian.net/kernel-handbook/ch-update-hooks.html#s-kernel-hooks-loader
+    rm selected
+    sh deb-refresh vendor
     unset DPKG_MAINTSCRIPT_PACKAGE
     sh deb-refresh vendor
     [ "$(cat trace)" = 'run configure apk
@@ -368,7 +373,8 @@ trigger --no-await kvmnet-select
 trigger --no-await kvmnet-select
 run configure deb
 run select
-run select' ] || die 'Unexpected trigger sequence'
+trigger --no-await kvmnet-select
+run configure deb' ] || die 'Unexpected trigger sequence'
 )
 
 # Model the old package index before unpack. Only an unchanged ordinary hook
@@ -549,6 +555,36 @@ if (original=custom; printf '%s\n' "$installed" | vendor_versions | newest); the
 [ "$(deb_flavour 6.12.57+deb13-cloud-amd64)" = cloud-amd64 ]
 [ "$(deb_flavour 6.8.0-55-generic)" = generic ]
 [ "$(deb_flavour 6.1.0-31-rt-amd64)" = unknown ]
+# The unsigned marker is part of the package name only. Keep the ABI used by uname and
+# vmlinuz, ignoring residual configuration, unconfigured images and other flavours.
+# https://sources.debian.org/src/linux/6.12.101-1/debian/templates/image-unsigned.control.in/#L1
+# https://documentation.ubuntu.com/kernel/how-to/develop-customise/build-kernel/#build-the-kernel
+# https://manpages.debian.org/trixie/dpkg/dpkg-query.1.en.html#OPTIONS
+(
+    mkdir "$tmp/deb"
+    cd "$tmp/deb"
+    export PATH="$PWD:$PATH"
+    cat > dpkg-query <<'EOF'
+#!/bin/sh
+echo 'installed linux-image-6.12.118+deb13-cloud-amd64-unsigned'
+echo 'installed linux-image-unsigned-6.8.0-55-generic'
+echo 'installed linux-image-6.12.119+deb13-arm64'
+echo 'config-files linux-image-6.12.119+deb13-cloud-amd64-unsigned'
+echo 'unpacked linux-image-unsigned-6.8.0-56-generic'
+echo 'installed linux-image-unsigned-6.8.0-56-generic-dbgsym'
+test ! -e failed
+EOF
+    chmod +x dpkg-query
+    images=$(kernels)
+    for original in 6.12.118+deb13-cloud-amd64 6.8.0-55-generic 6.12.119+deb13-arm64; do
+        [ "$(printf '%s\n' "$images" | vendor_versions)" = "$original" ] ||
+            die "Incorrect vendor ABI for $original"
+    done
+    # A failed query can still write records. Never select from a partial inventory.
+    # https://manpages.debian.org/trixie/dpkg/dpkg-query.1.en.html#EXIT_STATUS
+    touch failed
+    if kernels >/dev/null; then die 'Ignored dpkg-query failure'; fi
+)
 # The newest kernel-core candidate must match the local architecture.
 # https://rpm.org/docs/6.1.x/man/rpm.8#QUERY_OPTIONS
 family=rpm
@@ -582,7 +618,7 @@ modprobe() { ./modprobe "$@"; }
 modinfo() { ./modinfo "$@"; }
 EOF
 cp "$tmp/kvmnet" "$tmp/preflight"
-sed 's|^lib=/usr/lib/kvmnet$|lib=.|; s|^state=/etc/kvmnet$|state=.|
+sed 's|^lib=/usr/lib/kvmnet$|lib=.|; s|^state=/etc/kvmnet$|state=.|; s|/etc/grub.d/|./|g
     s|/usr/share/kvmnet/|./|g; s|/boot/|./boot/|g
     s|/etc/fstab|./fstab|g; s|/sys/firmware/|./firmware/|g; s|/proc/mounts|./mounts|g; s|/proc/vz|./vz|g
     s|/var/lib/dkms|./dkms-db|g; s|/\.dockerenv|./.dockerenv|g
@@ -771,6 +807,26 @@ EOF
         sh kvmnet restore
         sh kvmnet configure "$format"
         [ "$(cat menu-target)" = "$stock $stock" ] && [ ! -e selected ] || die 'Lost restore'
+        # Simulate replacing the restored image. A dangling GRUB default boots entry zero.
+        # Follow the new vendor ABI only while our generated override is still enabled.
+        # https://github.com/rhboot/grub2/blob/grub-2.12/grub-core/normal/menu.c#L553-L560
+        # https://www.debian.org/doc/debian-policy/ch-files.html#behavior
+        if [ "$format" = deb ]; then
+            updated=6.12.10-cloud-amd64
+            sed -i "s/$stock/$updated/" dpkg-query
+            echo '# Managed by kvmnet' > 09_kvmnet
+            sh kvmnet configure deb
+            [ "$(cat menu-target)" = "$stock $stock" ] || die 'Enabled a disabled GRUB hook'
+            chmod +x 09_kvmnet
+            sh kvmnet configure deb
+            [ "$(cat menu-target)" = "$updated $updated" ] && [ ! -e selected ] ||
+                die 'Left a stale GRUB default after restore'
+            sed -i "s/$updated/$stock/" dpkg-query
+            echo unmanaged > 09_kvmnet
+            sh kvmnet configure deb
+            [ "$(cat menu-target)" = "$updated $updated" ] || die 'Replaced a local GRUB hook'
+            rm 09_kvmnet
+        fi
         rm running
         sh kvmnet select
         cmp abi selected

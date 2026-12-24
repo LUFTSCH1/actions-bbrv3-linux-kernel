@@ -31,10 +31,18 @@ deb_flavour() {
 kernels() {
     case "$family" in
         deb)
-            dpkg-query -W -f='${db:Status-Status} ${Package}\n' 'linux-image-*' |
-                awk '$1=="installed" && $2 ~ /^linux-image-[0-9]+\.[0-9]/ {
-                    sub(/^linux-image-/, "", $2); print $2
-                }' ;;
+            # Debian puts -unsigned after the ABI, Ubuntu puts unsigned- before it.
+            # Remove only the packaging marker. deb_flavour still validates the complete ABI.
+            # https://sources.debian.org/src/linux/6.12.101-1/debian/templates/image-unsigned.control.in/#L1
+            # https://documentation.ubuntu.com/kernel/how-to/develop-customise/build-kernel/#build-the-kernel
+            # Check the query itself before filtering. A pipeline would report awk's exit status.
+            # https://manpages.debian.org/trixie/dpkg/dpkg-query.1.en.html#EXIT_STATUS
+            # https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#tag_19_09_02
+            packages=$(dpkg-query -W -f='${db:Status-Status} ${Package}\n' 'linux-image-*') || return 1
+            printf '%s\n' "$packages" | awk '$1=="installed" && sub(/^linux-image-/, "", $2) {
+                if (!sub(/^unsigned-/, "", $2)) sub(/-unsigned$/, "", $2)
+                if ($2 ~ /^[0-9]+\.[0-9]/) print $2
+            }' ;;
         rpm)
             rpm -q kernel-core --qf '%{VERSION}-%{RELEASE}.%{ARCH}\n' ;;
         apk)

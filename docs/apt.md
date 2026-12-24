@@ -56,7 +56,7 @@ apt-cache policy linux-luft-cloud-bbrv3
 
 `/etc/grub.d/09_kvmnet` 按菜单路径设置默认项，保留 [grub-reboot 的单次选择](https://manpages.debian.org/trixie/grub2-common/grub-reboot.8.en.html)。现有菜单和钩子符合要求时直接沿用。需要切换时，先在临时目录生成菜单，确认默认项和备用项均可定位后再替换。
 
-重启前确认 APT 已处理完触发器。若配置中断，排除错误后运行 `sudo dpkg --configure -a`，再用 `sudo kvmnet status` 核对 `selected`、`installed` 和 `fallback`。执行 `sudo kvmnet restore` 后，更新不会重新选择项目内核。
+重启前确认 APT 已处理完触发器。若配置中断，排除错误后运行 `sudo dpkg --configure -a`，再用 `sudo kvmnet status` 核对 `selected`、`installed` 和 `fallback`。执行 `sudo kvmnet restore` 后，只要项目生成的 GRUB 钩子仍启用，更新时就会把默认项指向同一变体的最新原厂内核。
 
 跟踪包的 `/etc/kernel/postinst.d/kvmnet` 由 dpkg 作为配置文件管理。本地改过此文件的系统升级时可能需要确认差异。镜像、驱动和跟踪包的来源与变更记录位于各自的 `/usr/share/doc/包名/` 目录。
 

@@ -91,7 +91,17 @@ else
     original=$(cat "$state/original")
     if [ "$action" = configure ]; then
         [ "$family" = "$2" ] || die 'Distribution mismatch'
-        [ -s "$state/selected" ] || exit 0
+        if [ ! -s "$state/selected" ]; then
+            # A restored Debian default names one vendor ABI. GRUB uses entry zero if that
+            # path disappears. Follow the original flavour while our override is active,
+            # leaving a pending first install or a disabled or replaced hook alone.
+            # https://github.com/rhboot/grub2/blob/grub-2.12/grub-core/normal/menu.c#L553-L560
+            # https://www.debian.org/doc/debian-policy/ch-files.html#behavior
+            hook=/etc/grub.d/09_kvmnet
+            [ "$family" = deb ] && [ ! -L "$hook" ] && [ -f "$hook" ] && [ -x "$hook" ] &&
+                grep -qxF '# Managed by kvmnet' "$hook" || exit 0
+            action=restore
+        fi
     fi
 fi
 # Map the current ABI to its boot filename and select a compatible distribution fallback before
@@ -192,6 +202,6 @@ case "$action" in
     restore)
         select_kernel "$fallback" "$fallback"
         rm -f "$state/selected"
-        echo "Reboot into $fallback before removing packages." ;;
+        if [ "$1" = restore ]; then echo "Reboot into $fallback before removing packages."; fi ;;
     *) die 'Usage: kvmnet [status|select|restore]' ;;
 esac
