@@ -220,7 +220,10 @@ select_kernel() {
             bls_entry "$2" || die "Invalid BLS fallback for $2"
             bls_entry "$1" || die "Invalid BLS entry for $1"
             grubby --set-default="/boot/vmlinuz-$1"
-            [ "$(grubby --default-kernel)" = "/boot/vmlinuz-$1" ] || die 'BLS default mismatch' ;;
+            # Failed readback must not commit the selection, even with expected stdout.
+            # https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#tag_19_09_01_03
+            current=$(grubby --default-kernel) || die 'Cannot read the BLS default'
+            [ "$current" = "/boot/vmlinuz-$1" ] || die 'BLS default mismatch' ;;
         apk)
             if [ -s /etc/update-extlinux.conf ] && command -v update-extlinux >/dev/null; then
                 extlinux_select "$1" "$2" /etc/update-extlinux.conf /boot/extlinux.conf

@@ -216,7 +216,8 @@ EOF
                 printf 'initrd="/boot/ucode.img /boot/initramfs-%s.img $tuned_initrd"\n' "$version" ;;
             --set-default=*) echo "${1#--set-default=}" > "$tmp/default" ;;
             --default-kernel)
-                if [ "$bad" = readback ]; then echo wrong; else cat "$tmp/default"; fi ;;
+                if [ "$bad" = readback ]; then echo wrong; else cat "$tmp/default"; fi
+                [ "$bad" != partial ] ;;
             *) exit 1 ;;
         esac
     }
@@ -226,8 +227,11 @@ EOF
         if (select_kernel "$abi" "$backup") 2>/dev/null; then die 'Accepted wrong BLS initrd'; fi
         [ "$(cat "$tmp/default")" = "/boot/vmlinuz-$backup" ]
     done
-    bad=readback
-    if (select_kernel "$abi" "$backup") 2>/dev/null; then die 'Ignored wrong BLS default'; fi
+    # A failed readback can return the expected path on stdout before failing.
+    # https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#tag_19_09_01_03
+    for bad in readback partial; do
+        if (select_kernel "$abi" "$backup") 2>/dev/null; then die 'Ignored invalid BLS default'; fi
+    done
     bad=
     select_kernel "$abi" "$backup"
     [ "$(cat "$tmp/default")" = "/boot/vmlinuz-$abi" ]
@@ -242,13 +246,17 @@ EOF
 (
     dir="$tmp/registration"
     mkdir -p "$dir/boot" "$dir/modules/$abi" "$dir/pending"
+    # Undo RPM's percent quoting and redirect every live boot or policy lookup.
+    # https://rpm.org/docs/6.1.x/man/rpm-macros.7#EXPANSION
     for stage in post posttrans preun; do
         sed -n "/^%$stage -n kvmnet-image-/,/^%/{
             /^%/d
             /^#/d
             s|%{abi}|$abi|g
+            s|%%|%|g
             s|uname -r|cat running|g
             s|/etc/machine-id|machine-id|g
+            s|/etc/kvmnet/selected|selected|g
             s|/boot/|boot/|g
             s|/var/lib/rpm-state|pending|g
             s|/usr/lib/modules/|modules/|g
@@ -264,16 +272,20 @@ EOF
     cat > grubby <<'EOF'
 #!/bin/sh
 case "$1" in
-    --default-kernel) cat default ;;
+    --default-kernel)
+        cat default && [ ! -e bad-default ] || exit 1
+        [ ! -e bad-promotion ] || grep -qx boot/stock default ;;
     --set-default=*) echo "${1#*=}" > default ;;
-    --info=*) echo "kernel=${1#*=}" ;;
+    --info=*)
+        if [ -e wrong-image ]; then echo 'kernel=boot/wrong'; else echo "kernel=${1#*=}"; fi
+        [ ! -e bad-info ] ;;
     *) exit 1 ;;
 esac
 EOF
     cat > grub2-editenv <<'EOF'
 #!/bin/sh
 case "$2" in
-    list) cat environment ;;
+    list) cat environment && [ ! -e bad-env ] ;;
     unset) [ "$3" = tmp_saved_entry ] && echo cleared > environment ;;
     *) exit 1 ;;
 esac
@@ -309,6 +321,16 @@ EOF
     rm fail
     echo unrelated > boot/initrd
     echo tmp_saved_entry=other > environment
+    # A failed reader can emit a plausible record. Neither a failed query nor a
+    # different image may release the pending marker before a successful retry.
+    # https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#EXIT_STATUS
+    # https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#tag_19_09_02_01
+    for fault in bad-promotion bad-env bad-info wrong-image; do
+        touch "$fault"
+        if sh posttrans; then die "Accepted $fault during registration"; fi
+        [ -e "pending/kvmnet-$abi" ] && grep -qx boot/stock default || die "Released $fault"
+        rm "$fault"
+    done
     sh posttrans
     [ ! -e "pending/kvmnet-$abi" ] && grep -qx tmp_saved_entry=other environment &&
         grep -qx unrelated boot/initrd && grep -qx boot/stock default ||
@@ -319,9 +341,24 @@ EOF
     # https://mirrors.kernel.org/fedora/releases/44/Everything/x86_64/os/Packages/k/kernel-core-6.19.10-300.fc44.x86_64.rpm
     echo "$abi" > running
     sh preun 1
-    sh preun 0 && die 'Removed the running kernel'
+    if sh preun 0 2>/dev/null; then die 'Removed the running kernel'; fi
     [ ! -e removal ]
+    # A failed tracker erase does not stop the image erase in the same transaction.
+    # Simulate a running vendor kernel with our image still selected for next boot.
+    # https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#EXIT_STATUS
+    rm running
+    if sh preun 0 2>/dev/null; then die 'Removed an unknown running kernel'; fi
+    echo "$abi" > selected
     echo stock > running
+    echo old > help
+    echo "boot/vmlinuz-$abi" > default
+    if sh preun 0 2>/dev/null; then die 'Removed the default after failed restore'; fi
+    echo boot/stock > default
+    touch bad-default
+    if sh preun 0; then die 'Ignored a failed default query'; fi
+    rm bad-default help selected
+    if sh preun 0 2>/dev/null; then die 'Ignored a failed kernel-install query'; fi
+    [ ! -e removal ] || die 'Called kernel-install remove before checking the default'
     for help in '--entry-type type1' '--entry-type=type1' old; do
         echo "$help" > help
         sh preun 0
@@ -512,6 +549,12 @@ EOF
     echo "/boot/vmlinuz-$abi" > default
     sh rpm 1
     [ -s etc/kvmnet/selected ] && [ ! -e trace ] || die 'Released the default on upgrade'
+    # An empty response does not establish a local override.
+    # https://github.com/rhboot/grubby/blob/c01b0d5bb182bde35b464d14996acf354a3ada2e/grubby.8#L175-L176
+    : > default
+    if sh rpm 0; then die 'Erased the tracker with no readable default'; fi
+    [ -s etc/kvmnet/selected ] && [ ! -e trace ] || die 'Dropped an unresolved default'
+    echo "/boot/vmlinuz-$abi" > default
     sh rpm 0
     [ "$(cat trace)" = restore ] && [ ! -e etc/kvmnet/selected ] || die 'Lost RPM fallback'
     rm trace

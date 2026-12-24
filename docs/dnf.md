@@ -97,7 +97,7 @@ modprobe -S "$abi" --show-depends sch_fq_pie
 
 首次安装时，RPM 在[各包解包前](https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#Package_scripts)检查本机的 DKMS 登记。仅安装工具不影响安装。发现登记或检查失败时停止安装该包。[同一事务中的其他包仍可能继续安装](https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#EXIT_STATUS)。
 
-镜像包在 [RPM 事务末尾](https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#Transaction_scripts) 调用 [kernel-install add](https://man7.org/linux/man-pages/man8/kernel-install.8.html#COMMANDS)。系统插件生成模块索引、initramfs 和 BLS 条目。镜像直接安装到 `/boot`，节省一份常驻副本。卸载时由 `kernel-install remove` 清理对应版本。
+镜像包在 [RPM 事务末尾](https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#Transaction_scripts) 调用 [kernel-install add](https://man7.org/linux/man-pages/man8/kernel-install.8.html#COMMANDS)。系统插件生成模块索引、initramfs 和 BLS 条目。镜像直接安装到 `/boot`，节省一份常驻副本。卸载时由 `kernel-install remove` 清理对应版本。镜像包拒绝移除正在运行或仍为默认项的内核。如果原厂备用内核损坏，先修复并确认能从它启动，再重试卸载。
 
 GRUB 插件会先于 RPM 删除 `vmlinuz`、`config` 和 `System.map`。这三个文件使用 [`%missingok`](https://rpm.org/docs/latest/manual/spec.html#missingok-since-rpm--414-in-standalone-form)，因此仅凭 `rpm -V` 无法判断它们是否缺失。重启前还要检查磁盘上的镜像和 initramfs。
 
