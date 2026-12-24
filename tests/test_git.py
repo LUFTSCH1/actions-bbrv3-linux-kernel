@@ -7,9 +7,11 @@ import re
 import tempfile
 import unittest
 from contextlib import chdir, redirect_stdout
+from email.message import Message
 from fnmatch import fnmatchcase
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from ci import release
 from ci.models import Checkout, Plan
@@ -157,13 +159,35 @@ class GitFormats(unittest.TestCase):
             patch("ci.release.last_release", return_value=None) as latest,
             patch("ci.release.read_json", return_value={"object": {"sha": commit}}) as read,
         ):
+            # A pre-existing tag can silently override --target. Check it on both
+            # sides of deployment and distinguish missing refs from API failures.
+            # https://docs.github.com/en/rest/releases/releases#create-a-release
+            # https://docs.github.com/en/rest/git/refs#get-a-reference
+            head: dict[str, object] = {"object": {"sha": commit}}
+            tag_url: str = f"https://api.github.com/repos/owner/repo/git/ref/tags/{inputs['tag']}"
+            missing: HTTPError = HTTPError(tag_url, 404, "missing", Message(), None)
+            self.addCleanup(missing.close)
+            read.side_effect = [head, missing]
             release.check_deployment()
-            read.assert_called_once_with(
+            self.assertTrue(missing.closed)
+            read.assert_any_call(
                 "https://api.github.com/repos/owner/repo/git/ref/heads/main",
                 Authorization="Bearer test",
             )
+            read.assert_called_with(tag_url, Authorization="Bearer test")
+            denied: HTTPError = HTTPError(tag_url, 403, "denied", Message(), None)
+            self.addCleanup(denied.close)
+            read.side_effect = [head, denied]
+            with self.assertRaises(HTTPError):
+                release.check_deployment()
+            for obj in (None, {"type": "commit", "sha": "a" * 64}, {"type": "tree", "sha": commit}):
+                read.side_effect = [head, {"object": obj}]
+                with self.subTest(obj=obj), self.assertRaisesRegex(ValueError, "Release tag"):
+                    release.check_deployment()
+            read.side_effect = [head, {"object": {"type": "commit", "sha": commit}}]
             latest.return_value = ("7.4.0", 99, inputs["identity"])
             release.check_deployment()
+            read.side_effect = None
             for linux, serial in (("7.4.0", 100), ("7.4.0", 101), ("7.4.1", 99)):
                 latest.return_value = (linux, serial, inputs["identity"])
                 with (
@@ -188,7 +212,8 @@ class GitFormats(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as tmp,
             chdir(tmp),
-            patch.dict(os.environ, GITHUB_REPOSITORY="owner/repo"),
+            patch.dict(os.environ, GITHUB_REPOSITORY="owner/repo", GH_TOKEN="test"),
+            patch("ci.release.read_json") as read,
             patch("ci.release.checkout", return_value=project),
             patch("ci.release.last_release", return_value=None) as latest,
             patch("ci.release.subprocess.run") as run,
@@ -216,7 +241,21 @@ class GitFormats(unittest.TestCase):
             self.assertIn("发布预览", preview.getvalue())
             run.assert_not_called()
             latest.assert_not_called()
+            read.assert_not_called()
+            # A tag can appear between Pages deployment and release creation. Resolve an
+            # annotated tag to its commit, including a conflicting target on a retry.
+            # https://docs.github.com/en/rest/commits/commits#get-a-commit
+            annotated: dict[str, object] = {"object": {"type": "tag", "sha": "a" * 64}}
+            read.side_effect = [annotated, {"sha": "b" * 64}]
+            with self.assertRaisesRegex(ValueError, "Release tag"):
+                release.main()
+            run.assert_not_called()
+            read.side_effect = [annotated, {"sha": project["commit"]}]
             release.main()
+            read.assert_called_with(
+                f"https://api.github.com/repos/owner/repo/commits/refs/tags/{inputs['tag']}",
+                Authorization="Bearer test",
+            )
             latest.return_value = (inputs["linux"], inputs["serial"] + 1, inputs["identity"])
             with self.assertRaisesRegex(ValueError, "Stale release plan"):
                 release.main()

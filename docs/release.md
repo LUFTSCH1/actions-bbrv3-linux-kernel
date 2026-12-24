@@ -114,7 +114,7 @@ gh variable set ENABLE_RELEASES --repo "$REPO" --body true
 
 [渲染程序](../ci/release.py)将文档链接固定到本次构建的提交，通过 [`gh release create --notes-file -`](https://cli.github.com/manual/gh_release_create#options) 发布。试跑和正式发布使用同一模板。保留正文末尾的两条 HTML 注释，供到期提醒和构建去重使用。
 
-部署前检查当前分支的最新提交是否仍与构建计划一致。部署和创建 Release 前分别读取最新正式版，拒绝较旧的 Linux 版本或未递增的修订号。`force=true` 也遵守这两条规则。
+部署前检查当前分支的最新提交是否仍与构建计划一致。部署和创建 Release 前分别读取最新正式版，拒绝较旧的 Linux 版本或未递增的修订号。`force=true` 也遵守这两条规则。若同名标签已存在，GitHub [会忽略指定的目标提交](https://docs.github.com/en/rest/releases/releases#create-a-release)。两个阶段都会核对该标签指向的提交，发现冲突即停止，保留原标签。
 
 [部署后检查](../ci/pages.py)通过 Pages 返回的 HTTPS 地址下载首页、对应源码及目录页、安装脚本、许可证、公钥、清单和签名、包管理索引及全部软件包。仅重试下载失败或内容不一致的文件。核对通过后创建 Release。
 

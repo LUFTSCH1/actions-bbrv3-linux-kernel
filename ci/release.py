@@ -6,10 +6,11 @@ import os
 import subprocess
 from pathlib import Path
 from string import Template
+from urllib.error import HTTPError
 from urllib.parse import quote
 
 from ci.metadata import read_json
-from ci.models import BuildPlan, Checkout, Plan, ReleaseManifest
+from ci.models import BuildPlan, Checkout, ReleaseManifest
 from ci.naming import ARCHES, FORMATS, homepage
 from ci.plan import PreviousRelease, checkout, last_release, version_key
 
@@ -63,12 +64,44 @@ def release_notes(plan: ReleaseManifest) -> str:
 # Recheck both monotonic fields before each public write, including a release-only retry.
 # https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs#re-running-failed-jobs-in-a-workflow
 # https://docs.github.com/en/rest/releases/releases#get-the-latest-release
-def require_newer(candidate: Plan) -> None:
-    previous: PreviousRelease | None = last_release(os.environ["GITHUB_REPOSITORY"])
+def check_publication(candidate: BuildPlan) -> None:
+    repo: str = os.environ["GITHUB_REPOSITORY"]
+    previous: PreviousRelease | None = last_release(repo)
     if previous:
         linux, serial, _ = previous
         if version_key(candidate["linux"]) < version_key(linux) or candidate["serial"] <= serial:
             raise ValueError("Stale release plan. Start a new workflow run.")
+
+    # GitHub ignores target_commitish when the tag already exists. Only a missing
+    # ref permits automatic tag creation. Never retarget a conflicting tag.
+    # https://docs.github.com/en/rest/releases/releases#create-a-release
+    # https://docs.github.com/en/rest/git/refs#get-a-reference
+    base: str = f"https://api.github.com/repos/{repo}"
+    tag: str = quote(candidate["tag"])
+    token: str = "Bearer " + os.environ["GH_TOKEN"]
+    try:
+        obj: object = read_json(f"{base}/git/ref/tags/{tag}", Authorization=token).get("object")
+    except HTTPError as error:
+        if error.code != 404:
+            raise
+        error.close()
+        return
+    # A lightweight tag points directly at a commit. For an annotated tag, resolve
+    # the fully qualified ref. GitHub can return 422 for the abbreviated tags/<name>
+    # even for an existing tag, for example git/git at v2.50.0.
+    # https://docs.github.com/en/rest/git/tags#about-git-tags
+    # https://docs.github.com/en/rest/commits/commits#get-a-commit
+    # https://api.github.com/repos/git/git/commits/refs/tags/v2.50.0
+    if isinstance(obj, dict):
+        if obj.get("type") == "commit" and obj.get("sha") == candidate["commit"]:
+            return
+        if obj.get("type") == "tag":
+            target: object = read_json(f"{base}/commits/refs/tags/{tag}", Authorization=token).get(
+                "sha"
+            )
+            if target == candidate["commit"]:
+                return
+    raise ValueError("Release tag does not resolve to the planned commit")
 
 
 # A full rerun keeps the original SHA even when it computes a new serial. Require the live
@@ -87,7 +120,7 @@ def check_deployment() -> None:
     ).get("object")
     if not isinstance(head, dict) or head.get("sha") != candidate["commit"]:
         raise ValueError("Release branch moved. Start a new workflow run.")
-    require_newer(candidate)
+    check_publication(candidate)
 
 
 # Bind the target tag to the checked-out, signed project revision and its Git format. A default
@@ -110,7 +143,7 @@ def main(*, preview: bool = False) -> None:
         print("**发布预览。试跑密钥仅供隔离测试。**\n")
         print(notes, end="")
         return
-    require_newer(plan)
+    check_publication(plan)
     subprocess.run(
         [
             "gh",
