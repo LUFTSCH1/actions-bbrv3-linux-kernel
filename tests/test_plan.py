@@ -1,11 +1,12 @@
 import os
 import unittest
 from email.message import Message
+from pathlib import Path
 from typing import Final
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
-from ci.kernel_org import valid_signer
+from ci.kernel_org import load_key, valid_signer
 from ci.llvm import SIGNERS as LLVM_SIGNERS
 from ci.models import PackageFormat, Plan
 from ci.naming import kernel_abi, package_version, release_id
@@ -210,6 +211,34 @@ class Planning(unittest.TestCase):
                 else:
                     with self.assertRaises(HTTPError):
                         last_release("owner/repo")
+
+    # A WKD lookup or file import can succeed without providing the requested key.
+    # The filename uses a long key ID, all checks and HKPS requests use the full fingerprint.
+    # https://korg.docs.kernel.org/pgpkeys.html#importing-keys
+    # https://www.gnupg.org/documentation/manuals/gnupg/Specify-a-User-ID.html
+    @patch("ci.kernel_org.subprocess.run")
+    def test_kernel_key_lookup_checks_each_source(self, run: Mock) -> None:
+        key: str = next(iter(SIGNERS))
+        name: str = f"{key[-16:]}.asc"
+        url: str = f"https://git.kernel.org/pub/scm/docs/kernel/pgpkeys.git/plain/keys/{name}"
+        for codes, success in (
+            ([0, 0], True),  # WKD
+            ([1, 0, 0, 0], True),  # developer keyring
+            ([0, 1, 0, 0, 1, 0, 0], True),  # only HKPS has the pinned key
+            ([1, 1, 0, 1], False),  # HKPS returns success but imports nothing
+        ):
+            with self.subTest(codes=codes):
+                run.reset_mock()
+                run.side_effect = [Mock(returncode=code) for code in codes]
+                self.assertEqual(load_key(["gpg"], Path("home"), key, SIGNERS[key]), success)
+                commands: list[list[str]] = [c.args[0] for c in run.call_args_list]
+                self.assertEqual(len(commands), len(codes))
+                self.assertEqual(commands[0][-2:], ["--locate-keys", f"{SIGNERS[key]}@kernel.org"])
+                self.assertEqual(commands[-1][-2:], ["--list-keys", key])
+                if len(commands) > 2:
+                    self.assertIn(url, next(c for c in commands if c[0] == "curl"))
+                if len(commands) > 4 or not success:
+                    self.assertEqual(commands[-2][-2:], ["--recv-keys", key])
 
     # Use the primary fingerprint in VALIDSIG when a signing subkey produced the signature.
     # https://github.com/gpg/gnupg/blob/a17cd7e9089bb4b89cb0edc5731778c4d1906a0f/doc/DETAILS#L537-L568

@@ -19,6 +19,46 @@ def valid_signer(status: str, signers: Mapping[str, str]) -> str:
     raise ValueError("Signature did not match a kernel.org release key")
 
 
+def load_key(gpg: list[str], home: Path, fingerprint: str, owner: str) -> bool:
+    # A successful lookup can leave the keyring empty or import another key for the
+    # same mailbox. Require the pinned fingerprint in the temporary keyring after
+    # each lookup. The archive signature still determines which primary key signed it.
+    # https://www.gnupg.org/documentation/manuals/gnupg/Specify-a-User-ID.html
+    # https://manpages.debian.org/trixie/gpg/gpg.1.en.html#list-keys
+    def imported(*args: str) -> bool:
+        if subprocess.run([*gpg, *args], stdout=subprocess.DEVNULL).returncode:
+            return False
+        lookup: list[str] = [*gpg, "--list-keys", fingerprint]
+        return subprocess.run(lookup, stdout=subprocess.DEVNULL).returncode == 0
+
+    # Prefer kernel.org's WKD, then its developer keyring. The long key ID names
+    # the .asc file only. Bound this optional HTTPS request to our metadata timeout.
+    # https://www.kernel.org/signature.html#using-the-web-key-directory
+    # https://korg.docs.kernel.org/pgpkeys.html#importing-keys
+    # https://curl.se/docs/manpage.html#--max-time
+    if imported("--auto-key-locate", "clear,wkd", "--locate-keys", f"{owner}@kernel.org"):
+        return True
+    name: str = f"{fingerprint[-16:]}.asc"
+    url: str = f"https://git.kernel.org/pub/scm/docs/kernel/pgpkeys.git/plain/keys/{name}"
+    path: str = str(home / name)
+    download: list[str] = [
+        "curl",
+        "-fsSL",
+        "--proto",
+        "=https",
+        "--max-time",
+        "20",
+        "-o",
+        path,
+        url,
+    ]
+    if subprocess.run(download).returncode == 0 and imported("--import", path):
+        return True
+    # Keep a separate HKPS source for networks where both kernel.org lookups fail.
+    # https://manpages.debian.org/trixie/gpg/gpg.1.en.html#recv-keys
+    return imported("--keyserver", "hkps://keyserver.ubuntu.com", "--recv-keys", fingerprint)
+
+
 def signed_tar(
     base: str, name: str, dest: Path, signers: Mapping[str, str], *, sha256: str | None = None
 ) -> str:
@@ -58,15 +98,14 @@ def signed_tar(
     # https://manpages.debian.org/trixie/gpg/gpg.1.en.html#Ephemeral_home_directories
     with tempfile.TemporaryDirectory() as home:
         gpg: list[str] = ["gpg", "--batch", "--homedir", home]
-        # WKD, then a fingerprint-specific fallback. Never trust a short key ID.
-        for key, owner in signers.items():
-            result: subprocess.CompletedProcess[bytes] = subprocess.run(
-                [*gpg, "--auto-key-locate", "clear,wkd", "--locate-keys", f"{owner}@kernel.org"]
-            )
-            if result.returncode or subprocess.run([*gpg, "--list-keys", key]).returncode:
-                subprocess.run(
-                    [*gpg, "--keyserver", "hkps://keyserver.ubuntu.com", "--recv-keys", key]
-                )
+        # Linux releases have several possible signers. Try all of them, but a
+        # missing unrelated key must not block a valid signature from another.
+        # https://www.kernel.org/signature.html#important-fingerprints
+        available: dict[str, str] = {
+            key: owner for key, owner in signers.items() if load_key(gpg, Path(home), key, owner)
+        }
+        if not available:
+            raise ValueError("Could not load any pinned kernel.org signing key")
         # Connect xz directly to gpg and check both exits. A decompression error must fail even if
         # the bytes already emitted happened to verify.
         # https://www.kernel.org/category/signatures.html#the-scripted-version
@@ -79,4 +118,4 @@ def signed_tar(
             )
             if stream.wait() != 0:
                 raise ValueError("Corrupt kernel.org archive")
-        return valid_signer(status, signers)
+        return valid_signer(status, available)

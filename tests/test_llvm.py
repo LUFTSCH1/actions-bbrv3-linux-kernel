@@ -179,6 +179,20 @@ class Toolchain(unittest.TestCase):
                 signed_tar(llvm.FILES, "llvm.tar", Path(tmp), llvm.SIGNERS, sha256="0" * 64)
             unpack.assert_not_called()
 
+    # An empty keyring cannot authenticate any archive. Reject it before starting
+    # the decompressor, even if the download itself succeeded.
+    # https://www.kernel.org/signature.html#using-gnupg-to-verify-kernel-signatures
+    def test_no_pinned_key_stops_before_decompression(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch("ci.kernel_org.subprocess.run"),
+            patch("ci.kernel_org.load_key", return_value=False),
+            patch("ci.kernel_org.subprocess.Popen") as unpack,
+        ):
+            with self.assertRaisesRegex(ValueError, "pinned kernel.org"):
+                signed_tar(llvm.FILES, "llvm.tar", Path(tmp), llvm.SIGNERS)
+            unpack.assert_not_called()
+
     # Vary compiler and linker identities separately. The release banner alone can be identical
     # across different source revisions.
     # https://github.com/torvalds/linux/blob/v7.4/Makefile#L744-L751
