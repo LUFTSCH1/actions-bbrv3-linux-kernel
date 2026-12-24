@@ -4,7 +4,7 @@
 
 ## 首次安装时提示 DKMS detected
 
-以下步骤适用于 Debian 和 Ubuntu。**先不要重启**。镜像包可能已经更新 GRUB，而跟踪包尚未记录启动策略。此时 `kvmnet restore` 还没有可用的原厂内核记录。用 root 检查当前状态，保留原厂内核和 [DKMS 模块](drivers.md#如何核对自己的机器)。
+以下步骤适用于 Debian 和 Ubuntu。**先不要重启**。镜像包可能已经更新 GRUB，而跟踪包尚未记录启动策略。此时 `kvmnet restore` 还没有可用的原厂内核记录。用 root 检查当前状态，保留原厂内核。
 
 ```sh
 uname -r
@@ -12,8 +12,13 @@ dpkg --audit
 dpkg-query -W -f='${db:Status-Abbrev} ${binary:Package}\n' luft-linux-bbrv3-server 'linux-image-*'
 ```
 
-- 如果在解包前中止，两个项目包都未装入，且 [`dpkg --audit`](https://manpages.debian.org/trixie/dpkg/dpkg.1.en.html#ACTIONS) 没有输出，无需卸载。
-- 如果跟踪包为 `iF`、项目镜像为 `ii`，且仍运行可启动的发行版内核，先[模拟移除](https://manpages.debian.org/trixie/apt/apt-get.8.en.html#OPTIONS)这次新增的两个包。已用项目内核启动时，先从控制台选择发行版内核。
+如果在解包前中止，两个项目包都未装入，且 [`dpkg --audit`](https://manpages.debian.org/trixie/dpkg/dpkg.1.en.html#ACTIONS) 没有输出，无需卸载。
+
+如果跟踪包为 `iF`、项目镜像为 `ii`，先确认正在运行发行版内核，再从以下两种方式中选一种。已用项目内核启动时，先从控制台选择发行版内核。
+
+### 保留 DKMS 模块
+
+仍需外部模块或无法确定其用途时，保留发行版内核和模块。[模拟移除](https://manpages.debian.org/trixie/apt/apt-get.8.en.html#OPTIONS)这次新增的两个项目包。
 
 ```sh
 abi=$(cat /usr/lib/kvmnet/abi) &&
@@ -29,6 +34,14 @@ apt-get check
 ```
 
 确认没有包管理错误，GRUB 默认项、内核和 initramfs 均对应发行版内核。不要为通过检查清空 `/var/lib/dkms`。
+
+### 继续安装项目内核
+
+仅当所有[已登记的模块](drivers.md#如何核对自己的机器)在当前和备用内核上都不再需要时，才考虑移除它们。检查启动配置和按需加载的任务，单看 `lsmod` 无法判断后续需求。
+
+对由 APT 管理的模块，先用 `apt-get -s remove 模块包名` 核对计划。确认只移除目标模块包、保留原厂内核和 DKMS 工具，再用 `apt-get remove 模块包名` 执行。APT 可能在同一事务中继续配置跟踪包。
+
+确认 `dkms status` 已无输出。如果跟踪包仍是 `iF`，执行 [`dpkg --configure luft-linux-bbrv3-server`](https://manpages.debian.org/trixie/dpkg/dpkg.1.en.html#ACTIONS)。确认 `dpkg --audit` 无输出、`apt-get check` 成功，再按[重启与验证](apt.md#重启与验证)核对两套启动项。
 
 ## 仍能登录
 
