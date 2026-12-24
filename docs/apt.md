@@ -8,7 +8,7 @@
 
 已配好项目签名源的系统可直接运行 `sudo apt-get update && sudo apt-get install linux-luft-cloud-bbrv3`。跟踪包会记录原厂内核变体并选择项目内核。
 
-首次配置软件源，请从可信的项目版本取得 [安装脚本](../setup/install.sh)。`BASE` 为 Pages 根地址，`PIN` 为维护者通过可信渠道发布的 `archive.asc` 文件 SHA-256。这个值有 64 位，和 OpenPGP 指纹不同。
+以下命令在可信版本的项目根目录执行。若使用[验签后的 Release 附件](signing.md#验证下载)，将 `setup/install.sh` 换为 `./install.sh`。`BASE` 为 Pages 根地址，`PIN` 为维护者通过可信渠道发布的 `archive.asc` 文件 SHA-256。这个值有 64 位，和 OpenPGP 指纹不同。
 
 ```sh
 sudo apt-get update

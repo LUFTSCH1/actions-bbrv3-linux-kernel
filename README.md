@@ -1,10 +1,12 @@
 # actions-bbrv3-linux-kernel
 
-`luft-cloud-bbrv3` 基于 Linux 最新稳定版和 Google TCP BBR v3，面向小型 KVM，DEB 和 RPM 另含常见独立服务器驱动。支持 amd64 和 arm64，提供签名的 APT、DNF 和 APK 仓库。
+`luft-cloud-bbrv3` 基于 Linux 最新稳定版和 Google TCP BBR v3，面向小型 KVM，DEB 和 RPM 另含常见独立服务器驱动。支持 amd64 和 arm64。未显式覆盖时，内核默认使用 BBR v3（`bbr`）和 `fq`。
 
 [模块与驱动取舍](docs/drivers.md) · [Debian 与 Ubuntu](docs/apt.md) · [Fedora 与 Rocky Linux](docs/dnf.md) · [Alpine Linux](docs/apk.md)
 
-首次安装用[安装脚本](setup/install.sh)注册软件源。之后由 APT、DNF 或 APK 更新 `linux-luft-cloud-bbrv3`，管理员安排重启。每版 [Release](https://github.com/LUFTSCH1/actions-bbrv3-linux-kernel/releases) 附最终配置和按包划分的模块清单。
+安装前先查看[正式发布](https://github.com/LUFTSCH1/actions-bbrv3-linux-kernel/releases)，核对目标版本的配置和模块清单。Actions 试跑包仅供隔离测试。
+
+首次安装时，[验签](docs/signing.md#验证下载)后按发行版指南运行[安装脚本](setup/install.sh)注册签名软件源。此后由 APT、DNF 或 APK 更新 `linux-luft-cloud-bbrv3`，管理员安排重启。
 
 [NVIDIA](docs/nvidia.md) 和 [AMD](docs/amdgpu.md) 显卡驱动仅供 DEB 和 RPM 用户选装。Alpine 轻量内核不包含这两类驱动。
 

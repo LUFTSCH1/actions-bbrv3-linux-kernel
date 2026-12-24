@@ -22,11 +22,36 @@ BASIS: re.Pattern[str] = re.compile(
 )
 
 
+# Check the simple ATX headings used in our Markdown guides. GitHub lowercases the text,
+# removes punctuation, converts spaces to hyphens and numbers duplicate anchors from one.
+# Ignore shell comments inside fenced examples.
+# https://docs.github.com/en/get-started/writing-on-github/getting-started-with-writing-and-formatting-on-github/basic-writing-and-formatting-syntax#section-links
+# https://spec.commonmark.org/0.31.2/#fenced-code-blocks
+def section_ids(text: str) -> set[str]:
+    headings: set[str] = set()
+    fenced: bool = False
+    for line in text.splitlines():
+        if line.startswith("```"):
+            fenced = not fenced
+        if fenced or not re.match(r"^#{1,6} +", line):
+            continue
+        title: str = line.lstrip("# ").rstrip().lower()
+        base: str = re.sub(r"[^\w -]", "", title).replace(" ", "-")
+        anchor: str = base
+        n: int = 0
+        while anchor in headings:
+            n += 1
+            anchor = f"{base}-{n}"
+        headings.add(anchor)
+    return headings
+
+
 class Repository(unittest.TestCase):
     # Compare bytes before newline translation. Relative links also have to work in a checkout
     # without a documentation renderer.
     # https://git-scm.com/docs/gitattributes.html#_checking_out_and_checking_in
     def test_text_and_relative_links(self) -> None:
+        sections: dict[Path, set[str]] = {}
         for path in project_files():
             with self.subTest(path=path):
                 text: str = path.read_bytes().decode("utf8")
@@ -34,9 +59,19 @@ class Repository(unittest.TestCase):
                 self.assertFalse(text.startswith("\ufeff"))
                 self.assertTrue(text.endswith("\n"))
                 if path.suffix == ".md":
-                    for link in re.findall(r"\]\(([^)# ]+)(?:#[^)]*)?\)", text):
-                        if "://" not in link:
-                            self.assertTrue((path.parent / link).is_file(), link)
+                    # Validate links relative to the document, including references to a
+                    # section of the current file. A renamed heading leaves the file intact.
+                    # https://docs.github.com/en/get-started/writing-on-github/getting-started-with-writing-and-formatting-on-github/basic-writing-and-formatting-syntax#relative-links
+                    for link in re.findall(r"\]\(([^) ]+)\)", text):
+                        if "://" in link:
+                            continue
+                        name, _, anchor = link.partition("#")
+                        target: Path = path.parent / name if name else path
+                        self.assertTrue(target.is_file(), link)
+                        if anchor and target.suffix == ".md":
+                            if target not in sections:
+                                sections[target] = section_ids(target.read_text(encoding="utf8"))
+                            self.assertIn(anchor, sections[target], link)
 
     # Check each maintained source format offline. JSON has no comment syntax, so its consumer
     # documents the contract. A moving branch would invalidate a line-specific reference.

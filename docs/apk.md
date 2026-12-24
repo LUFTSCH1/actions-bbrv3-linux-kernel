@@ -19,7 +19,7 @@
 
 已配好项目签名源的系统可直接运行 `apk add linux-luft-cloud-bbrv3@kvmnet`。软件包会记录原厂内核变体并选择项目内核。
 
-首次配置软件源，请从可信项目版本取得 [安装脚本](../setup/install.sh)。`BASE` 为 Pages 根地址。`PIN` 取维护者独立公布的 **kvmnet.ec.pub** 文件 SHA-256。APK v3 使用 ECDSA P-384 验证包和索引。下载 Release 附件时可在另一台机器上[同时验证传统签名与后量子签名](signing.md)。
+以下命令在可信版本的项目根目录执行。若使用[验签后的 Release 附件](signing.md#验证下载)，将 `setup/install.sh` 换为 `./install.sh`。`BASE` 为 Pages 根地址。`PIN` 取维护者独立公布的 **kvmnet.ec.pub** 文件 SHA-256。APK v3 使用 ECDSA P-384 验证包和索引。下载 Release 附件时可在另一台机器上[同时验证传统签名与后量子签名](signing.md)。
 
 ```sh
 apk add --no-cache ca-certificates curl
