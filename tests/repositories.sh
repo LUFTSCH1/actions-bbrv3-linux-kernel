@@ -8,13 +8,27 @@ set -eu
 site=$(cd site && pwd)
 abi=$(python3 -c 'import json; print(json.load(open("site/manifest.json"))["abi"])')
 driver=$(python3 -c 'import json; print(next(b["nvidia"]["version"] for b in json.load(open("site/manifest.json"))["builds"] if b["format"] == "deb"))')
-# Use the shipped key as the sole trust anchor for this source. Test both supported Debian-family
-# clients against the same suite.
+# Keep lookup separate from the loop. An assignment propagates the selector exit status to
+# set -e. Each loop splits only the fixed names and numeric branches emitted by clients.py.
+# Refresh the tags even on a warm daemon and log the installed clients for reproducibility.
+# https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#tag_19_09_01_03
+# https://docs.docker.com/reference/cli/docker/container/run/#pull
+# https://man7.org/linux/man-pages/man5/os-release.5.html#NOTES
+deb_images=$(python3 tests/clients.py deb)
+rpm_images=$(python3 tests/clients.py rpm)
+# Use the shipped key as the sole trust anchor for this source on both Debian suites and Ubuntu.
 # https://manpages.debian.org/trixie/apt/sources.list.5.en.html#THE_DEB_AND_DEB-SRC_TYPES:_OPTIONS
 # https://manpages.debian.org/trixie/apt/apt-secure.8.en.html#SIGNED_REPOSITORIES
-for image in debian:13 ubuntu:24.04; do
-    docker run --rm --network=none -v "$site:/srv:ro" -e ABI="$abi" -e DRIVER="$driver" "$image" sh -ec '
-        rm -f /etc/apt/sources.list.d/*.sources
+for image in $deb_images; do
+    docker run --rm --pull=always --network=none -v "$site:/srv:ro" \
+        -e ABI="$abi" -e DRIVER="$driver" "$image" sh -ec '
+        # APT reads both the main file and .list/.sources snippets. Drop all three forms only
+        # in this disposable client so an older image cannot try its distribution mirrors.
+        # https://manpages.debian.org/bookworm/apt/sources.list.5.en.html#SOURCES.LIST.D
+        # https://manpages.debian.org/bookworm/dpkg/dpkg-query.1.en.html#COMMANDS
+        grep -E "^(ID|VERSION_ID)=" /etc/os-release
+        dpkg-query -W apt dpkg
+        rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources
         # Exercise the deb822 source used by the installer. Enable both architectures in this
         # isolated multiarch client so a missing secondary index cannot pass unnoticed.
         # https://manpages.debian.org/trixie/apt/sources.list.5.en.html#DEB822-STYLE_FORMAT
@@ -54,9 +68,17 @@ done
 # https://dnf.readthedocs.io/en/latest/conf_ref.html#include-label
 filter=$(sed -n 's/^includepkgs=//p' "$site/install.sh")
 test -n "$filter"
-for image in fedora:44 rockylinux/rockylinux:9 rockylinux/rockylinux:10; do
-    docker run --rm --network=none -v "$site:/srv:ro" -e ABI="$abi" -e DRIVER="$driver" \
-        -e FILTER="$filter" "$image" sh -ec '
+for image in $rpm_images; do
+    docker run --rm --pull=always --network=none -v "$site:/srv:ro" \
+        -e ABI="$abi" -e DRIVER="$driver" -e FILTER="$filter" "$image" sh -ec '
+        # Exercise the same dnf command as install.sh. Fedora supplies it via DNF5 while Rocky
+        # may ship an older implementation, so record the actual provider and RPM version.
+        # https://fedoraproject.org/wiki/Changes/SwitchToDnf5#Detailed_Description
+        # https://dnf5.readthedocs.io/en/latest/dnf5.8.html#version-option-ref-label
+        # https://dnf.readthedocs.io/en/latest/command_ref.html#options
+        grep -E "^(ID|VERSION_ID)=" /etc/os-release
+        dnf --version
+        rpm --version
         rpmkeys --import /srv/keys/archive.asc
         mkdir -p /tmp/repos
         for arch in x86_64 aarch64; do

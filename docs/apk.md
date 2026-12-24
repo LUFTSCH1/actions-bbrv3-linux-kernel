@@ -1,6 +1,6 @@
 # Alpine Linux
 
-适用于 Alpine 3.23 起、使用 apk-tools 3 的 x86_64 与 aarch64 磁盘安装系统。CI 使用 Alpine 3.23 和 3.24 读取仓库。支持 Extlinux 或 GRUB 2。
+适用于 Alpine 3.23 起、使用 apk-tools 3 的 x86_64 与 aarch64 磁盘安装系统。支持 Extlinux 或 GRUB 2。CI 使用最近两个稳定分支[验证软件源](release.md#软件源测试范围)。
 
 每台机器最多 8 个逻辑 CPU。模块用 gzip 压缩。两种架构都保留[内核加密加速](kernel.md#网络与加密)，CPU 特性由宿主机决定。依赖 RAID 或特定网卡的机器请先核对[模块与驱动取舍](drivers.md)。
 

@@ -3,15 +3,24 @@
 set -eu
 abi=${1:?expected Alpine kernel release}
 site=$(cd site && pwd)
-# Run each client against the same read-only v3 repository without network fallback. Mount only
-# its APK public key.
+# Resolve clients next to this script, even when the native packaging test runs in a temporary
+# repository. A separate assignment propagates lookup failures before entering the loop.
+# https://pubs.opengroup.org/onlinepubs/9799919799/utilities/dirname.html
+# https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#tag_19_09_01_03
+images=$(python3 "$(dirname "$0")/clients.py" apk)
+# Pull each current branch before testing against the same read-only v3 repository without
+# network fallback. Mount only its APK public key and record the actual client version.
+# https://docs.docker.com/reference/cli/docker/container/run/#pull
+# https://man7.org/linux/man-pages/man5/os-release.5.html#NOTES
 # https://docs.docker.com/reference/cli/docker/container/run/#network
 # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-repositories.5.scd#L82-L89
-for image in alpine:3.23 alpine:3.24; do
-    docker run --rm --network=none -e ABI="$abi" \
+for image in $images; do
+    docker run --rm --pull=always --network=none -e ABI="$abi" \
         -v "$site/LICENSE:/project-license:ro" \
         -v "$site/apk:/repo:ro" -v "$site/keys/kvmnet.ec.pub:/public/kvmnet.ec.pub:ro" \
         "$image" sh -ec '
+        grep -E "^(ID|VERSION_ID)=" /etc/os-release
+        apk --version
         echo "v3 /repo" > /tmp/repositories
         echo "v3 @kvmnet /repo" > /tmp/tagged
         mkdir /empty

@@ -16,9 +16,23 @@ git rev-parse --show-object-format
 2. 打开 **Actions → Kernel release → Run workflow**，选择 `main`，关闭 `publish` 和 `force`。测试修复时需新建运行，**Re-run jobs** 会沿用原提交。试跑会验签源码、移植补丁、完成六组原生编译和 QEMU 启动检查，再用临时密钥签名并测试五个发行版的软件源。无需配置生产密钥和 Pages，也不会创建 Release。
 3. 在签名任务的 Summary 中查看 Release 正文预览。在 Actions 制品中查看各组的 `boot.log`、`kernel.config`、`modules.txt` 和 `result.json`。amd64 另有 `boot-qemu64.log`。`trial-report` 提供六份模块清单和最终配置、临时公钥、签名清单、校验和、项目许可证和对应提交的 `project-source.tar.gz`。六个构建任务上传的是签名前的包，签名后的 RPM 和 APK 校验值会变化。可用 `builds[].unsigned_sha256` 核对签名前的制品。制品保留 1 天。请勿在服务器上信任试跑密钥。
 
+## 软件源测试范围
+
+**Checks** 和 **Kernel release** 共用[选版规则](../tests/clients.py)和[仓库测试](../tests/repositories.sh)。每个客户端都在断网容器中检查 x86_64 和 aarch64 两套索引、签名、软件包和依赖。运行日志记录镜像摘要、系统版本和包管理器版本。
+
+| 发行版 | 测试版本 |
+| --- | --- |
+| [Fedora](https://hub.docker.com/_/fedora#user-content-fedora) | 最新稳定版，使用发行版默认的 `dnf` |
+| [Rocky Linux](https://docs.rockylinux.org/releases/#current-supported-releases) | 最近两个主版本，各取该主版本的滚动镜像 |
+| [Debian](https://www.debian.org/releases/) | `stable` 和 `oldstable` |
+| [Alpine](https://alpinelinux.org/releases/) | 最近两个稳定分支，按 `主版本.次版本` 选取 |
+| Ubuntu | 24.04 LTS |
+
+测试版本随官方镜像更新。APK 继续用 [Alpine 3.23](https://alpinelinux.org/posts/alpine-3.23.0-released/#apk-tools-v3) 打包和签名。
+
 ## 首发前的安装验证
 
-QEMU 直接加载内核和测试用 initramfs，在来宾里运行最小 OCI 容器。[仓库测试](../tests/repositories.sh)在 Debian 13、Ubuntu 24.04、Fedora 44、Rocky Linux 9 和 10、Alpine 3.23 和 3.24 中检查签名、索引和软件包。实际引导菜单、安装钩子和[容器引擎](kernel.md#docker-与-podman)仍需在目标系统上验证。
+QEMU 直接加载内核和测试用 initramfs，在来宾里运行最小 OCI 容器。实际引导菜单、安装钩子和[容器引擎](kernel.md#docker-与-podman)仍需在目标系统上验证。
 
 1. 在 `main` 上手动试跑，关闭 `publish`，开启 `trial_repository`。下载同一次运行的 `trial-repository` 和 `trial-report`。完整测试源只保留一天，默认不上传。
 2. 按[试跑验签说明](signing.md)核对报告。将 `trial-repository` 解压到隔离的 HTTPS 站点，根目录应直接包含 `apt/`、`rpm/`、`apk/`、`keys/` 和 `source/`。测试机使用该站点作为 `BASE`，从已核对的报告取得 `archive.asc` 或 `kvmnet.ec.pub` 的 SHA-256 作为 `PIN`。每次试跑都会生成新密钥，禁止将测试公钥用作生产信任根。
