@@ -90,8 +90,19 @@ fi
 # https://manpages.debian.org/trixie/dkms/dkms.8.en.html#DESCRIPTION
 # https://docs.kernel.org/kbuild/modules.html#how-to-build-external-modules
 [ ! -e /.dockerenv ] && [ ! -d /proc/vz ] || die 'Guest does not own the kernel'
-[ -z "$(find /var/lib/dkms -name dkms.conf -print 2>/dev/null || :)" ] || die 'DKMS detected'
-if command -v dkms >/dev/null && [ -n "$(dkms status)" ]; then die 'DKMS detected'; fi
+# A failed query can produce the same empty output as an empty registry. A standalone
+# assignment preserves its exit status. Machines without DKMS need neither probe.
+# https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#tag_19_09_01_03
+# https://man7.org/linux/man-pages/man1/find.1p.html#EXIT_STATUS
+# https://manpages.debian.org/trixie/dkms/dkms.8.en.html#ACTIONS
+if [ -d /var/lib/dkms ]; then
+    dkms_files=$(find /var/lib/dkms -name dkms.conf -print) || die 'Cannot inspect DKMS registrations'
+    [ -z "$dkms_files" ] || die 'DKMS detected'
+fi
+if command -v dkms >/dev/null; then
+    dkms_modules=$(dkms status) || die 'Cannot inspect DKMS status'
+    [ -z "$dkms_modules" ] || die 'DKMS detected'
+fi
 # Check the live mount table for a separate boot volume before writing boot files and use the
 # mounted root type for the support check.
 # https://man7.org/linux/man-pages/man5/fstab.5.html#DESCRIPTION

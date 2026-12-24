@@ -82,6 +82,8 @@ GPU 模块不随普通安装下载。KFD 编入 `amdgpu.ko`。仅安装 NVIDIA �
 
 **安装前**，用 `lspci -nnk`、`lsblk -f`、`findmnt /` 和 `ethtool -i 网卡名` 查明设备与驱动。上表列出常见选择。具体版本请查看 Release 中与包格式、架构对应的最终配置和模块清单，例如 `deb-x86_64-kernel.config` 和 `deb-x86_64-modules.txt`。清单以制表符分隔归属和相对路径。`builtin` 来自 Kbuild 的 `modules.builtin`，`image` 是基础包内的模块，`drm`、`nvidia`、`amdgpu` 分别对应三个选装包。编译进内核的其他功能以最终配置为准。
 
+若安装脚本或首次启动项配置报告 `Cannot inspect DKMS`，先检查 `dkms status` 和 `/var/lib/dkms` 的访问错误。确认命令成功且没有已登记的模块后再重试。项目不提供 DKMS 所需的内核构建目录。
+
 **安装后、重启前**，读取目标内核的 ABI。`uname -r` 此时仍指向正在运行的内核。以下示例核对磁盘、网卡和加密支持。
 
 ```sh

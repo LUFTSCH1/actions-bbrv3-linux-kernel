@@ -600,7 +600,6 @@ sed 's|/boot/|./boot/|g; s|/lib/modules/|./modules/|g' setup/lib/boot.sh > "$tmp
     cd "$tmp"
     export PATH="$tmp:$PATH"
     echo apk > family
-    echo "$original" > original
     echo "$abi-kvmnet" > abi
 
     printf '%s\n' '#!/bin/sh' 'exit 0' > dkms
@@ -635,6 +634,26 @@ EOF
     echo initrd > boot/initramfs-lts
     mv family saved-family
     echo 6.18.2-0-lts > abi
+    # An empty successful DKMS status is normal. Empty output from a failed probe must
+    # stop the standalone installer before curl and native first setup before menu changes.
+    # https://manpages.debian.org/trixie/dkms/dkms.8.en.html#ACTIONS
+    # https://man7.org/linux/man-pages/man1/find.1p.html#EXIT_STATUS
+    mkdir dkms-db
+    mv dkms dkms-ok
+    for probe in dkms find; do
+        printf '%s\n' '#!/bin/sh' 'exit 2' > "$probe"
+        chmod +x "$probe"
+        if sh preflight https://repo.invalid "$(printf '%064d' 0)" 2>error; then
+            die "Installer ignored failed $probe"
+        fi
+        grep -Fq 'Cannot inspect DKMS' error || die "Installer continued after failed $probe"
+        if sh kvmnet configure apk 2>error; then die "Boot policy ignored failed $probe"; fi
+        grep -Fq 'Cannot inspect DKMS' error || die "Boot policy continued after failed $probe"
+        [ ! -e family ] && [ ! -e selected ] || die 'Recorded policy after failed DKMS probe'
+        rm "$probe"
+        if [ "$probe" = dkms ]; then mv dkms-ok dkms; fi
+    done
+    rmdir dkms-db
     preflight
     echo "$original" > abi
     if preflight 2>/dev/null; then die 'Accepted the wrong Alpine flavour'; fi
@@ -644,6 +663,7 @@ EOF
     echo initrd > boot/initramfs-virt
     preflight
     mv saved-family family
+    echo "$original" > original
     echo 6.18.2-0-lts > abi
     : > boot/initramfs-virt
     if preflight 2>/dev/null; then die 'Switched the recorded fallback to lts'; fi
