@@ -634,6 +634,13 @@ modprobe() { ./modprobe "$@"; }
 modinfo() { ./modinfo "$@"; }
 EOF
 cp "$tmp/kvmnet" "$tmp/preflight"
+# Run the Debian preinst check against the same simulated boot and DKMS state as
+# the later trigger. No real /boot or DKMS registration may affect the fixture.
+# https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-unpackphase
+cp "$tmp/kvmnet" "$tmp/deb-preinst"
+sed 's|/etc/kvmnet/|./|g; s|/boot/|./boot/|g; s|/proc/vz|./vz|g
+    s|/var/lib/dkms|./dkms-db|g; s|/\.dockerenv|./.dockerenv|g' \
+    packaging/deb/check-dkms >> "$tmp/deb-preinst"
 sed 's|^lib=/usr/lib/kvmnet$|lib=.|; s|^state=/etc/kvmnet$|state=.|; s|/etc/grub.d/|./|g
     s|/usr/share/kvmnet/|./|g; s|/boot/|./boot/|g
     s|/etc/fstab|./fstab|g; s|/sys/firmware/|./firmware/|g; s|/proc/mounts|./mounts|g; s|/proc/vz|./vz|g
@@ -691,6 +698,7 @@ EOF
     # https://manpages.debian.org/trixie/dkms/dkms.8.en.html#ACTIONS
     # https://man7.org/linux/man-pages/man1/find.1p.html#EXIT_STATUS
     mkdir dkms-db
+    echo image > boot/vmlinuz-6.18.2-0-lts
     mv dkms dkms-ok
     for probe in dkms find; do
         printf '%s\n' '#!/bin/sh' 'exit 2' > "$probe"
@@ -699,12 +707,37 @@ EOF
             die "Installer ignored failed $probe"
         fi
         grep -Fq 'Cannot inspect DKMS' error || die "Installer continued after failed $probe"
+        if sh deb-preinst install 2>error; then die "Debian preinst ignored failed $probe"; fi
+        grep -Fq 'Cannot inspect DKMS' error || die "Debian preinst continued after failed $probe"
         if sh kvmnet configure apk 2>error; then die "Boot policy ignored failed $probe"; fi
         grep -Fq 'Cannot inspect DKMS' error || die "Boot policy continued after failed $probe"
         [ ! -e family ] && [ ! -e selected ] || die 'Recorded policy after failed DKMS probe'
         rm "$probe"
         if [ "$probe" = dkms ]; then mv dkms-ok dkms; fi
     done
+    # A source can be registered without a built module or a regular dkms.conf in
+    # the registry. The presence of the DKMS executable alone must not block install.
+    # https://manpages.debian.org/trixie/dkms/dkms.8.en.html#ACTIONS
+    sh deb-preinst install
+    touch dkms-db/dkms.conf
+    if sh deb-preinst install 2>error; then die 'Debian preinst missed a DKMS config'; fi
+    grep -Fq dkms-db/dkms.conf error || die 'Missing DKMS configuration path'
+    rm dkms-db/dkms.conf
+    printf '%s\n' '#!/bin/sh' 'echo "example/1: added"' > dkms
+    if sh deb-preinst install 2>error; then die 'Debian preinst missed a registered source'; fi
+    grep -Fq 'example/1: added' error || die 'Missing DKMS module status'
+    # A new image package can be an install on a host with a recorded selection or
+    # an intentional restore. Both must retain the existing upgrade behaviour.
+    # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#summary-of-ways-maintainer-scripts-are-called
+    sh deb-preinst upgrade 1 2
+    echo deb > family
+    sh deb-preinst install
+    rm family
+    touch .dockerenv
+    sh deb-preinst install
+    rm .dockerenv boot/vmlinuz-6.18.2-0-lts
+    sh deb-preinst install
+    printf '%s\n' '#!/bin/sh' 'exit 0' > dkms
     rmdir dkms-db
     preflight
     echo "$original" > abi

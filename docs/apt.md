@@ -2,7 +2,9 @@
 
 ## 仓库安装
 
-适用于 amd64 和 arm64，使用 GRUB 2 和 initramfs-tools。首次安装前从发行版内核启动，确认控制台能选择备用内核，已关闭 Secure Boot，且不依赖 DKMS。[检查驱动与空间](#系统要求)
+适用于 amd64 和 arm64，使用 GRUB 2 和 initramfs-tools。首次安装前从发行版内核启动，确认 Secure Boot 已关闭且控制台能选择备用内核。[检查驱动与空间](#系统要求)
+
+首次安装要求 [DKMS 登记为空](drivers.md#如何核对自己的机器)。如果已经遇到 `DKMS detected`，先[检查安装状态](recovery.md#首次安装时提示-dkms-detected)。
 
 以 root 身份执行以下命令。提示输入 `archive.asc SHA-256` 时，粘贴[公钥页](https://luftsch1.github.io/linux-kernel-bbrv3-server/#signing-keys)上 `archive.asc` 的 **文件 SHA-256**（64 位十六进制）。[首次信任](signing.md#首次信任)
 
@@ -10,6 +12,13 @@
 (
 set -eu
 umask 022
+if command -v dkms >/dev/null; then
+    modules=$(dkms status)
+    if [ -n "$modules" ]; then
+        printf 'DKMS detected. Keep the distribution kernel.\n%s\n' "$modules" >&2
+        exit 1
+    fi
+fi
 BASE=https://luftsch1.github.io/linux-kernel-bbrv3-server
 apt-get update --error-on=any
 apt-get install ca-certificates curl
@@ -73,6 +82,8 @@ apt-get upgrade --with-new-pkgs
 Debian 和 Ubuntu 都使用本项目的 `stable/main`。[deb822](https://manpages.debian.org/trixie/apt/sources.list.5.en.html#DEB822-STYLE_FORMAT) 中的 [`Signed-By`](https://manpages.debian.org/trixie/apt/apt-secure.8.en.html#USER_CONFIGURATION) 将公钥限定在这个源。运行 `apt-cache policy luft-linux-bbrv3-server` 可核对候选版本与来源。[`--error-on=any` 和 `--no-remove`](https://manpages.debian.org/trixie/apt/apt-get.8.en.html#OPTIONS) 分别在索引更新失败和安装需要移除其他包时中止操作。
 
 ## 启动钩子与包信息
+
+在能找到当前启动镜像、尚无项目启动策略的主机上，DEB 在 [解包前](https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-unpackphase)检查 DKMS。发现登记记录时，中止安装并保留原启动项。仅安装 `dkms` 工具不影响安装。
 
 镜像包按 [Debian 内核手册](https://kernel-team.pages.debian.net/kernel-handbook/ch-update-hooks.html#s-kernel-hooks) 调用系统钩子。Debian 13 由 [linux-run-hooks](https://manpages.debian.org/trixie/linux-base/linux-run-hooks.1.en.html#DESCRIPTION) 处理 `/etc/kernel` 和 `/usr/share/kernel`。缺少该工具时，按 [Ubuntu 24.04 的单目录接口](https://manpages.ubuntu.com/manpages/noble/man8/run-parts.8.html#synopsis) 调用 `/etc/kernel` 下对应阶段的钩子。
 

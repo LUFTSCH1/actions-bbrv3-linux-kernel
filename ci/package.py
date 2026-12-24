@@ -155,6 +155,9 @@ def debian(root: Path, meta: Path, dest: Path, plan: Plan, arch: str) -> None:
     amd, amd_tracking = gpu_payload(root, "deb", abi, "amdgpu")
     drm: str = f"linux-drm-{abi}"
     gpu_deps: str = f"{image} (= {version}), {drm} (= {version}), kmod"
+    # Preinst must be self-contained: the new tracker and its helpers are not available yet.
+    # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#summary-of-ways-maintainer-scripts-are-called
+    guard: str = Path("packaging/deb/check-dkms").read_text()
     for path, name, depends, description in (
         # linux-base supplies linux-update-symlinks for configuration and removal.
         # https://manpages.debian.org/trixie/linux-base/linux-update-symlinks.1.en.html#DESCRIPTION
@@ -217,6 +220,17 @@ def debian(root: Path, meta: Path, dest: Path, plan: Plan, arch: str) -> None:
             # paths independent of the files and dependencies of the removed tracker.
             # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-removedetails
             install("packaging/deb/postrm", scripts / "postrm", 0o755)
+        # dpkg continues to unpack other archives after one preinst fails. Depends only
+        # orders configuration, so guard every member of a first install, including optional
+        # modules. Keep the image hook and tracker migration after the shared check.
+        # https://manpages.debian.org/trixie/dpkg/dpkg.1.en.html#abort
+        # https://www.debian.org/doc/debian-policy/ch-relationships.html#binary-dependencies-depends-recommends-suggests-enhances-pre-depends
+        preinst: Path = scripts / "preinst"
+        body: str = ""
+        if preinst.exists():
+            body = "\n" + preinst.read_text().removeprefix("#!/bin/sh\n")
+        preinst.write_text(guard + body, newline="\n")
+        preinst.chmod(0o755)
         # Set archive ownership without root and choose xz level 6 for supported dpkg readers. All
         # payload files here are root-owned.
         # https://manpages.debian.org/trixie/dpkg/dpkg-deb.1.en.html#OPTIONS

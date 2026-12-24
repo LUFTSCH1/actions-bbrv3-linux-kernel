@@ -2,6 +2,34 @@
 
 首次切换前保留服务商 VNC、串行控制台或救援系统。记录原厂内核版本、启动项和磁盘布局。脚本不会重启机器，也没有引导失败次数计数器。软件包只负责安装、引导和卸载。更新与旧版本清理由系统包管理器处理。
 
+## 首次安装时提示 DKMS detected
+
+以下步骤适用于 Debian 和 Ubuntu。**先不要重启**。镜像包可能已经更新 GRUB，而跟踪包尚未记录启动策略。此时 `kvmnet restore` 还没有可用的原厂内核记录。用 root 检查当前状态，保留原厂内核和 [DKMS 模块](drivers.md#如何核对自己的机器)。
+
+```sh
+uname -r
+dpkg --audit
+dpkg-query -W -f='${db:Status-Abbrev} ${binary:Package}\n' luft-linux-bbrv3-server 'linux-image-*'
+```
+
+- 如果在解包前中止，两个项目包都未装入，且 [`dpkg --audit`](https://manpages.debian.org/trixie/dpkg/dpkg.1.en.html#ACTIONS) 没有输出，无需卸载。
+- 如果跟踪包为 `iF`、项目镜像为 `ii`，且仍运行可启动的发行版内核，先[模拟移除](https://manpages.debian.org/trixie/apt/apt-get.8.en.html#OPTIONS)这次新增的两个包。已用项目内核启动时，先从控制台选择发行版内核。
+
+```sh
+abi=$(cat /usr/lib/kvmnet/abi) &&
+apt-get -s purge luft-linux-bbrv3-server "linux-image-$abi"
+```
+
+确认 `abi` 是本次安装的项目版本，清单只移除这两个包，再在同一终端执行。若还涉及其他包，先停止并核对依赖。
+
+```sh
+apt-get purge luft-linux-bbrv3-server "linux-image-${abi:?}" &&
+dpkg --audit &&
+apt-get check
+```
+
+确认没有包管理错误，GRUB 默认项、内核和 initramfs 均对应发行版内核。不要为通过检查清空 `/var/lib/dkms`。
+
 ## 仍能登录
 
 ```sh

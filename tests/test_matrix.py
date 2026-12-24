@@ -778,10 +778,21 @@ class DebianPackageTests(unittest.TestCase):
                 {file.name for file in base.glob("*.deb")},
                 set(package_files(PLAN, "deb", native_arch())),
             )
+            # Inspect the actual control archive of every package. dpkg can keep unpacking
+            # independent archives after the image's preinst has rejected the transaction.
+            # https://manpages.debian.org/trixie/dpkg/dpkg-deb.1.en.html#OPTIONS
+            # https://manpages.debian.org/trixie/dpkg/dpkg.1.en.html#abort
+            guard: bytes = Path("packaging/deb/check-dkms").read_bytes()
             for file in base.glob("*.deb"):
                 name: str = file.name.split("_", 1)[0]
                 data: Path = base / name
                 subprocess.run(["dpkg-deb", "-x", file, data], check=True)
+                scripts: Path = base / f"{name}.control"
+                subprocess.run(["dpkg-deb", "-e", file, scripts], check=True)
+                preinst: Path = scripts / "preinst"
+                self.assertTrue(os.access(preinst, os.X_OK))
+                self.assertTrue(preinst.read_bytes().startswith(guard))
+                subprocess.run(["sh", "-n", preinst], check=True)
                 doc: Path = data / f"usr/share/doc/{name}"
                 copyright_text: bytes = (doc / "copyright").read_bytes()
                 self.assertIn(licenses.PROJECT.read_bytes(), copyright_text)
@@ -888,7 +899,10 @@ class DebianPackageTests(unittest.TestCase):
             for stage in ("preinst", "postrm"):
                 script: Path = base / "meta-control" / stage
                 self.assertTrue(os.access(script, os.X_OK))
-                self.assertEqual(script.read_bytes(), (Path("packaging/deb") / stage).read_bytes())
+                expected: bytes = (Path("packaging/deb") / stage).read_bytes()
+                if stage == "preinst":
+                    expected = guard + b"\n" + expected.removeprefix(b"#!/bin/sh\n")
+                self.assertEqual(script.read_bytes(), expected)
             kernel: Path = next(base.glob(f"{image}_*_{arch}.deb"))
             # Image configuration needs linux-base even on systems without linux-run-hooks.
             # https://manpages.debian.org/trixie/linux-base/linux-update-symlinks.1.en.html#DESCRIPTION

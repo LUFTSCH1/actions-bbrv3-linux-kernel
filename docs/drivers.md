@@ -84,7 +84,10 @@ GPU 模块不随普通安装下载。KFD 编入 `amdgpu.ko`。仅安装 NVIDIA �
 
 清单以制表符分隔归属和相对路径。`builtin` 来自 Kbuild 的 `modules.builtin`，`image` 是基础包内的模块，`drm`、`nvidia`、`amdgpu` 分别对应三个选装包。编译进内核的其他功能以最终配置为准。
 
-若安装脚本或首次启动项配置报告 `Cannot inspect DKMS`，先检查 `dkms status` 和 `/var/lib/dkms` 的访问错误。确认命令成功且没有已登记的模块后再重试。项目不提供 DKMS 所需的内核构建目录。
+项目不提供[外部模块构建目录](https://docs.kernel.org/kbuild/modules.html#how-to-build-external-modules)。首次安装要求 [`dkms status`](https://manpages.debian.org/trixie/dkms/dkms.8.en.html#ACTIONS) 没有输出，且 `/var/lib/dkms` 中没有 `dkms.conf`。仅安装 DKMS 工具且没有登记模块时，可以继续。
+
+- `DKMS detected` 表示发现登记记录。即使模块尚未加载或只为原厂内核编译，也要先确认其用途。仍需这些模块时保留发行版内核。[处理 APT 首次安装中断](recovery.md#首次安装时提示-dkms-detected)
+- `Cannot inspect DKMS` 表示查询失败。检查 `dkms status` 的报错和 `/var/lib/dkms` 的访问权限。
 
 **安装后、重启前**，读取目标内核的 ABI。`uname -r` 此时仍指向正在运行的内核。以下示例核对磁盘、网卡和加密支持。
 
