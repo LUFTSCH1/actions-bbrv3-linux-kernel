@@ -24,7 +24,7 @@ def load_key(gpg: list[str], home: Path, fingerprint: str, owner: str) -> bool:
     # same mailbox. Require the pinned fingerprint in the temporary keyring after
     # each lookup. The archive signature still determines which primary key signed it.
     # https://www.gnupg.org/documentation/manuals/gnupg/Specify-a-User-ID.html
-    # https://manpages.debian.org/trixie/gpg/gpg.1.en.html#list-keys
+    # https://manpages.debian.org/trixie/gpg/gpg.1.en.html#list
     def imported(*args: str) -> bool:
         if subprocess.run([*gpg, *args], stdout=subprocess.DEVNULL).returncode:
             return False
@@ -55,7 +55,7 @@ def load_key(gpg: list[str], home: Path, fingerprint: str, owner: str) -> bool:
     if subprocess.run(download).returncode == 0 and imported("--import", path):
         return True
     # Keep a separate HKPS source for networks where both kernel.org lookups fail.
-    # https://manpages.debian.org/trixie/gpg/gpg.1.en.html#recv-keys
+    # https://manpages.debian.org/trixie/gpg/gpg.1.en.html#recv
     return imported("--keyserver", "hkps://keyserver.ubuntu.com", "--recv-keys", fingerprint)
 
 
