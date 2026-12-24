@@ -12,6 +12,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Final
 
+from ci.downloads import bundle
 from ci.licenses import PROJECT
 from ci.models import (
     Arch,
@@ -184,12 +185,9 @@ def collect() -> RepositoryManifest:
             for name in files:
                 shutil.copyfile(src / name, dest / name)
             packages: dict[str, str] = {f"{folder}/{name}": asset for name, asset in files.items()}
-            evidence: list[str] = ["boot.log", "kernel.config", "modules.txt"]
-            if "qemu64" in samples:
-                evidence.append("boot-qemu64.log")
-            if fmt != "apk":
-                evidence.append("boot-amdgpu.log")
-            for name in evidence:
+            # Boot checks above consume the original logs. Only CI needs those diagnostics.
+            # https://docs.github.com/en/actions/concepts/workflows-and-actions/workflow-artifacts
+            for name in ("kernel.config", "modules.txt"):
                 shutil.copyfile(src / name, ASSETS / f"{label}-{name}")
             results.append({**result, "packages": packages})
     return {**plan, "builds": results}
@@ -207,7 +205,12 @@ def source_files(plan: SourceManifest) -> list[Path]:
         ASSETS / "bbr.patch",
         ASSETS / NVIDIA_SOURCE,
         ASSETS / NVIDIA_PATCH.name,
-        *(ASSETS / f"{fmt}-{arch}-kernel.config" for fmt in FORMATS for arch in ARCHES),
+        *(
+            ASSETS / f"{fmt}-{arch}-{part}"
+            for fmt in FORMATS
+            for arch in ARCHES
+            for part in ("kernel.config", "modules.txt")
+        ),
     ]
 
 
@@ -242,7 +245,7 @@ def stage_sources(plan: SourceManifest) -> None:
         (
             '<!doctype html><meta charset="utf-8"><title>Corresponding source</title>'
             f"<h1>Corresponding source for {plan['tag']}</h1>"
-            "<p>Original archives, applied patches, build scripts and final configurations. "
+            "<p>Original archives, patches, build scripts, configurations and module lists. "
             'Verify the files against the signed <a href="../SHA256SUMS">SHA256SUMS</a>.</p>'
             f"<ul>{links}</ul>"
         ).encode(),
@@ -490,10 +493,11 @@ def apk(ec: Path) -> None:
     )
 
 
-# Require unique asset names across the matrix. Standalone DEB downloads lack the signed APT
-# index, so provide their own detached signatures.
+# Keep all native packages directly downloadable. Like Debian's image team, sign a common
+# checksum list for offline verification. Native APT clients still authenticate InRelease.
+# https://www.debian.org/CD/verify
 # https://manpages.debian.org/trixie/apt/apt-secure.8.en.html#SIGNED_REPOSITORIES
-def package_assets(plan: RepositoryManifest, key: str) -> None:
+def package_assets(plan: RepositoryManifest) -> None:
     # APK uses the same basename in separate architecture directories. Release
     # assets share one directory, so every attachment names its architecture.
     packages: dict[str, str] = {
@@ -508,10 +512,7 @@ def package_assets(plan: RepositoryManifest, key: str) -> None:
     if packages != expected or len(set(packages.values())) != len(expected):
         raise ValueError("Expected distinct package files for the entire matrix")
     for path, name in packages.items():
-        dest: Path = ASSETS / name
-        shutil.copyfile(SITE / path, dest)
-        if dest.suffix == ".deb":
-            detached(dest, key)
+        shutil.copyfile(SITE / path, ASSETS / name)
 
 
 # Both signatures cover the identical sorted checksum file. ML-DSA consumes the message bytes
@@ -603,11 +604,18 @@ def publish_files(plan: RepositoryManifest, key: str, pq: Path) -> ReleaseManife
     # enumerating them for SHA256SUMS.
     # https://docs.python.org/3.11/library/json.html#json.dumps
     # https://manpages.debian.org/trixie/coreutils/sha256sum.1.en.html#DESCRIPTION
-    package_assets(plan, key)
+    package_assets(plan)
     shutil.copyfile(PROJECT, ASSETS / "LICENSE")
     shutil.copyfile("setup/install.sh", ASSETS / "install.sh")
     save(ASSETS / "manifest.json", (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode())
     detached(ASSETS / "manifest.json", key)
+    # GitHub's automatic tag snapshots omit Linux and the driver sources. Keep the complete
+    # source offer beside each historical binary release, independent of the live Pages site.
+    # https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases#about-releases
+    # https://github.com/torvalds/linux/blob/v7.4/LICENSES/preferred/GPL-2.0#L153-L189
+    sources: dict[str, Path] = {f"source/{p.name}": p for p in source_files(plan)}
+    sources["source/LICENSE"] = ASSETS / "LICENSE"
+    bundle(ASSETS / "source.tar", sources, plan["serial"])
     sign_checksums(ASSETS, key, pq)
     for name in (
         "manifest.json",

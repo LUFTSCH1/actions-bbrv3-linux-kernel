@@ -310,14 +310,28 @@ jobs:
         if: needs.plan.outputs.publish == 'true'
         with:
           path: site
-      # Keep downloadable release assets separate from the Pages tree. Missing assets must fail
-      # the job before the publisher receives a token.
+      # Transfer every native package individually. The signed source tar already carries the
+      # kernel and driver inputs. Leave their loose copies and CI diagnostics on the signer.
       # https://github.com/actions/upload-artifact/blob/cf430e030ddbb5b0abf93d22962f4752f3646cd9/README.md#L80-L100
       - uses: actions/upload-artifact@v7
         if: needs.plan.outputs.publish == 'true'
         with:
           name: release-assets
-          path: assets/
+          path: |
+            assets/install.sh
+            assets/*.deb
+            assets/*.rpm
+            assets/*.apk
+            assets/source.tar
+            assets/LICENSE
+            assets/manifest.json
+            assets/manifest.json.asc
+            assets/archive.asc
+            assets/kvmnet.ec.pub
+            assets/kvmnet.mldsa.pub
+            assets/SHA256SUMS
+            assets/SHA256SUMS.asc
+            assets/SHA256SUMS.mldsa
           compression-level: 0
           retention-days: 1
           if-no-files-found: error
@@ -402,7 +416,12 @@ jobs:
             sudo apt-get -o Acquire::Retries=3 update --error-on=any
             sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends gpgv
           fi
-          sh ../setup/verify-release.sh "$ARCHIVE_PIN" "$MLDSA_PIN"
+          # The list also covers individual source files served by Pages. Verify the subset
+          # handed to the publisher. The release step checks all expected architecture names.
+          # https://manpages.debian.org/trixie/coreutils/sha256sum.1.en.html#DESCRIPTION
+          sh ../setup/verify-release.sh "$ARCHIVE_PIN" "$MLDSA_PIN" \
+            install.sh linux-*.deb linux-*.rpm linux-*.apk source.tar LICENSE manifest.json manifest.json.asc \
+            archive.asc kvmnet.ec.pub kvmnet.mldsa.pub
       # A successful deployment can still serve stale files. Require the signed repository and
       # all source and binary downloads over HTTPS before marking this build as latest.
       # https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages#deploying-github-pages-artifacts

@@ -84,6 +84,15 @@ def package_version(plan: Plan, fmt: PackageFormat) -> str:
     return f"{version}-{serial}"
 
 
+# Share each role's public filename with the offline download table. APK packages for the
+# two architectures have identical native filenames, but GitHub assets must have unique names.
+# https://docs.github.com/en/rest/releases/assets#upload-a-release-asset
+# https://www.debian.org/doc/debian-policy/ch-controlfields.html#architecture
+def download_name(plan: Plan, fmt: PackageFormat, arch: Arch, role: str) -> str:
+    machine: str = ARCHES[arch] if fmt == "deb" else arch
+    return f"linux-{role}-{machine}-{plan['abi']}.{fmt}"
+
+
 # Use an explicit filename set for artifact checks. Versioned images coexist on DEB and RPM while
 # Alpine upgrades one fixed package in place.
 # https://manpages.debian.org/trixie/dpkg/dpkg-deb.1.en.html#OPTIONS
@@ -95,24 +104,32 @@ def package_files(plan: Plan, fmt: PackageFormat, arch: Arch) -> dict[str, str]:
     deb_arch: str = ARCHES[arch]
     if fmt == "deb":
         return {
-            f"linux-image-{abi}_{version}_{deb_arch}.deb": f"linux-image-{deb_arch}-{abi}.deb",
-            f"linux-drm-{abi}_{version}_{deb_arch}.deb": f"linux-drm-{deb_arch}-{abi}.deb",
-            f"{PACKAGE}_{version}_{deb_arch}.deb": f"linux-meta-{deb_arch}-{abi}.deb",
-            f"linux-nvidia-{abi}_{version}_{deb_arch}.deb": f"linux-nvidia-{deb_arch}-{abi}.deb",
-            f"{NVIDIA_PACKAGE}_{version}_{deb_arch}.deb": f"linux-nvidia-meta-{deb_arch}-{abi}.deb",
-            f"linux-amdgpu-{abi}_{version}_{deb_arch}.deb": f"linux-amdgpu-{deb_arch}-{abi}.deb",
-            f"{AMDGPU_PACKAGE}_{version}_{deb_arch}.deb": f"linux-amdgpu-meta-{deb_arch}-{abi}.deb",
+            f"linux-image-{abi}_{version}_{deb_arch}.deb": download_name(plan, fmt, arch, "image"),
+            f"linux-drm-{abi}_{version}_{deb_arch}.deb": download_name(plan, fmt, arch, "drm"),
+            f"{PACKAGE}_{version}_{deb_arch}.deb": download_name(plan, fmt, arch, "meta"),
+            f"linux-nvidia-{abi}_{version}_{deb_arch}.deb": download_name(
+                plan, fmt, arch, "nvidia"
+            ),
+            f"{NVIDIA_PACKAGE}_{version}_{deb_arch}.deb": download_name(
+                plan, fmt, arch, "nvidia-meta"
+            ),
+            f"linux-amdgpu-{abi}_{version}_{deb_arch}.deb": download_name(
+                plan, fmt, arch, "amdgpu"
+            ),
+            f"{AMDGPU_PACKAGE}_{version}_{deb_arch}.deb": download_name(
+                plan, fmt, arch, "amdgpu-meta"
+            ),
         }
     if fmt == "rpm":
         return {
-            f"kvmnet-image-{abi}-{version}.{arch}.rpm": f"linux-image-{arch}-{abi}.rpm",
-            f"kvmnet-drm-{abi}-{version}.{arch}.rpm": f"linux-drm-{arch}-{abi}.rpm",
-            f"{PACKAGE}-{version}.{arch}.rpm": f"linux-meta-{arch}-{abi}.rpm",
-            f"kvmnet-nvidia-{abi}-{version}.{arch}.rpm": f"linux-nvidia-{arch}-{abi}.rpm",
-            f"{NVIDIA_PACKAGE}-{version}.{arch}.rpm": f"linux-nvidia-meta-{arch}-{abi}.rpm",
-            f"kvmnet-amdgpu-{abi}-{version}.{arch}.rpm": f"linux-amdgpu-{arch}-{abi}.rpm",
-            f"{AMDGPU_PACKAGE}-{version}.{arch}.rpm": f"linux-amdgpu-meta-{arch}-{abi}.rpm",
+            f"kvmnet-image-{abi}-{version}.{arch}.rpm": download_name(plan, fmt, arch, "image"),
+            f"kvmnet-drm-{abi}-{version}.{arch}.rpm": download_name(plan, fmt, arch, "drm"),
+            f"{PACKAGE}-{version}.{arch}.rpm": download_name(plan, fmt, arch, "meta"),
+            f"kvmnet-nvidia-{abi}-{version}.{arch}.rpm": download_name(plan, fmt, arch, "nvidia"),
+            f"{NVIDIA_PACKAGE}-{version}.{arch}.rpm": download_name(plan, fmt, arch, "nvidia-meta"),
+            f"kvmnet-amdgpu-{abi}-{version}.{arch}.rpm": download_name(plan, fmt, arch, "amdgpu"),
+            f"{AMDGPU_PACKAGE}-{version}.{arch}.rpm": download_name(plan, fmt, arch, "amdgpu-meta"),
         }
     if fmt == "apk":
-        return {f"{PACKAGE}-{version}.apk": f"linux-image-{arch}-{abi}.apk"}
+        return {f"{PACKAGE}-{version}.apk": download_name(plan, fmt, arch, "image")}
     raise ValueError(f"Unsupported package format: {fmt}")

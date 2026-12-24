@@ -4,44 +4,87 @@ import argparse
 import json
 import os
 import subprocess
+import tempfile
 from pathlib import Path
 from string import Template
 from urllib.error import HTTPError
 from urllib.parse import quote
 
+from ci.downloads import PAYLOADS, SIGNATURES, VERIFICATION, bundle, signed_names
 from ci.metadata import read_json
 from ci.models import BuildPlan, Checkout, ReleaseManifest
-from ci.naming import ARCHES, FORMATS, homepage
+from ci.naming import ARCHES, FORMATS, download_name, homepage, package_files
 from ci.plan import PreviousRelease, checkout, last_release, version_key
 
 
-# A verified checksum file covers only its named assets. Refuse extra uploads, duplicate entries
-# and symlinks, allowing just the list and its two detached signatures outside the list.
+# Derive the public package list from the plan, never from a staging directory or glob.
+# Extra signing inputs (e.g. a configuration served by Pages) are not release downloads.
+# https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases#about-releases
 # https://cli.github.com/manual/gh_release_create#options
-# https://manpages.debian.org/trixie/coreutils/sha256sum.1.en.html#DESCRIPTION
-def release_assets(directory: Path) -> list[Path]:
-    # The preceding verification step checks every listed file. Also reject
-    # unlisted files that a wildcard upload would publish without signatures.
-    lines: list[str] = (directory / "SHA256SUMS").read_text().splitlines()
-    names: set[str] = {line.split("  ", 1)[1] for line in lines}
-    # Require the final config and inventory for every target. The signatures alone would
-    # also verify a checksum list generated from an incomplete matrix.
+def release_assets(directory: Path, output: Path, plan: ReleaseManifest) -> list[Path]:
+    names: set[str] = signed_names(directory)
+    # A signed list alone does not guarantee that all six builds supplied their final Kconfig
+    # and inventory. Require both even though they travel inside the source download.
     # https://docs.kernel.org/kbuild/kbuild.html#modules-builtin
-    # https://manpages.debian.org/trixie/coreutils/sha256sum.1.en.html#DESCRIPTION
+    # https://github.com/torvalds/linux/blob/v7.4/LICENSES/preferred/GPL-2.0#L153-L189
     for fmt in FORMATS:
         for arch in ARCHES:
             prefix: str = f"{fmt}-{arch}"
             if not {f"{prefix}-modules.txt", f"{prefix}-kernel.config"} <= names:
                 raise ValueError(f"Missing release attachments for {prefix}")
-    expected: set[str] = names | {"SHA256SUMS", "SHA256SUMS.asc", "SHA256SUMS.mldsa"}
-    paths: list[Path] = sorted(directory.iterdir())
+    packages: list[str] = [
+        name
+        for fmt in FORMATS
+        for arch in ARCHES
+        for name in package_files(plan, fmt, arch).values()
+    ]
+    payloads: list[str] = [*PAYLOADS, *packages]
+    required: set[str] = {*payloads, *VERIFICATION, "LICENSE"}
+    paths: list[Path] = list(directory.iterdir())
+    complete: set[str] = names.union(SIGNATURES)
+    # Full offline verification follows every signed package name. Reject even a signed
+    # extra package if the plan has no matching download. The signing job has all inputs,
+    # while the publisher receives only the selected subset and the Pages license.
+    # https://docs.github.com/en/actions/concepts/workflows-and-actions/workflow-artifacts
     if (
-        len(expected) != len(lines) + 3
-        or {p.name for p in paths} != expected
+        len(set(packages)) != len(packages)
+        or {n for n in names if n.endswith((".deb", ".rpm", ".apk"))} != set(packages)
+        or not required <= complete
+        or {p.name for p in paths} not in (complete, required)
         or any(p.is_symlink() or not p.is_file() for p in paths)
     ):
         raise ValueError("Release assets differ from the signed checksum list")
-    return paths
+    verification: Path = output / "verification.tar"
+    bundle(verification, {name: directory / name for name in VERIFICATION}, plan["serial"])
+    return [*(directory / name for name in payloads), verification]
+
+
+# Link to this tag's download URLs. A latest-release link in an older release could mix
+# incompatible ABIs. Group the split packages by installation choice, keeping shared DRM
+# separate so users installing both GPU stacks download it once.
+# https://docs.github.com/en/rest/releases/assets#get-a-release-asset
+# https://docs.github.com/en/get-started/writing-on-github/working-with-advanced-formatting/organizing-information-with-tables#creating-a-table
+def package_table(plan: ReleaseManifest, base: str) -> str:
+    groups: tuple[dict[str, str], ...] = (
+        {"image": "镜像", "meta": "跟踪包"},
+        {"drm": "DRM"},
+        {"nvidia": "模块", "nvidia-meta": "跟踪包"},
+        {"amdgpu": "模块", "amdgpu-meta": "跟踪包"},
+    )
+    rows: list[str] = []
+    for fmt in FORMATS:
+        for arch in ARCHES:
+            machine: str = ARCHES[arch] if fmt == "deb" else arch
+            cells: list[str] = [fmt.upper(), machine]
+            for group in groups:
+                links: list[str] = [
+                    f"[{label}]({base}/{download_name(plan, fmt, arch, role)})"
+                    for role, label in group.items()
+                    if fmt != "apk" or role == "image"
+                ]
+                cells.append(" · ".join(links) or "—")
+            rows.append("| " + " | ".join(cells) + " |")
+    return "\n".join(rows)
 
 
 # Link to the exact instructions used by this build, even in previews before the tag exists.
@@ -50,7 +93,10 @@ def release_assets(directory: Path) -> list[Path]:
 # https://docs.python.org/3.11/library/string.html#template-strings
 def release_notes(plan: ReleaseManifest) -> str:
     template: Template = Template(Path(__file__).with_suffix(".md").read_text(encoding="utf-8"))
+    base: str = f"{homepage()}/releases/download/{plan['tag']}"
     body: str = template.substitute(
+        tag=plan["tag"],
+        packages=package_table(plan, base),
         repo=homepage().removeprefix("https://github.com/"),
         commit=plan["commit"],
     )
@@ -133,36 +179,40 @@ def main(*, preview: bool = False) -> None:
     project: Checkout = checkout()
     if plan["commit"] != project["commit"] or plan["object_format"] != project["object_format"]:
         raise ValueError("Release target differs from the signed manifest")
-    paths: list[Path] = release_assets(files)
     # Run the same renderer before deployment without a release token. Pass the final Markdown
     # on stdin to gh so shell expansion and option parsing cannot change its bytes.
     # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#adding-a-job-summary
     # https://cli.github.com/manual/gh_release_create#options
     notes: str = release_notes(plan)
-    if preview:
-        print("**发布预览。试跑密钥仅供隔离测试。**\n")
-        print(notes, end="")
-        return
-    check_publication(plan)
-    subprocess.run(
-        [
-            "gh",
-            "release",
-            "create",
-            plan["tag"],
-            "--target",
-            plan["commit"],
-            "--title",
-            plan["tag"],
-            "--notes-file",
-            "-",
-            "--latest",
-            *paths,
-        ],
-        input=notes,
-        encoding="utf-8",
-        check=True,
-    )
+    # Keep the verification container out of the input directory. It contains the signatures
+    # themselves, so consumers authenticate the named members, never a self-referential checksum.
+    # https://docs.python.org/3.11/library/tempfile.html#tempfile.TemporaryDirectory
+    with tempfile.TemporaryDirectory() as tmp:
+        paths: list[Path] = release_assets(files, Path(tmp), plan)
+        if preview:
+            print("**发布预览**\n")
+            print(notes, end="")
+            return
+        check_publication(plan)
+        subprocess.run(
+            [
+                "gh",
+                "release",
+                "create",
+                plan["tag"],
+                "--target",
+                plan["commit"],
+                "--title",
+                plan["tag"],
+                "--notes-file",
+                "-",
+                "--latest",
+                *paths,
+            ],
+            input=notes,
+            encoding="utf-8",
+            check=True,
+        )
 
 
 if __name__ == "__main__":

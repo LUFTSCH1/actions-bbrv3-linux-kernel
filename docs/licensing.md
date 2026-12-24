@@ -29,8 +29,10 @@ Copyright (c) 2026 LUFTSCH1
 
 先用 `kvmnet status` 确定要核对的版本。软件源首页的 **Corresponding source** 提供与当前软件源对应的文件。旧版请查找相同 ABI 的 GitHub Release。标签为 `v<ABI>`，Alpine 先去掉 ABI 末尾的 `-kvmnet`。
 
-- Linux 原始压缩包与分离签名、实际应用的 `bbr.patch` 和六份最终 `kernel.config`。
-- NVIDIA 原始压缩包及本版本的 UVM 兼容补丁。
-- `project-source.tar.gz` 包含该提交的构建脚本、打包规则、配置、安装工具、测试和许可证。
+下载同一版的 `source.tar` 和 `verification.tar`，按[验签说明](signing.md#验证下载)校验 `source.tar`。归档中的 `source/` 目录包含以下文件。
 
-从同一版下载 `manifest.json`、所需文件与[验签材料](signing.md)，保持文件名不变并执行双签名校验。清单中的 `commit` 和 `google_tip` 分别标识项目及 Google 提交，`serial` 记录该修订的 Unix 时间。更换软件源版本时，请同时保留旧二进制所对应的源码和签名。
+- Linux 原始压缩包与分离签名、实际应用的 `bbr.patch`、六组最终配置和模块清单。
+- NVIDIA 原始压缩包及本版本的 UVM 兼容补丁。
+- 项目 `LICENSE` 和 `project-source.tar.gz`。后者包含该提交的构建脚本、打包规则、配置、安装工具、测试和许可证。
+
+`verification.tar` 内的 `manifest.json` 记录项目提交 `commit`、Google 提交 `google_tip` 和修订时间 `serial`。更换软件源版本时，请同时保留旧二进制所对应的源码和签名。

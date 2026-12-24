@@ -2,9 +2,11 @@
 
 import base64
 import gzip
+import hashlib
 import os
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import time
 import unittest
@@ -16,7 +18,8 @@ from unittest.mock import patch
 
 from fixtures import SOURCE, build_result, driver_fixture, kernel_fixture
 
-from ci import package, pages, repository
+from ci import package, pages, release, repository
+from ci.downloads import PAYLOADS, VERIFICATION
 from ci.models import PackagedBuild, ReleaseManifest, RepositoryManifest, SourceManifest
 from ci.naming import ARCHES, PACKAGE, kernel_abi, package_files
 from ci.source import digest
@@ -342,6 +345,78 @@ class SigningIntegration(unittest.TestCase):
                 self.assertEqual(entry.findtext("{*}format/{*}license"), license_tag)
                 self.assertEqual(entry.findtext("{*}checksum"), digest(rpm))
 
+        # Recreate the reduced publisher artifact. Pages must still be able to check every
+        # native download. Validate both the installer-only and complete public distributions.
+        # https://github.com/actions/upload-artifact/blob/cf430e030ddbb5b0abf93d22962f4752f3646cd9/README.md#L80-L100
+        # https://manpages.debian.org/trixie/coreutils/sha256sum.1.en.html#DESCRIPTION
+        publisher, downloads = Path("publisher"), Path("downloads")
+        publisher.mkdir()
+        downloads.mkdir()
+        native: list[str] = [
+            name for build in manifest["builds"] for name in build["packages"].values()
+        ]
+        for filename in (*PAYLOADS, *VERIFICATION, "LICENSE", *native):
+            shutil.copyfile(repository.ASSETS / filename, publisher / filename)
+        self.assertEqual(pages.published_files(publisher), checks)
+        files: list[Path] = release.release_assets(publisher, downloads, manifest)
+        self.assertEqual(len(files), 33)
+        verify: list[str] = [
+            "sh",
+            "../setup/verify-release.sh",
+            pins["archive.asc"],
+            pins["kvmnet.mldsa.pub"],
+        ]
+        samples: list[str] = [
+            next(name for name in native if name.endswith(suffix))
+            for suffix in (".deb", ".rpm", ".apk")
+        ]
+        with chdir(downloads):
+            for filename in ("install.sh", *samples):
+                shutil.copyfile(Path("../publisher") / filename, filename)
+                subprocess.run([*verify, filename], check=True)
+            self.assertNotEqual(subprocess.run(verify, capture_output=True).returncode, 0)
+            for filename in ("source.tar", *native):
+                shutil.copyfile(Path("../publisher") / filename, filename)
+            subprocess.run(verify, check=True)
+            for filename in (*PAYLOADS, *samples, "verification.tar"):
+                with self.subTest(public=filename):
+                    damaged: Path = Path(filename)
+                    original: bytes = damaged.read_bytes()
+                    damaged.write_bytes(b"damaged")
+                    self.assertNotEqual(subprocess.run(verify, capture_output=True).returncode, 0)
+                    damaged.write_bytes(original)
+            # Preserve archive structure while corrupting the signed manifest. An installer-only
+            # check must also reject the damaged metadata.
+            # https://docs.python.org/3.11/library/tarfile.html#tarfile.TarFile.getnames
+            container: Path = Path("verification.tar")
+            with tarfile.open(container) as archive:
+                self.assertEqual(archive.getnames(), sorted(VERIFICATION))
+            content: bytes = container.read_bytes()
+            record: bytes = Path("../publisher/manifest.json").read_bytes()
+            container.write_bytes(content.replace(record, b"x" * len(record)))
+            self.assertNotEqual(
+                subprocess.run([*verify, "install.sh"], capture_output=True).returncode, 0
+            )
+            container.write_bytes(content)
+        # Check the exact corresponding-source set independently against the signed Pages
+        # copies without extracting any member onto the filesystem.
+        # https://docs.python.org/3.11/library/tarfile.html#tarfile.TarFile.extractfile
+        # https://docs.python.org/3.11/library/hashlib.html#hashlib.hash.hexdigest
+        # https://github.com/torvalds/linux/blob/v7.4/LICENSES/preferred/GPL-2.0#L153-L189
+        expected: dict[str, str] = {
+            path: pin
+            for path, pin in checks.items()
+            if path.startswith("source/") and not path.endswith("index.html")
+        }
+        expected["source/LICENSE"] = checks["LICENSE"]
+        with tarfile.open(downloads / "source.tar") as archive:
+            self.assertEqual(len(expected), 19)
+            self.assertEqual(archive.getnames(), sorted(expected))
+            for member in archive:
+                self.assertTrue(member.isfile())
+                stream = archive.extractfile(member)
+                assert stream is not None
+                self.assertEqual(hashlib.sha256(stream.read()).hexdigest(), expected[member.name])
         subprocess.run(["sh", "tests/repositories.sh"], check=True)
         with chdir(repository.ASSETS):
             cmd: list[str] = [

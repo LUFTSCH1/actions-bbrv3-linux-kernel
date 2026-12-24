@@ -106,7 +106,7 @@ ss -tin
 ## 验证层次
 
 1. 构建程序检查源码中的 BBR v3 版本、注册名称、Kbuild 目标、默认算法与实际内核版本。关键功能缺失即失败。
-2. [启动测试](../tests/boot.sh) 在 QEMU TCG 中以 512 MiB 或 192 MiB 引导生成的镜像和小型 initramfs，检查 VirtIO 设备、BTF、TUN、双栈 TCP 和 [kTLS AES-128-GCM 收发](../tests/tcp.c)以及 nftables 转发规则。采集内存数据后加载可选模块，检查[模块签名异常标记](https://docs.kernel.org/admin-guide/tainted-kernels.html)。结果保存在 `boot.log`。amd64 还要用单 vCPU 的 `qemu64` 模型重跑整套检查，`boot-qemu64.log` 须显示未暴露 AES、AVX 和 AVX2。
+2. [启动测试](../tests/boot.sh) 在 QEMU TCG 中以 512 MiB 或 192 MiB 引导生成的镜像和小型 initramfs，检查 VirtIO 设备、BTF、TUN、双栈 TCP 和 [kTLS AES-128-GCM 收发](../tests/tcp.c)以及 nftables 转发规则。采集内存数据后加载可选模块，检查[模块签名异常标记](https://docs.kernel.org/admin-guide/tainted-kernels.html)。结果保存在 Actions 构建制品的 `boot.log` 中。amd64 还要用单 vCPU 的 `qemu64` 模型重跑整套检查，`boot-qemu64.log` 须显示未暴露 AES、AVX 和 AVX2。
 3. [来宾程序](../tests/init.sh)验证用户命名空间和子 cgroup 的 I/O 权重读写，使用 `runc` 启动[最小 OCI 容器](../tests/oci.json)，检查 OverlayFS 写时复制、PID 隔离和 seccomp，再通过 veth 和网桥测试跨网络命名空间通信。
 4. DEB 和 RPM 各自再用 `max` 模型启动，强制模块验签，加载 AMDGPU 及其依赖，检查 `/dev/kfd` 和拓扑目录。结果写入 `boot-amdgpu.log`。这次启动不参与普通内存采样，也无法验证物理显卡或 ROCm 运算。
 5. [仓库测试](../tests/repositories.sh) 在五个发行版的容器内读取签名索引并检查各架构的包。它不会修改容器引导项。

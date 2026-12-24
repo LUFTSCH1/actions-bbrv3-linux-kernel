@@ -110,7 +110,15 @@ gh variable set ENABLE_RELEASES --repo "$REPO" --body true
 
 ## Release 正文与软件源
 
-[Release 模板](../ci/release.md)列出适用范围、安装指南、[模块与驱动取舍](drivers.md)和附件用途。表格按文件名归类，省略 [GitHub 自动生成的源码压缩包](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases#about-releases)。新增或重命名附件时同步更新表格。构建版本、工具链和公钥信息见签名清单 `manifest.json`。
+[Release 模板](../ci/release.md)按格式和架构列出离线包直链。每个架构提供 7 个 DEB、7 个 RPM 和 1 个 APK。两个架构共 30 个包，另附 3 个文件。启动日志仅保存在 Actions。
+
+| 文件 | 用途 |
+| --- | --- |
+| `install.sh` | 注册软件源并在线安装 |
+| `verification.tar` | 校验清单及其两份签名、三把公钥、构建清单 `manifest.json` 及其签名 |
+| `source.tar` | [对应源码](licensing.md#取得对应源码)、补丁、构建脚本、许可证、最终配置和模块清单 |
+
+[GitHub 自动生成的两份源码快照](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases#about-releases)只包含项目仓库。内核与驱动的对应源码见 `source.tar`。
 
 [渲染程序](../ci/release.py)将文档链接固定到本次构建的提交，通过 [`gh release create --notes-file -`](https://cli.github.com/manual/gh_release_create#options) 发布。试跑和正式发布使用同一模板。保留正文末尾的两条 HTML 注释，供到期提醒和构建去重使用。
 
@@ -146,7 +154,7 @@ Pages 只保留当前版本。客户端若看到旧索引中包路径返回 404�
        gh secret set RELEASE_GPG_B64 --env signing --repo "$REPO"
    ```
 
-4. **在旧期限内先发布新索引，再更新客户端。** 手动以 `publish=true`、`force=true` 发布。密钥不参与构建去重，强制构建会生成新修订。核对 Pages 和 Release 的 `archive.asc`、指纹与新到期时间。分别用新旧公钥验证已上线的索引。
+4. **在旧期限内先发布新索引，再更新客户端。** 手动以 `publish=true`、`force=true` 发布。密钥不参与构建去重，强制构建会生成新修订。核对 Pages 的 `keys/archive.asc` 和 Release 的 `verification.tar` 中的 `archive.asc`、指纹与新到期时间。分别用新旧公钥验证已上线的索引。
 5. 通过独立渠道公布新公钥摘要，按[客户端续期步骤](signing.md#更新已有客户端的公钥)在旧期限前更新已有主机。确认三种客户端的升级结果，再恢复调度。下次续期使用本次新备份作为输入。
 
 项目用 [GnuPG `export-minimal`](https://manpages.debian.org/trixie/gpg/gpg.1.en.html#export-minimal) 仅保留最新自签名。若先换公钥，旧 `InRelease` 的签署时间早于该自签名。Debian 13 和 Ubuntu 26.10 的 APT 在此情况下报 `No binding signature at time`。验证历史 Release 时使用该版的公钥和已核对的摘要。
@@ -194,11 +202,11 @@ linux-image-aarch64-7.3.10-1797700000-luft-linux-bbrv3-server-a1b2c3d4e5f6.apk
 
 | 路径 | 验证方式 |
 | --- | --- |
-| `apt/dists/stable/` | APT 验证 InRelease 或 Release.gpg，再按索引校验两个架构的包。每个 deb 在 Release 另附独立签名 |
+| `apt/dists/stable/` | APT 验证 InRelease 或 Release.gpg，再按索引校验两个架构的包。离线 DEB 通过双签名校验清单验证 |
 | `rpm/{x86_64,aarch64}/` | rpmsign 签署每个 RPM，主索引、文件清单和变更记录用 gzip 压缩，单独签署 `repodata/repomd.xml` |
 | `apk/{x86_64,aarch64}/` | apk-tools 3 对包与 Packages.adb 使用ECDSA P-384 签名 |
 | `keys/` | `archive.asc` 供 APT、RPM 和发布清单使用，`kvmnet.ec.pub` 供 APK 使用，`kvmnet.mldsa.pub` 供发布清单使用 |
-| `manifest.json` 与 `SHA256SUMS` | 前者有 OpenPGP 签名，后者覆盖前者与最终附件，须同时验证 Ed25519 和 ML-DSA-65 |
+| `manifest.json` 与 `SHA256SUMS` | 前者有 OpenPGP 签名。后者覆盖构建清单及其签名、公钥、软件包、安装脚本、许可证、源码归档和单独提供的源码文件，须同时验证 Ed25519 和 ML-DSA-65 |
 
 签名任务将同一个 OpenPGP 完整指纹传给 [RPM 4.20](https://rpm.org/docs/4.20.x/man/rpmsign.8.html) 的 `%_gpg_name` 和 [RPM 6](https://rpm.org/docs/6.0.x/man/rpmsign.1) 的 `%_openpgp_sign_id`。每个包都必须在只导入本次公钥的独立密钥库中通过 `rpmkeys` 校验，才能生成仓库索引。
 
@@ -206,7 +214,7 @@ linux-image-aarch64-7.3.10-1797700000-luft-linux-bbrv3-server-a1b2c3d4e5f6.apk
 
 ## 许可证与源码归档
 
-发布前核对[许可证与对应源码](licensing.md)。签名任务用 `git archive` 从计划指定的提交生成项目源码包。Pages 的 `source/` 与 Release 提供相同的源码、补丁及最终配置，均可按 `SHA256SUMS` 验证。源码占用站点空间，不随包安装。保留完整的 Release，避免旧版对应源码随 Pages 更新而失去下载入口。
+发布前核对[许可证与对应源码](licensing.md)。签名任务用 `git archive` 从计划指定的提交生成项目源码包。Pages 的 `source/` 与 Release 的 `source.tar` 提供相同的源码、补丁、最终配置和模块清单，均可按 `SHA256SUMS` 验证。源码占用站点空间，不随包安装。保留完整的 Release，避免旧版对应源码随 Pages 更新而失去下载入口。
 
 升级驱动或改变模块拆分时，根据源文件头和构建清单复核 [DEB 版权文件](https://www.debian.org/doc/debian-policy/ch-docs.html#copyright-information)、[RPM 分包许可](https://docs.fedoraproject.org/en-US/legal/license-field/) 和 [APK 许可表达式](https://github.com/alpinelinux/abuild/blob/master/APKBUILD.5.scd)。[通知收集脚本](../ci/licenses.py)保留上游注释，不能替代新增依赖的许可审查。
 

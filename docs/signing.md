@@ -4,21 +4,25 @@
 
 ## 验证下载
 
-在可信的工作站上准备 GnuPG、`gpgv`、`sha256sum` 和支持 [ML-DSA 的 OpenSSL 3.5+](https://docs.openssl.org/3.5/man1/openssl-pkeyutl/)。从可信检出取得[验证脚本](../setup/verify-release.sh)，从独立渠道确认 `archive.asc`、`kvmnet.mldsa.pub` 两个公钥文件的 SHA-256。
+在可信的工作站上准备 GnuPG、`gpgv`、`tar`、`sha256sum` 和支持 [ML-DSA 的 OpenSSL 3.5+](https://docs.openssl.org/3.5/man1/openssl-pkeyutl/)。从可信检出取得[验证脚本](../setup/verify-release.sh)。从独立渠道确认 `archive.asc` 和 `kvmnet.mldsa.pub` 两个公钥文件的 SHA-256。
 
-从同一版 Release 下载上述两个公钥、`SHA256SUMS`、`SHA256SUMS.asc`、`SHA256SUMS.mldsa` 和要验证的附件。以下示例在下载目录里验证安装脚本和发布清单。
+从同一版 Release 下载 `verification.tar` 和所需附件，放到空目录中，保留原文件名。进入该目录执行以下命令。脚本会读取归档中的校验清单、签名、公钥和构建清单，无需手动解包。
 
 ```sh
 VERIFY=/path/to/linux-kernel-bbrv3-server/setup/verify-release.sh
 ARCHIVE_PIN=REPLACE_WITH_ARCHIVE_ASC_SHA256
 PQ_PIN=REPLACE_WITH_MLDSA_PUBLIC_SHA256
-sh "$VERIFY" "$ARCHIVE_PIN" "$PQ_PIN" install.sh manifest.json
+sh "$VERIFY" "$ARCHIVE_PIN" "$PQ_PIN" install.sh
 ```
 
-- 检查单个包时，把 `install.sh manifest.json` 换为附件原名。可以一次列出多个文件。请求的文件必须在清单中恰好出现一次。
-- 下载了完整 Release 时，省略两个哈希之后的文件名，逐项校验全部附件。
-- 验签通过后，可在 `manifest.json` 中核对 `keys` 记录的公钥 SHA-256、`fingerprint` 记录的 OpenPGP 指纹和 `gpg_expires` 记录的到期时间（Unix 时间戳）。
-- `manifest.json` 中的 `repository_sha256` 覆盖 Pages 首页、`source/` 下的源码及目录页、APT 发布文件及索引、RPM 全部仓库元数据与签名、APK 索引。`builds[].packages` 将软件源中的包映射到同一内容的 Release 附件。核对镜像时使用最终附件哈希，`unsigned_sha256` 只用于构建阶段。
+- **在线安装**只需下载 `install.sh` 和 `verification.tar`，按上例验证。
+- **离线安装**按 Release 表格选择格式和架构，下载基础包一栏的全部文件。选装 GPU 时另取同一行的 DRM 和对应驱动栏的全部文件。把命令末尾的 `install.sh` 换成下载的一个或多个包文件名。提前备齐发行版依赖、所需公钥及外部固件，按发行版指南检查启动条件和备用内核。
+- **核对源码**时将 `install.sh` 换为 `source.tar`。
+- **整版归档**需下载全部软件包和三个配套文件。省略两个摘要之后的文件名，脚本按签名清单检查所有软件包、`install.sh` 和 `source.tar`。
+
+验证通过后执行 `tar -xOf verification.tar manifest.json` 查看构建清单。`keys` 记录公钥 SHA-256，`fingerprint` 记录 OpenPGP 指纹，`gpg_expires` 记录到期时间（Unix 时间戳）。
+
+`repository_sha256` 覆盖 Pages 首页、`source/` 下的文件及目录页、APT 发布文件及索引、RPM 全部仓库元数据与签名、APK 索引。`builds[].packages` 将软件源中的包映射到同一内容的 Release 附件。核对镜像时使用最终附件哈希，`unsigned_sha256` 只用于构建阶段。
 
 ## 验证试跑报告
 

@@ -8,12 +8,12 @@ import tempfile
 import unittest
 from contextlib import chdir, redirect_stdout
 from email.message import Message
-from fnmatch import fnmatchcase
 from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
 
 from ci import release
+from ci.downloads import PAYLOADS, SIGNATURES, VERIFICATION
 from ci.models import Checkout, Plan
 from ci.naming import ARCHES, FORMATS, package_files
 from ci.plan import PreviousRelease, checkout, google_refs, last_release, plan, recipe
@@ -225,6 +225,8 @@ class GitFormats(unittest.TestCase):
             checksums.write_text(f"{digest(path)}  manifest.json\n")
             with self.assertRaisesRegex(ValueError, "Missing release attachments"):
                 release.main(preview=True)
+            for filename in {*PAYLOADS, *VERIFICATION, "LICENSE"} - set(SIGNATURES):
+                (path.parent / filename).touch()
             for fmt in FORMATS:
                 for arch in ARCHES:
                     for package in package_files(inputs, fmt, arch).values():
@@ -271,18 +273,25 @@ class GitFormats(unittest.TestCase):
                     f"(https://github.com/owner/repo/blob/{project['commit']}/docs/{guide}.md)",
                     body,
                 )
-            # Match the first column against release attachment names, including APK's
-            # architecture suffix. Each file should map to exactly one description.
+            # Check the actual gh upload operands, not the much larger signing directory.
+            # A new CI artifact must never become a public download by accident.
+            # https://cli.github.com/manual/gh_release_create#options
             # https://docs.github.com/en/get-started/writing-on-github/working-with-advanced-formatting/organizing-information-with-tables#creating-a-table
-            # https://docs.python.org/3.11/library/fnmatch.html#fnmatch.fnmatchcase
-            patterns: list[str] = [
-                pattern
-                for cell in re.findall(r"^\| ([^|]+) \|", body, re.M)
-                for pattern in re.findall(r"`([^`]+)`", cell)
-            ]
-            for asset in path.parent.iterdir():
-                with self.subTest(asset=asset.name):
-                    self.assertEqual(sum(fnmatchcase(asset.name, p) for p in patterns), 1)
+            public: set[str] = {
+                name
+                for fmt in FORMATS
+                for arch in ARCHES
+                for name in package_files(inputs, fmt, arch).values()
+            }
+            public.update({"install.sh", "source.tar", "verification.tar"})
+            uploaded: list[str] = [Path(arg).name for arg in args[args.index("--latest") + 1 :]]
+            self.assertEqual(len(public), 33)
+            self.assertCountEqual(uploaded, public)
+            prefix: str = f"https://github.com/owner/repo/releases/download/{inputs['tag']}/"
+            self.assertCountEqual(
+                re.findall(re.escape(prefix) + r"([a-zA-Z0-9_.+-]+)\)", body), public
+            )
+            self.assertNotIn("boot.log", body)
             with (
                 patch("ci.plan.read_json", return_value=data),
                 patch.dict(os.environ, GH_TOKEN="test"),
@@ -294,9 +303,27 @@ class GitFormats(unittest.TestCase):
                     previous: PreviousRelease | None = last_release("owner/repo")
                     self.assertIn("::warning::", warn.call_args.args[0])
             self.assertEqual(previous, ("7.3.10", 100, manifest["identity"]))
+            # An incomplete matrix must fail even when the remaining files match the list.
+            # https://docs.github.com/en/rest/releases/assets#upload-a-release-asset
+            missing: Path = next(path.parent.glob("*.apk"))
+            saved: str = checksums.read_text()
+            missing.unlink()
+            checksums.write_text(
+                "".join(row for row in saved.splitlines(True) if missing.name not in row)
+            )
+            with self.assertRaisesRegex(ValueError, "signed checksum list"):
+                release.main(preview=True)
+            missing.touch()
+            checksums.write_text(saved + saved)
+            with self.assertRaisesRegex(ValueError, "Invalid signed checksum list"):
+                release.main(preview=True)
+            checksums.write_text(saved)
             (path.parent / "unlisted.deb").touch()
             with self.assertRaisesRegex(ValueError, "signed checksum list"):
                 release.main()
+            checksums.write_text(saved + f"{digest(path.parent / 'unlisted.deb')}  unlisted.deb\n")
+            with self.assertRaisesRegex(ValueError, "signed checksum list"):
+                release.main(preview=True)
             path.write_text(json.dumps(dict(manifest, commit=project["commit"][:40])))
             with self.assertRaisesRegex(ValueError, "Release target"):
                 release.main()

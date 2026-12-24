@@ -92,6 +92,7 @@ class CorrespondingSource(unittest.TestCase):
                 NVIDIA_SOURCE,
                 NVIDIA_PATCH.name,
                 *(f"{fmt}-{arch}-kernel.config" for fmt in FORMATS for arch in ARCHES),
+                *(f"{fmt}-{arch}-modules.txt" for fmt in FORMATS for arch in ARCHES),
             ]
             for name in sources:
                 (repository.ASSETS / name).write_text(name)

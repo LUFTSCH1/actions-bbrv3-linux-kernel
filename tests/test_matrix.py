@@ -1236,9 +1236,11 @@ class SigningGate(unittest.TestCase):
                     item["unsigned_sha256"],
                     {p.name: digest(p) for p in directory.glob(f"*.{item['format']}")},
                 )
-            with patch.object(repository, "detached") as sign:
-                repository.package_assets(result, "key")
-                self.assertEqual(sign.call_count, 14)
+            # APT authenticates its indexes. The common signed checksums cover offline DEBs.
+            # https://manpages.debian.org/trixie/apt/apt-secure.8.en.html#SIGNED_REPOSITORIES
+            # https://www.debian.org/CD/verify
+            repository.package_assets(result)
+            self.assertFalse(list(repository.ASSETS.glob("*.deb.asc")))
             for fmt in FORMATS:
                 files: list[Path] = list(repository.ASSETS.glob(f"*.{fmt}"))
                 self.assertEqual(len(files), 2 if fmt == "apk" else 14)
@@ -1316,7 +1318,8 @@ class SigningGate(unittest.TestCase):
                 repository.collect()
 
     # Use the guest CPU report after firmware reset. Reject partial logs, guest faults and
-    # unintended accelerated features on the fallback boot.
+    # unintended accelerated features on the fallback boot. Keep logs in CI after validation.
+    # https://docs.github.com/en/actions/concepts/workflows-and-actions/workflow-artifacts
     # https://www.qemu.org/docs/master/system/invocation.html#hxtool-0
     # https://docs.kernel.org/admin-guide/serial-console.html#linux-serial-console
     def test_signer_reads_fallback_flags_after_seabios_reset(self) -> None:
@@ -1328,7 +1331,7 @@ class SigningGate(unittest.TestCase):
             )
             Path("out/apk-x86_64/boot-qemu64.log").write_bytes(raw)
             repository.collect()
-            self.assertEqual((repository.ASSETS / "apk-x86_64-boot-qemu64.log").read_bytes(), raw)
+            self.assertFalse(list(repository.ASSETS.glob("*.log")))
 
     def test_signer_requires_a_clean_fallback_boot_without_aes_or_avx(self) -> None:
         for prefix in (
