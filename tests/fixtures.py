@@ -4,12 +4,12 @@ import hashlib
 from pathlib import Path
 from typing import Final
 
-from ci import build, licenses
+from ci import licenses
 from ci.models import BBR, LLVM, Arch, BuildPlan, BuildResult, PackageFormat, SourceManifest
-from ci.naming import FORMATS, NVIDIA_VERSION, kernel_abi
+from ci.naming import NVIDIA_VERSION, kernel_abi
 from ci.plan import plan
 from ci.source import NVIDIA_COMMIT, SIGNERS
-from ci.validation import check_config
+from ci.validation import check_config, config_inputs
 
 # Keep a synthetic release plan and source evidence with the expected normalized Linux
 # registration. No fixture should query a live release endpoint.
@@ -43,14 +43,8 @@ SOURCE: Final[SourceManifest] = {
 LLVM_PIN: Final[LLVM] = PLAN["llvm"]
 
 
-# Read fragments before packaging tests switch into a disposable directory.
-# Build disjoint configuration layers and fixed memory fields so comparisons across the six
-# profiles use identical units.
-# https://docs.kernel.org/kbuild/kconfig.html#environment-variables
+# Keep the same KiB units across all guest profiles.
 # https://man7.org/linux/man-pages/man5/proc_meminfo.5.html#DESCRIPTION
-CONFIGS: Final[dict[tuple[Arch, PackageFormat], str]] = {
-    (arch, fmt): build.config_inputs(arch, fmt) for arch in build.ARCH for fmt in FORMATS
-}
 MEMORY: Final[dict[str, int]] = {
     "MemTotal": 174080,
     "MemAvailable": 131072,
@@ -67,6 +61,10 @@ def generated_config(arch: Arch, fmt: PackageFormat, name: str = "bbr") -> str:
     version: int = 230108
     # Selected by Kconfig dependencies, not configurable in fragments.
     selected: list[str] = [
+        # Each architecture selects its own identity even in a minimal configuration.
+        # https://github.com/torvalds/linux/blob/v7.4/arch/x86/Kconfig#L23-L27
+        # https://github.com/torvalds/linux/blob/v7.4/arch/arm64/Kconfig#L2-L7
+        "X86_64" if arch == "x86_64" else "ARM64",
         "SECCOMP_FILTER",
         "BPF_EVENTS",
         "XPS",
@@ -91,7 +89,7 @@ def generated_config(arch: Arch, fmt: PackageFormat, name: str = "bbr") -> str:
         selected.append(f"CRYPTO_LIB_{algo}_ARCH")
     implicit: str = "".join(f"CONFIG_{symbol}=y\n" for symbol in selected)
     return (
-        CONFIGS[arch, fmt]
+        config_inputs(arch, fmt)
         + implicit
         + "CONFIG_HZ=250\n"
         + f"CONFIG_TCP_CONG_{name.upper()}=y\nCONFIG_DEFAULT_{name.upper()}=y\n"

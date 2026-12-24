@@ -1,6 +1,6 @@
 # 内核配置与验证
 
-每个架构分别构建 DEB、RPM 和 APK。[Kconfig](https://docs.kernel.org/kbuild/kconfig.html) 通过 `KCONFIG_ALLCONFIG` 和 `make alldefconfig` 合成配置。未知选项和被依赖关系改写的值会出现在日志中。构建程序根据最终 `.config` 判断关键能力是否齐全。
+每个架构分别构建 DEB、RPM 和 APK。[Kconfig](https://docs.kernel.org/kbuild/kconfig.html#environment-variables) 通过 `KCONFIG_ALLCONFIG` 和 `make alldefconfig` 合成配置。构建和签名前都核对目标架构、最终 `.config` 与全部显式配置。选项缺失、值变化或模块变成内置都会中止流程。按 [Linux 合并脚本](https://github.com/torvalds/linux/blob/v7.4/scripts/kconfig/merge_config.sh#L317-L360)的规则，显式关闭的选项允许写成 `# CONFIG_… is not set` 或省略。
 
 安装前请先看[内核模块与驱动取舍](drivers.md)，对照系统盘、网卡和应用依赖。下文说明各项配置的选择依据和验证方法。
 

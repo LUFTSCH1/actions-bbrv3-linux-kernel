@@ -2,6 +2,7 @@
 
 import re
 from collections.abc import Collection, Mapping
+from functools import cache
 from pathlib import Path
 from typing import Final
 
@@ -141,6 +142,36 @@ def network_text_delta(
     return sum(optimized.values()) - sum(baseline.values())
 
 
+# Use the checkout's fragments for both KCONFIG_ALLCONFIG and the independent signing check.
+# Select host drivers by package format and keep distribution policy last.
+# https://docs.kernel.org/kbuild/kconfig.html#environment-variables
+# https://docs.python.org/3.11/library/pathlib.html#pathlib.Path.resolve
+# Each job has a fixed checkout and only six immutable profiles. Read each one once
+# even when multiple test cases exercise different outcomes of the same request.
+# https://docs.python.org/3.11/library/functools.html#functools.cache
+@cache
+def config_inputs(arch: Arch, fmt: PackageFormat) -> str:
+    config: Path = Path(__file__).resolve().parents[1] / "config"
+    parts: list[str] = ["guest", "network", "netfilter", arch]
+    if fmt != "apk":
+        parts.append("host")
+    if arch == "x86_64":
+        parts.append("apk-x86_64" if fmt == "apk" else "host-x86_64")
+    parts.append(fmt)
+    return "\n".join((config / f"{name}.config").read_text() for name in parts)
+
+
+# Kconfig writes disabled symbols as comments. Accept both spellings used by merge_config.sh
+# and keep strings and numeric settings intact.
+# https://github.com/torvalds/linux/blob/v7.4/scripts/kconfig/merge_config.sh#L296-L325
+# https://github.com/torvalds/linux/blob/v7.4/scripts/kconfig/merge_config.sh#L350-L360
+def config_values(text: str) -> dict[str, str]:
+    entries: list[tuple[str, str, str]] = re.findall(
+        r"^(?:CONFIG_(\w+)=(.*)|# CONFIG_(\w+) is not set)$", text, re.MULTILINE
+    )
+    return {key or disabled: "n" if disabled else value for key, value, disabled in entries}
+
+
 # Check resolved output again when signing. Match the single public TCP registration and exact
 # built-in versus module choices for the boot probes.
 # https://docs.kernel.org/kbuild/kconfig.html#environment-variables
@@ -156,7 +187,8 @@ def check_config(
 ) -> Toolchain:
     if bbr != {"name": "bbr", "file": "tcp_bbr.c"}:
         raise ValueError("Expected BBR v3 under the native TCP name")
-    cfg: dict[str, str] = dict(re.findall(r"^CONFIG_(\w+)=(.*)$", text, re.MULTILINE))
+    cfg: dict[str, str] = config_values(text)
+    requested: dict[str, str] = config_values(config_inputs(arch, fmt))
     required: dict[str, str] = dict.fromkeys(BUILTIN, "y")
     required.update(
         TCP_CONG_BBR="y",
@@ -178,7 +210,11 @@ def check_config(
     extra: dict[str, list[str]] = {
         # The crypto library selects these arch backends internally. Validate the
         # generated configuration instead of setting hidden symbols in a fragment.
+        # Check the target itself as well as the individual paravirtual and crypto options.
+        # https://github.com/torvalds/linux/blob/v7.4/arch/x86/Kconfig#L23-L27
+        # https://github.com/torvalds/linux/blob/v7.4/arch/arm64/Kconfig#L2-L7
         "x86_64": [
+            "X86_64",
             "KVM_GUEST",
             "SERIAL_8250_CONSOLE",
             "PARAVIRT_SPINLOCKS",
@@ -186,6 +222,7 @@ def check_config(
             "CRYPTO_AES_NI_INTEL",
         ],
         "aarch64": [
+            "ARM64",
             "ARM64_4K_PAGES",
             "SERIAL_AMBA_PL011_CONSOLE",
             "PCI_HOST_GENERIC",
@@ -250,10 +287,15 @@ def check_config(
             HSA_AMD_P2P="y",
         )
     required.update(dict.fromkeys(extra[arch] + extra[fmt], "y"))
+    # KCONFIG_ALLCONFIG still obeys dependencies. Fail this build if an explicit choice
+    # was lost, including m becoming y. Compare pairs so a fragment cannot override the
+    # independent boot requirements. A missing disabled option is harmless.
+    # https://docs.kernel.org/kbuild/kconfig.html#environment-variables
+    # https://github.com/torvalds/linux/blob/v7.4/scripts/kconfig/merge_config.sh#L317-L360
     problems: list[str] = [
         f"{key} expected {value}, got {cfg.get(key, 'n')}"
-        for key, value in required.items()
-        if cfg.get(key) != value
+        for key, value in sorted(requested.items() | required.items())
+        if cfg.get(key, "n") != value
     ]
     # Test negative requirements as well as selected features. A new reverse dependency must not
     # reintroduce GPU modules into the Alpine builds.

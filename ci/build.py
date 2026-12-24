@@ -27,7 +27,13 @@ from ci.models import (
 from ci.naming import BRAND, FORMATS, kernel_abi, native_arch, package_files
 from ci.package import ALPINE, package
 from ci.source import algorithm, digest, linux_archive, source_hashes
-from ci.validation import boot_samples, check_config, network_cflags, network_text_delta
+from ci.validation import (
+    boot_samples,
+    check_config,
+    config_inputs,
+    network_cflags,
+    network_text_delta,
+)
 
 # Use the bootable x86 bzImage and uncompressed arm64 Image. The latter must be loadable without a
 # decompressor in firmware.
@@ -37,20 +43,6 @@ ARCH: Final[dict[Arch, tuple[str, str]]] = {
     "x86_64": ("x86_64", "arch/x86/boot/bzImage"),
     "aarch64": ("arm64", "arch/arm64/boot/Image"),
 }
-
-
-# Assemble one KCONFIG_ALLCONFIG request. Host drivers are opt-in by format and the last fragment
-# sets distribution policy. Dependencies can still change the resolved values.
-# https://docs.kernel.org/kbuild/kconfig.html#environment-variables
-# https://docs.kernel.org/kbuild/kconfig-language.html#menu-attributes
-def config_inputs(arch: Arch, fmt: PackageFormat) -> str:
-    parts: list[str] = ["guest", "network", "netfilter", arch]
-    if fmt != "apk":
-        parts.append("host")
-    if arch == "x86_64":
-        parts.append("apk-x86_64" if fmt == "apk" else "host-x86_64")
-    parts.append(fmt)
-    return "\n".join(Path(f"config/{name}.config").read_text() for name in parts)
 
 
 # Require exactly one native object mapping before asking Kconfig to build BBR in. A stale second
@@ -236,8 +228,8 @@ def build(
     def make(*args: str) -> None:
         subprocess.run(["make", "-C", tree, *args], env=env, check=True)
 
-    # Keep optional renames visible in CI and gate required features on the final configuration.
-    # Kconfig can reject a request when a dependency changes.
+    # Preserve upstream diagnostics, then check the resolved values here and again at signing.
+    # A removed option explicitly set to n may legitimately disappear from .config.
     # https://docs.kernel.org/kbuild/kconfig.html#environment-variables
     make("KCONFIG_WARN_UNKNOWN_SYMBOLS=1", "KCONFIG_WARN_CHANGED_INPUT=1", "alldefconfig")
     config: Path = tree / ".config"

@@ -40,7 +40,7 @@ from ci.naming import (
     package_files,
 )
 from ci.source import NVIDIA_PATCH, NVIDIA_SOURCE, digest
-from ci.validation import check_boot, check_config, network_cflags
+from ci.validation import check_boot, check_config, config_inputs, network_cflags
 
 
 # The boot payload is a closed list. Debian and RPM store the ABI on the tracker, while
@@ -88,7 +88,7 @@ class ConfigTests(unittest.TestCase):
         for arch in build.ARCH:
             for fmt in FORMATS:
                 with self.subTest(arch=arch, fmt=fmt):
-                    text: str = build.config_inputs(arch, fmt)
+                    text: str = config_inputs(arch, fmt)
                     pairs: list[tuple[str, str]] = re.findall("^CONFIG_(\\w+)=(.*)$", text, re.M)
                     self.assertEqual(len(pairs), len(dict(pairs)))
                     base: str = generated_config(arch, fmt)
@@ -125,6 +125,32 @@ class ConfigTests(unittest.TestCase):
                         check_config(base + "CONFIG_TCP_CONG_BBR3=m\n", arch, fmt, BBR3, LLVM_PIN)
                     with self.assertRaisesRegex(ValueError, "DRM"):
                         check_config(base + "CONFIG_DRM=y\n", arch, fmt, BBR3, LLVM_PIN)
+
+    # Kconfig can silently revise a fragment when dependencies change. Cover choices
+    # outside the minimum boot set and the two valid representations of a disabled symbol.
+    # https://github.com/torvalds/linux/blob/v7.4/scripts/kconfig/merge_config.sh#L317-L360
+    def test_final_config_preserves_fragment_choices(self) -> None:
+        for arch in build.ARCH:
+            for fmt in FORMATS:
+                base: str = generated_config(arch, fmt)
+                target: str = "X86_64" if arch == "x86_64" else "ARM64"
+                for key, old, new in (
+                    (target, "y", "n"),
+                    ("E1000", "y", "m"),
+                    ("DM_INTEGRITY", "m", "y"),
+                    ("SQUASHFS", "n" if fmt == "apk" else "m", "y"),
+                    ("LOCALVERSION_AUTO", "n", "y"),
+                ):
+                    broken: str = base.replace(f"CONFIG_{key}={old}", f"CONFIG_{key}={new}")
+                    with (
+                        self.subTest(arch=arch, fmt=fmt, key=key),
+                        self.assertRaisesRegex(ValueError, key),
+                    ):
+                        check_config(broken, arch, fmt, BBR3, LLVM_PIN)
+                for line in ("# CONFIG_LOCALVERSION_AUTO is not set", ""):
+                    check_config(
+                        base.replace("CONFIG_LOCALVERSION_AUTO=n", line), arch, fmt, BBR3, LLVM_PIN
+                    )
 
     # Check the two optional compute stacks and the deliberate Alpine exclusions as one package
     # contract.
