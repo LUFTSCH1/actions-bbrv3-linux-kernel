@@ -19,7 +19,7 @@ PQ_PIN=REPLACE_WITH_MLDSA_PUBLIC_SHA256
 sh "$VERIFY" "$ARCHIVE_PIN" "$PQ_PIN" install.sh
 ```
 
-- **在线安装**只需下载 `install.sh` 和 `verification.tar`，按上例验证。
+- **使用 Release 安装器**时，下载 `install.sh` 和 `verification.tar`，按上例验证。直接[通过 APT 安装](apt.md#安装)时，由 APT 验证仓库签名和包摘要，无需下载这两个附件。
 - **离线安装**按 Release 表格选择格式和架构，下载基础包一栏的全部文件。选装 GPU 时另取同一行的 DRM 和对应驱动栏的全部文件。把命令末尾的 `install.sh` 换成下载的一个或多个包文件名。提前备齐发行版依赖、所需公钥及外部固件，按发行版指南检查启动条件和备用内核。
 - **核对源码**时将 `install.sh` 换为 `source.tar`。
 - **整版归档**需下载全部软件包和三个配套文件。省略两个摘要之后的文件名，脚本按签名清单检查所有软件包、`install.sh` 和 `source.tar`。
