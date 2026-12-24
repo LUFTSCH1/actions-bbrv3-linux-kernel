@@ -26,7 +26,7 @@ git rev-parse --show-object-format
 | [Rocky Linux](https://docs.rockylinux.org/releases/#current-supported-releases) | 最近两个主版本，各取该主版本的滚动镜像 |
 | [Debian](https://www.debian.org/releases/) | `stable` 和 `oldstable` |
 | [Alpine](https://alpinelinux.org/releases/) | 最近两个稳定分支，按 `主版本.次版本` 选取 |
-| Ubuntu | 24.04 LTS |
+| [Ubuntu](https://hub.docker.com/_/ubuntu#user-content-whats-in-this-image) | 最新 LTS（`ubuntu:latest`）和最新正式版（`ubuntu:rolling`） |
 
 测试版本随官方镜像更新。APK 继续用 [Alpine 3.23](https://alpinelinux.org/posts/alpine-3.23.0-released/#apk-tools-v3) 打包和签名。
 

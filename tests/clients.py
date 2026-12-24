@@ -36,13 +36,14 @@ def latest_two(repository: str, release: str) -> list[str]:
 
 
 # This is the consumer matrix. Packaging tools and the QEMU initramfs have separate baselines.
-# Debian publishes both suite aliases. Keep Ubuntu on the existing 24.04 LTS compatibility target.
+# Debian publishes both suite aliases. Ubuntu's latest tracks the newest LTS and rolling
+# tracks the newest release, even when that release is itself an LTS. Exclude devel.
 # https://www.debian.org/releases/
 # https://hub.docker.com/_/debian#user-content-supported-tags-and-respective-dockerfile-links
-# https://ubuntu.com/about/release-cycle#ubuntu-releases
+# https://hub.docker.com/_/ubuntu#user-content-whats-in-this-image
 def images(fmt: str) -> list[str]:
     if fmt == "deb":
-        return ["debian:stable", "debian:oldstable", "ubuntu:24.04"]
+        return ["debian:stable", "debian:oldstable", "ubuntu:latest", "ubuntu:rolling"]
     # Fedora Release Engineering assigns latest to stable. Its highest numbered image may
     # be Rawhide. Rocky publishes X.Y releases and updates the X images independently.
     # https://hub.docker.com/_/fedora#user-content-fedora

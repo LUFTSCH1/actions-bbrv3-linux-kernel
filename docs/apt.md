@@ -1,6 +1,6 @@
 # Debian 与 Ubuntu
 
-适用于 amd64、arm64 的 KVM 及[硬件匹配的独立服务器](kernel.md#独立服务器)，使用 GRUB 2 和 initramfs-tools。CI 使用 Debian 的 `stable`、`oldstable` 和 Ubuntu 24.04 [验证软件源](release.md#软件源测试范围)。根文件系统可用 ext4、XFS 或 Btrfs。保留可启动的发行版内核。
+适用于 amd64、arm64 的 KVM 及[硬件匹配的独立服务器](kernel.md#独立服务器)，使用 GRUB 2 和 initramfs-tools。CI 在 Debian 的 `stable`、`oldstable` 以及 Ubuntu 最新 LTS 和最新正式版上[验证软件源](release.md#软件源测试范围)。根文件系统可用 ext4、XFS 或 Btrfs。保留可启动的发行版内核。
 
 ## 安装
 

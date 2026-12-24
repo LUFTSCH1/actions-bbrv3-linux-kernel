@@ -15,11 +15,16 @@ def listing(*tags: str) -> bytes:
 
 
 class RepositoryClients(unittest.TestCase):
-    # Debian moves both aliases at release time. Ubuntu is an independent LTS target.
+    # Keep both Ubuntu aliases even when the newest release is an LTS. A numeric maximum
+    # can select a development image. Both distributions already maintain the aliases.
     # https://www.debian.org/releases/
-    def test_debian_suites_and_ubuntu_lts(self) -> None:
+    # https://hub.docker.com/_/ubuntu#user-content-whats-in-this-image
+    def test_debian_and_ubuntu_release_aliases(self) -> None:
         with patch("clients.subprocess.check_output") as lookup:
-            self.assertEqual(images("deb"), ["debian:stable", "debian:oldstable", "ubuntu:24.04"])
+            self.assertEqual(
+                images("deb"),
+                ["debian:stable", "debian:oldstable", "ubuntu:latest", "ubuntu:rolling"],
+            )
             lookup.assert_not_called()
 
     # Fedora also numbers Rawhide. Use just the stable alias. Rocky's previous release means
