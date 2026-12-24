@@ -634,13 +634,14 @@ modprobe() { ./modprobe "$@"; }
 modinfo() { ./modinfo "$@"; }
 EOF
 cp "$tmp/kvmnet" "$tmp/preflight"
-# Run the Debian preinst check against the same simulated boot and DKMS state as
-# the later trigger. No real /boot or DKMS registration may affect the fixture.
+# Run both first-install entry points against the same private boot and DKMS state.
+# dpkg uses install/upgrade. RPM passes the instance count after installation.
 # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-unpackphase
-cp "$tmp/kvmnet" "$tmp/deb-preinst"
+# https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#SCRIPTS
+cp "$tmp/kvmnet" "$tmp/check-dkms"
 sed 's|/etc/kvmnet/|./|g; s|/boot/|./boot/|g; s|/proc/vz|./vz|g
     s|/var/lib/dkms|./dkms-db|g; s|/\.dockerenv|./.dockerenv|g' \
-    packaging/deb/check-dkms >> "$tmp/deb-preinst"
+    packaging/check-dkms >> "$tmp/check-dkms"
 sed 's|^lib=/usr/lib/kvmnet$|lib=.|; s|^state=/etc/kvmnet$|state=.|; s|/etc/grub.d/|./|g
     s|/usr/share/kvmnet/|./|g; s|/boot/|./boot/|g
     s|/etc/fstab|./fstab|g; s|/sys/firmware/|./firmware/|g; s|/proc/mounts|./mounts|g; s|/proc/vz|./vz|g
@@ -707,8 +708,10 @@ EOF
             die "Installer ignored failed $probe"
         fi
         grep -Fq 'Cannot inspect DKMS' error || die "Installer continued after failed $probe"
-        if sh deb-preinst install 2>error; then die "Debian preinst ignored failed $probe"; fi
-        grep -Fq 'Cannot inspect DKMS' error || die "Debian preinst continued after failed $probe"
+        for arg in install 1; do
+            if sh check-dkms "$arg" 2>error; then die "First install ignored failed $probe"; fi
+            grep -Fq 'Cannot inspect DKMS' error || die "First install continued after failed $probe"
+        done
         if sh kvmnet configure apk 2>error; then die "Boot policy ignored failed $probe"; fi
         grep -Fq 'Cannot inspect DKMS' error || die "Boot policy continued after failed $probe"
         [ ! -e family ] && [ ! -e selected ] || die 'Recorded policy after failed DKMS probe'
@@ -718,25 +721,35 @@ EOF
     # A source can be registered without a built module or a regular dkms.conf in
     # the registry. The presence of the DKMS executable alone must not block install.
     # https://manpages.debian.org/trixie/dkms/dkms.8.en.html#ACTIONS
-    sh deb-preinst install
-    touch dkms-db/dkms.conf
-    if sh deb-preinst install 2>error; then die 'Debian preinst missed a DKMS config'; fi
-    grep -Fq dkms-db/dkms.conf error || die 'Missing DKMS configuration path'
-    rm dkms-db/dkms.conf
+    for arg in install 1; do
+        sh check-dkms "$arg"
+        touch dkms-db/dkms.conf
+        if sh check-dkms "$arg" 2>error; then die 'Missed a DKMS config'; fi
+        grep -Fq dkms-db/dkms.conf error || die 'Missing DKMS configuration path'
+        rm dkms-db/dkms.conf
+    done
     printf '%s\n' '#!/bin/sh' 'echo "example/1: added"' > dkms
-    if sh deb-preinst install 2>error; then die 'Debian preinst missed a registered source'; fi
-    grep -Fq 'example/1: added' error || die 'Missing DKMS module status'
+    for arg in install 1; do
+        if sh check-dkms "$arg" 2>error; then die 'Missed a registered source'; fi
+        grep -Fq 'example/1: added' error || die 'Missing DKMS module status'
+    done
     # A new image package can be an install on a host with a recorded selection or
     # an intentional restore. Both must retain the existing upgrade behaviour.
     # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#summary-of-ways-maintainer-scripts-are-called
-    sh deb-preinst upgrade 1 2
-    echo deb > family
-    sh deb-preinst install
-    rm family
-    touch .dockerenv
-    sh deb-preinst install
-    rm .dockerenv boot/vmlinuz-6.18.2-0-lts
-    sh deb-preinst install
+    # https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#SCRIPTS
+    sh check-dkms upgrade 1 2
+    sh check-dkms 2
+    for arg in install 1; do
+        echo policy > family
+        sh check-dkms "$arg"
+        rm family
+        touch .dockerenv
+        sh check-dkms "$arg"
+        rm .dockerenv
+    done
+    rm boot/vmlinuz-6.18.2-0-lts
+    sh check-dkms install
+    sh check-dkms 1
     printf '%s\n' '#!/bin/sh' 'exit 0' > dkms
     rmdir dkms-db
     preflight

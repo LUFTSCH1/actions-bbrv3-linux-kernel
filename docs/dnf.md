@@ -10,6 +10,13 @@ DNF 4 和 DNF 5 使用同一份配置。以 root 身份执行以下命令。提�
 (
 set -eu
 umask 022
+if command -v dkms >/dev/null; then
+    modules=$(dkms status)
+    if [ -n "$modules" ]; then
+        printf 'DKMS detected. Keep the distribution kernel.\n%s\n' "$modules" >&2
+        exit 1
+    fi
+fi
 BASE=https://luftsch1.github.io/linux-kernel-bbrv3-server
 dnf install ca-certificates grubby dracut
 command -v curl >/dev/null || dnf install curl
@@ -87,6 +94,8 @@ modprobe -S "$abi" --show-depends sch_fq_pie
 ```
 
 ## 启动钩子
+
+首次安装时，RPM 在[各包解包前](https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#Package_scripts)检查本机的 DKMS 登记。仅安装工具不影响安装。发现登记或检查失败时停止安装该包。[同一事务中的其他包仍可能继续安装](https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#EXIT_STATUS)。
 
 镜像包在 [RPM 事务末尾](https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#Transaction_scripts) 调用 [kernel-install add](https://man7.org/linux/man-pages/man8/kernel-install.8.html#COMMANDS)。系统插件生成模块索引、initramfs 和 BLS 条目。镜像直接安装到 `/boot`，节省一份常驻副本。卸载时由 `kernel-install remove` 清理对应版本。
 

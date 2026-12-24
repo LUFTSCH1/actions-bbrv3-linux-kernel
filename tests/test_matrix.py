@@ -627,6 +627,7 @@ class ConfigTests(unittest.TestCase):
                 DRM="s",
                 AMDGPU_META="b",
                 AMDGPU_PACKAGE=AMDGPU_PACKAGE,
+                CHECK_DKMS=Path("packaging/check-dkms").read_text().replace("%", "%%"),
             )
             self.assertNotRegex(spec.read_text(), "@[A-Z_]+@")
             self.assertIn("kvmnet-image-%{abi}", spec.read_text())
@@ -782,7 +783,7 @@ class DebianPackageTests(unittest.TestCase):
             # independent archives after the image's preinst has rejected the transaction.
             # https://manpages.debian.org/trixie/dpkg/dpkg-deb.1.en.html#OPTIONS
             # https://manpages.debian.org/trixie/dpkg/dpkg.1.en.html#abort
-            guard: bytes = Path("packaging/deb/check-dkms").read_bytes()
+            guard: bytes = Path("packaging/check-dkms").read_bytes()
             for file in base.glob("*.deb"):
                 name: str = file.name.split("_", 1)[0]
                 data: Path = base / name
@@ -959,6 +960,17 @@ class NativePackageTests(unittest.TestCase):
         self.assertEqual(
             {p.name for p in dest.iterdir()}, set(package_files(PLAN, "rpm", native_arch()))
         )
+        # A failed pre stops a single RPM. Check the expanded script in every header,
+        # including literal printf formats that go through the RPM macro processor.
+        # https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#EXIT_STATUS
+        # https://rpm.org/docs/6.1.x/man/rpm.8#QUERY_OPTIONS
+        guard: str = Path("packaging/check-dkms").read_text().strip()
+        for archive in dest.glob("*.rpm"):
+            pre: str = subprocess.check_output(
+                ["rpm", "-qp", "--qf", "%{PREIN}", archive], text=True
+            )
+            self.assertTrue(pre.startswith(guard), archive.name)
+            subprocess.run(["sh", "-n"], input=pre, text=True, check=True)
         image: Path = next(dest.glob("kvmnet-image-*.rpm"))
         driver: Path = next(dest.glob("kvmnet-nvidia-*.rpm"))
         amd: Path = next(dest.glob("kvmnet-amdgpu-*.rpm"))

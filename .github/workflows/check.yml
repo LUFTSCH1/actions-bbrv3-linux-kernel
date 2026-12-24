@@ -82,7 +82,7 @@ jobs:
       - name: Check POSIX shell
         run: |
           shellcheck -S error -x -s sh ci/*.sh setup/kvmnet setup/*.sh setup/lib/*.sh \
-            tests/*.sh packaging/deb/* packaging/apk/* packaging/rpm/refresh
+            tests/*.sh packaging/check-dkms packaging/deb/* packaging/apk/* packaging/rpm/refresh
 
   # Test real repository clients with disposable keys. This job never enters the release
   # environment.
