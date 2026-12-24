@@ -236,7 +236,9 @@ jobs:
         if: needs.plan.outputs.publish != 'true'
         run: python3 -m ci.repository
       # Pass production inputs only to this step after the protected environment has admitted the
-      # job. Keep private data out of job outputs.
+      # job. Match all three environment variables against the actual signers here. Pages
+      # and Release use the verified public fields without access to the signing environment.
+      # https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#vars-context
       # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idstepsenv
       # https://docs.github.com/en/actions/reference/security/secure-use#use-secrets-for-sensitive-information
       - name: Sign production repositories

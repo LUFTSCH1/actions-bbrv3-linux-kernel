@@ -11,3 +11,11 @@
 $packages
 
 [source.tar](https://github.com/$repo/releases/download/$tag/source.tar)　对应源码、补丁、构建脚本、最终配置与模块清单。
+
+**本版签名公钥**　文件均在 `verification.tar` 中。OpenPGP 主密钥指纹为 `$gpg_fingerprint`，到期时间为 $gpg_expiry。
+
+| 用途 | 公钥文件 | 文件 SHA-256 |
+| --- | --- | --- |
+| APT、DNF、Release（OpenPGP） | `archive.asc` | `$archive_sha256` |
+| APK | `kvmnet.ec.pub` | `$apk_sha256` |
+| Release（ML-DSA-65） | `kvmnet.mldsa.pub` | `$mldsa_sha256` |

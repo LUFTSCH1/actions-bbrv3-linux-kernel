@@ -10,11 +10,20 @@ from string import Template
 from urllib.error import HTTPError
 from urllib.parse import quote
 
-from ci.downloads import PAYLOADS, SIGNATURES, VERIFICATION, bundle, signed_names
+from ci.downloads import (
+    PAYLOADS,
+    PUBLIC_KEYS,
+    SIGNATURES,
+    VERIFICATION,
+    bundle,
+    key_fields,
+    signed_names,
+)
 from ci.metadata import read_json
 from ci.models import BuildPlan, Checkout, ReleaseManifest
 from ci.naming import ARCHES, FORMATS, download_name, homepage, package_files
 from ci.plan import PreviousRelease, checkout, last_release, version_key
+from ci.source import digest
 
 
 # Derive the public package list from the plan, never from a staging directory or glob.
@@ -54,6 +63,11 @@ def release_assets(directory: Path, output: Path, plan: ReleaseManifest) -> list
         or any(p.is_symlink() or not p.is_file() for p in paths)
     ):
         raise ValueError("Release assets differ from the signed checksum list")
+    # The signed manifest supplies the displayed digests. Check them against the exact files
+    # entering this tag's verification bundle, independently of the current Pages deployment.
+    # https://manpages.debian.org/trixie/coreutils/sha256sum.1.en.html#DESCRIPTION
+    if plan["keys"] != {name: digest(directory / name) for name in PUBLIC_KEYS}:
+        raise ValueError("Public keys differ from the release manifest")
     verification: Path = output / "verification.tar"
     bundle(verification, {name: directory / name for name in VERIFICATION}, plan["serial"])
     return [*(directory / name for name in payloads), verification]
@@ -99,6 +113,7 @@ def release_notes(plan: ReleaseManifest) -> str:
         packages=package_table(plan, base),
         repo=homepage().removeprefix("https://github.com/"),
         commit=plan["commit"],
+        **key_fields(plan),
     )
     return (
         f"{body}\n<!-- kvmnet-gpg-expires:{plan['gpg_expires']} -->\n"

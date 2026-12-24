@@ -19,8 +19,14 @@ from unittest.mock import patch
 from fixtures import SOURCE, build_result, driver_fixture, kernel_fixture
 
 from ci import package, pages, release, repository
-from ci.downloads import PAYLOADS, VERIFICATION
-from ci.models import PackagedBuild, ReleaseManifest, RepositoryManifest, SourceManifest
+from ci.downloads import PAYLOADS, PUBLIC_KEYS, VERIFICATION, key_fields
+from ci.models import (
+    PackagedBuild,
+    ReleaseManifest,
+    RepositoryManifest,
+    SigningIdentity,
+    SourceManifest,
+)
 from ci.naming import ARCHES, PACKAGE, kernel_abi, package_files
 from ci.source import digest
 
@@ -35,6 +41,26 @@ SIGNING: Final[bool] = os.environ.get("KVMNET_TEST_SIGNING") == "1"
 # https://docs.python.org/3.11/library/os.html#os.environ
 # https://docs.python.org/3.11/library/subprocess.html#subprocess.run
 class SignaturePolicy(unittest.TestCase):
+    # Neither template should accept truncated pins, extra keys or unchecked markup.
+    # https://www.rfc-editor.org/rfc/rfc9580.html#section-5.5.4
+    # https://docs.python.org/3.11/library/re.html#re.fullmatch
+    def test_public_signing_fields(self) -> None:
+        pins: dict[str, str] = {k: hashlib.sha256(k.encode()).hexdigest() for k in PUBLIC_KEYS}
+        identity: SigningIdentity = {
+            "fingerprint": "AB" * 20,
+            "keys": pins,
+            "gpg_expires": 1893456000,
+        }
+        for length in (40, 64):
+            identity["fingerprint"] = "F" * length
+            self.assertEqual(key_fields(identity)["gpg_fingerprint"], "F" * length)
+        for keys in ({}, {**pins, "other": "0" * 64}, {**pins, "archive.asc": "a" * 63}):
+            with self.assertRaisesRegex(ValueError, "Invalid public signing identity"):
+                key_fields({**identity, "keys": keys})
+        for fingerprint in ("A" * 16, "A" * 39 + "<"):
+            with self.assertRaisesRegex(ValueError, "Invalid public signing identity"):
+                key_fields({**identity, "fingerprint": fingerprint})
+
     def test_signing_inputs_are_private_before_collecting_artifacts(self) -> None:
         variables: dict[str, str] = {
             "RELEASE_GPG_B64": "one",
@@ -281,12 +307,41 @@ class SigningIntegration(unittest.TestCase):
             home: Path = Path(tmp)
             os.environ["GNUPGHOME"] = tmp
             try:
-                key, ec, pq = repository.prepare_keys(home, None)
+                identity, ec, pq = repository.prepare_keys(home, None)
+                key: str = identity["fingerprint"]
                 repository.apt(key)
                 repository.rpm(home, key)
                 repository.apk(ec)
-                manifest: ReleaseManifest = repository.publish_files(metadata, key, pq)
+                # The Pages artifact publishes the entire directory. No additional key
+                # material may be staged even when the release bundle would filter it out.
+                # https://github.com/actions/upload-pages-artifact#artifact-validation
+                extra: Path = repository.SITE / "keys/unexpected"
+                extra.touch()
+                with self.assertRaisesRegex(ValueError, "Unexpected public key files"):
+                    repository.publish_files(metadata, identity, pq)
+                extra.unlink()
+                certificate: Path = repository.SITE / "keys/archive.asc"
+                exported: bytes = certificate.read_bytes()
+                certificate.write_bytes(exported + b"\n")
+                with self.assertRaisesRegex(ValueError, "Invalid public key file"):
+                    repository.publish_files(metadata, identity, pq)
+                certificate.write_bytes(exported)
+                manifest: ReleaseManifest = repository.publish_files(metadata, identity, pq)
                 self.assertGreater(manifest["gpg_expires"], time.time())
+                # Match the visible values to the actual exports and keep historical notes
+                # independent of the current signing environment and Pages deployment.
+                # https://manpages.debian.org/trixie/apt/apt-secure.8.en.html#REPOSITORY_CONFIGURATION
+                html: str = (repository.SITE / "index.html").read_text(encoding="utf-8")
+                with patch.dict(os.environ, GPG_FINGERPRINT="different"):
+                    notes: str = release.release_notes(manifest)
+                for value in (key, key_fields(manifest)["gpg_expiry"]):
+                    self.assertIn(value, html)
+                    self.assertIn(value, notes)
+                for name in PUBLIC_KEYS:
+                    pin: str = digest(repository.SITE / "keys" / name)
+                    self.assertIn(f'href="keys/{name}"', html)
+                    self.assertIn(f"<code>{pin}</code>", html)
+                    self.assertIn(f"| `{name}` | `{pin}` |", notes)
                 # Ensure Pages verification covers every published package and transitive index.
                 # https://manpages.debian.org/trixie/apt/apt-secure.8.en.html#SIGNED_REPOSITORIES
                 checks: dict[str, str] = pages.published_files(repository.ASSETS)
@@ -314,21 +369,28 @@ class SigningIntegration(unittest.TestCase):
                 ("kvmnet.mldsa", "RELEASE_MLDSA_B64"),
             ):
                 env[variable] = base64.b64encode((private / name).read_bytes()).decode()
-            with (
-                tempfile.TemporaryDirectory() as fresh,
-                patch.dict(os.environ, env, GNUPGHOME=fresh),
-            ):
-                site: Path = Path(fresh) / "site"
-                site.mkdir()
-                try:
-                    with patch.object(repository, "SITE", site):
-                        imported, _, _ = repository.prepare_keys(
-                            Path(fresh), repository.take_signing_keys(True)
-                        )
-                    self.assertEqual(imported, key)
-                    self.assertEqual({p.name: digest(p) for p in (site / "keys").iterdir()}, pins)
-                finally:
-                    subprocess.run(["gpgconf", "--kill", "gpg-agent"])
+            # Exercise each independent variable through the production entry point.
+            # No release may proceed with a mismatched pin, even if the other two match.
+            # https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#vars-context
+            for mismatch in (None, "GPG_FINGERPRINT", "APK_PUBLIC_SHA256", "MLDSA_PUBLIC_SHA256"):
+                with (
+                    self.subTest(mismatch=mismatch),
+                    tempfile.TemporaryDirectory() as fresh,
+                    patch.dict(os.environ, env, GNUPGHOME=fresh),
+                    patch.object(repository, "SITE", Path(fresh) / "site"),
+                ):
+                    repository.SITE.mkdir()
+                    try:
+                        secrets = repository.take_signing_keys(True)
+                        if mismatch is not None:
+                            os.environ[mismatch] = "wrong"
+                            with self.assertRaisesRegex(ValueError, "pinned identities"):
+                                repository.prepare_keys(Path(fresh), secrets)
+                        else:
+                            imported, _, _ = repository.prepare_keys(Path(fresh), secrets)
+                            self.assertEqual(imported, identity)
+                    finally:
+                        subprocess.run(["gpgconf", "--kill", "gpg-agent"])
 
         for arch in ARCHES:
             repo: Path = repository.SITE / "rpm" / arch

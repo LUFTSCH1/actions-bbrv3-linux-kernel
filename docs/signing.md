@@ -4,7 +4,11 @@
 
 ## 验证下载
 
-在可信的工作站上准备 GnuPG、`gpgv`、`tar`、`sha256sum` 和支持 [ML-DSA 的 OpenSSL 3.5+](https://docs.openssl.org/3.5/man1/openssl-pkeyutl/)。从可信检出取得[验证脚本](../setup/verify-release.sh)。从独立渠道确认 `archive.asc` 和 `kvmnet.mldsa.pub` 两个公钥文件的 SHA-256。
+在可信的工作站上准备 GnuPG、`gpgv`、`tar`、`sha256sum` 和支持 [ML-DSA 的 OpenSSL 3.5+](https://docs.openssl.org/3.5/man1/openssl-pkeyutl/)。从可信检出取得[验证脚本](../setup/verify-release.sh)。
+
+核对目标版本 Release 正文中的签名公钥。将 `archive.asc` 的文件 SHA-256 填入 `ARCHIVE_PIN`，将 `kvmnet.mldsa.pub` 的文件 SHA-256 填入 `PQ_PIN`。[软件源首页](https://luftsch1.github.io/linux-kernel-bbrv3-server/#signing-keys)显示当前版本的公钥。验证旧版时使用旧版的摘要和归档。
+
+Release 和 Pages 由同一工作流发布。首次直接采用页面上的值，信任就建立在该 GitHub 项目及其发布流程上。需要独立验证发布者身份时，请与预先保存或通过独立可信渠道取得的指纹和摘要比对。已固定的值发生变化时，先查明[续期或换钥](release.md#续期与换钥)原因。
 
 从同一版 Release 下载 `verification.tar` 和所需附件，放到空目录中，保留原文件名。进入该目录执行以下命令。脚本会读取归档中的校验清单、签名、公钥和构建清单，无需手动解包。
 
@@ -35,7 +39,7 @@ sh "$VERIFY" "$ARCHIVE_PIN" "$PQ_PIN" install.sh manifest.json manifest.json.asc
     kvmnet.ec.pub project-source.tar.gz *-kernel.config *-modules.txt
 ```
 
-此处信任来自已核对的 Actions 运行。将验证过的 `install.sh` 复制到测试机，配合同次运行的 `trial-repository` 使用。临时公钥只用于本次隔离测试。正式发布时须通过独立渠道确认公钥摘要。
+此处信任来自已核对的 Actions 运行。将验证过的 `install.sh` 复制到测试机，配合同次运行的 `trial-repository` 使用。临时公钥只用于本次隔离测试。正式发布的公钥见[验证下载](#验证下载)。
 
 ## 包管理器的信任范围
 
@@ -53,7 +57,7 @@ sh "$VERIFY" "$ARCHIVE_PIN" "$PQ_PIN" install.sh manifest.json manifest.json.asc
 
 [同一把 OpenPGP 密钥续期](release.md#续期与换钥)后，指纹保持不变。新的自签名写入了新的到期时间，`archive.asc` 的 SHA-256 随之改变。已安装的公钥副本仍记录旧期限。请在旧期限结束前完成更新。Alpine 的 APK 公钥不受这次续期影响。
 
-确认维护者已[发布续期后签署的新索引](release.md#续期与换钥)，再下载新的 `archive.asc`。从独立渠道取得 SHA-256，在文件所在目录核对摘要、原有完整指纹和新到期时间。任何一项不符都应停止。
+确认维护者已[发布续期后签署的新索引](release.md#续期与换钥)，再从[软件源首页](https://luftsch1.github.io/linux-kernel-bbrv3-server/#signing-keys)下载新的 `archive.asc`。在文件所在目录核对新文件的 SHA-256、此前保存的完整指纹和新的到期时间。任何一项不符都应停止。
 
 ```sh
 PIN=REPLACE_WITH_NEW_ARCHIVE_ASC_SHA256

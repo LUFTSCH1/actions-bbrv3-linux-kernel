@@ -13,7 +13,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 
 from ci import release
-from ci.downloads import PAYLOADS, SIGNATURES, VERIFICATION
+from ci.downloads import PAYLOADS, PUBLIC_KEYS, SIGNATURES, VERIFICATION
 from ci.models import Checkout, Plan
 from ci.naming import ARCHES, FORMATS, package_files
 from ci.plan import PreviousRelease, checkout, google_refs, last_release, plan, recipe
@@ -208,7 +208,6 @@ class GitFormats(unittest.TestCase):
     def test_release_uses_the_full_project_commit(self) -> None:
         project: Checkout = {"commit": "d" * 64, "object_format": "sha256"}
         inputs: Plan = plan("7.3.10", {"v3": "e" * 40}, "recipe", None, 100)
-        manifest: dict[str, object] = {**inputs, **project, "gpg_expires": 1893456000}
         with (
             tempfile.TemporaryDirectory() as tmp,
             chdir(tmp),
@@ -220,6 +219,18 @@ class GitFormats(unittest.TestCase):
         ):
             path: Path = Path("assets/manifest.json")
             path.parent.mkdir()
+            # Distinct fixture bytes catch a digest placed next to the wrong filename.
+            # https://docs.python.org/3.11/library/hashlib.html#hashlib.file_digest
+            for name in PUBLIC_KEYS:
+                (path.parent / name).write_bytes(name.encode())
+            pins: dict[str, str] = {name: digest(path.parent / name) for name in PUBLIC_KEYS}
+            manifest: dict[str, object] = {
+                **inputs,
+                **project,
+                "fingerprint": "AB" * 20,
+                "keys": pins,
+                "gpg_expires": 1893456000,
+            }
             path.write_text(json.dumps(manifest))
             checksums: Path = path.parent / "SHA256SUMS"
             checksums.write_text(f"{digest(path)}  manifest.json\n")
@@ -238,6 +249,11 @@ class GitFormats(unittest.TestCase):
             )
             for suffix in ("asc", "mldsa"):
                 (path.parent / f"SHA256SUMS.{suffix}").touch()
+            changed: Path = path.parent / "archive.asc"
+            changed.write_bytes(b"unrelated key")
+            with self.assertRaisesRegex(ValueError, "Public keys differ"):
+                release.main(preview=True)
+            changed.write_bytes(changed.name.encode())
             with redirect_stdout(io.StringIO()) as preview:
                 release.main(preview=True)
             self.assertIn("发布预览", preview.getvalue())
@@ -268,6 +284,10 @@ class GitFormats(unittest.TestCase):
             body: str = data["body"]
             self.assertTrue(preview.getvalue().endswith(body))
             self.assertNotIn("发布预览", body)
+            self.assertIn("AB" * 20, body)
+            self.assertIn("2030-01-01 00:00:00 UTC", body)
+            for name, pin in pins.items():
+                self.assertIn(f"| `{name}` | `{pin}` |", body)
             for guide in ("apt", "dnf", "apk", "drivers"):
                 self.assertIn(
                     f"(https://github.com/owner/repo/blob/{project['commit']}/docs/{guide}.md)",

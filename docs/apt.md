@@ -8,7 +8,7 @@
 
 已配好项目签名源的系统可直接运行 `sudo apt-get update && sudo apt-get install luft-linux-bbrv3-server`。跟踪包会记录原厂内核变体并选择项目内核。
 
-以下命令在可信版本的项目根目录执行。若使用[验签后的 Release 附件](signing.md#验证下载)，将 `setup/install.sh` 换为 `./install.sh`。`BASE` 为 Pages 根地址，`PIN` 为维护者通过可信渠道发布的 `archive.asc` 文件 SHA-256。这个值有 64 位，和 OpenPGP 指纹不同。
+以下命令在可信版本的项目根目录执行。若使用[验签后的 Release 附件](signing.md#验证下载)，将 `setup/install.sh` 换为 `./install.sh`。`BASE` 为 Pages 根地址。按[首次信任说明](signing.md#验证下载)核对[软件源首页](https://luftsch1.github.io/linux-kernel-bbrv3-server/#signing-keys)的 `archive.asc` 文件 SHA-256，将 64 位十六进制值填入 `PIN`。
 
 ```sh
 sudo apt-get update

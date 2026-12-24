@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>$project · 软件源签名公钥</title>
+  <!--
+  # Wrap long tags and digests without adding spaces or hyphens to the copied text.
+  # https://www.w3.org/TR/css-text-3/#overflow-wrap-property
+  -->
+  <style>
+    :root { color-scheme: light dark; --ink: #192e40; --muted: #4a6276; --link: #005ea8; --line: #cbd7df }
+    @media (prefers-color-scheme: dark) {
+      :root { --ink: #e1ebf3; --muted: #adbfce; --link: #83caff; --line: #435567 }
+    }
+    body { max-width: 51rem; margin: auto; padding: 2rem 5%; font: 1rem/1.6 system-ui, sans-serif;
+           color: var(--ink); overflow-wrap: anywhere }
+    a { color: var(--link); text-underline-offset: 0.17em }
+    h1 { margin: 0; font-size: 1.45rem }
+    h2 { font-size: 1.25rem; margin: 2rem 0 .5rem }
+    p { margin: .35rem 0; color: var(--muted) }
+    code { font: .95rem/1.6 ui-monospace, Consolas, monospace; user-select: all }
+    dt { padding-top: .9rem; border-top: 1px solid var(--line); font-weight: 600 }
+    dd { margin: .25rem 0 1rem }
+    footer { border-top: 1px solid var(--line); padding-top: 1rem; display: flex; flex-wrap: wrap; gap: .5rem 1.25rem }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>$project</h1>
+    <p>当前软件源　<code>$tag</code></p>
+  </header>
+  <main>
+    <h2 id="signing-keys">签名公钥</h2>
+    <p>点击文件名下载公钥。在线安装时，将 APT、DNF 或 APK 对应的文件 SHA-256 填入 <code>PIN</code>。</p>
+    <p>核对历史版本时，请使用该版 Release 的摘要和 <code>verification.tar</code>。<a href="$guide#验证下载">验签指南</a></p>
+    <dl>
+      <dt>APT、DNF、Release（OpenPGP） · <a href="keys/archive.asc" download>archive.asc</a></dt>
+      <dd>
+        文件 SHA-256　<code>$archive_sha256</code><br>
+        OpenPGP 主密钥指纹　<code>$gpg_fingerprint</code><br>
+        到期时间　$gpg_expiry
+      </dd>
+      <dt>APK · <a href="keys/kvmnet.ec.pub" download>kvmnet.ec.pub</a></dt>
+      <dd>文件 SHA-256　<code>$apk_sha256</code></dd>
+      <dt>Release（ML-DSA-65） · <a href="keys/kvmnet.mldsa.pub" download>kvmnet.mldsa.pub</a></dt>
+      <dd>文件 SHA-256　<code>$mldsa_sha256</code></dd>
+    </dl>
+  </main>
+  <footer>
+    <a href="manifest.json">构建清单</a>
+    <a href="LICENSE">项目许可</a>
+    <a href="source/">对应源码</a>
+    <a href="SHA256SUMS">SHA-256 清单</a>
+    <a href="SHA256SUMS.asc">OpenPGP 签名</a>
+    <a href="SHA256SUMS.mldsa">ML-DSA-65 签名</a>
+  </footer>
+</body>
+</html>

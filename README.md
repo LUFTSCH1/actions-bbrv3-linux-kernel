@@ -6,7 +6,7 @@
 
 在[正式发布](https://github.com/LUFTSCH1/linux-kernel-bbrv3-server/releases)中按包格式和架构下载离线包。对应版本的配置和模块清单收录在 [`source.tar`](docs/licensing.md#取得对应源码) 中。Actions 试跑包仅供隔离测试。
 
-在线安装时，下载 `install.sh` 和 `verification.tar`，[验签](docs/signing.md#验证下载)后按发行版指南运行[安装脚本](setup/install.sh)注册签名软件源。此后由 APT、DNF 或 APK 更新 `luft-linux-bbrv3-server`，管理员安排重启。
+在线安装时，下载 `install.sh` 和 `verification.tar`，[验签](docs/signing.md#验证下载)后从[软件源首页](https://luftsch1.github.io/linux-kernel-bbrv3-server/#signing-keys)取得对应公钥的 SHA-256，按发行版指南运行[安装脚本](setup/install.sh)注册软件源。此后由 APT、DNF 或 APK 更新 `luft-linux-bbrv3-server`，管理员安排重启。
 
 [NVIDIA](docs/nvidia.md) 和 [AMD](docs/amdgpu.md) 显卡驱动仅供 DEB 和 RPM 用户选装。Alpine 轻量内核不包含这两类驱动。
 

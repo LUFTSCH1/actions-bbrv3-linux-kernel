@@ -9,10 +9,12 @@ import shutil
 import subprocess
 import tempfile
 from collections.abc import Iterator
+from html import escape
 from pathlib import Path
+from string import Template
 from typing import Final
 
-from ci.downloads import bundle
+from ci.downloads import PUBLIC_KEYS, bundle, key_fields
 from ci.licenses import PROJECT
 from ci.models import (
     Arch,
@@ -23,6 +25,7 @@ from ci.models import (
     PackageFormat,
     ReleaseManifest,
     RepositoryManifest,
+    SigningIdentity,
     SourceManifest,
     Toolchain,
 )
@@ -31,6 +34,7 @@ from ci.naming import (
     FORMATS,
     NVIDIA_VERSION,
     PROJECT_NAME,
+    homepage,
     kernel_abi,
     package_files,
     release_id,
@@ -291,7 +295,7 @@ def export_public(private: Path, public: Path, algorithm: str) -> None:
 # keys and then follow the same import and verification path.
 # https://docs.python.org/3.11/library/base64.html#base64.b64decode
 # https://docs.python.org/3.11/library/tempfile.html#tempfile.TemporaryDirectory
-def prepare_keys(home: Path, secrets: dict[str, str] | None) -> tuple[str, Path, Path]:
+def prepare_keys(home: Path, secrets: dict[str, str] | None) -> tuple[SigningIdentity, Path, Path]:
     keys: Path = SITE / "keys"
     keys.mkdir()
     private: Path = home / "private"
@@ -325,17 +329,29 @@ def prepare_keys(home: Path, secrets: dict[str, str] | None) -> tuple[str, Path,
     pq: Path = private / "kvmnet.mldsa"
     export_public(ec, keys / "kvmnet.ec.pub", "ASN1 OID: secp384r1")
     export_public(pq, keys / "kvmnet.mldsa.pub", "ML-DSA-65 Public-Key:")
-    # Check independently configured public pins in production. A successfully imported but
-    # unintended key must stop the release.
+    # Report the primary key's actual expiration time (field seven), including after renewal.
+    # https://github.com/gpg/gnupg/blob/a17cd7e9089bb4b89cb0edc5731778c4d1906a0f/doc/DETAILS#L149-L153
+    listing = output("gpg", "--batch", "--with-colons", "--list-keys", key).decode()
+    (expires,) = (row.split(":")[6] for row in listing.splitlines() if row.startswith("pub:"))
+    identity: SigningIdentity = {
+        "gpg_expires": int(expires),
+        "fingerprint": key,
+        "keys": {name: digest(keys / name) for name in PUBLIC_KEYS},
+    }
+    # Bind the public fields once, immediately after export. Production must match all
+    # three configured identities before making the first signature. The archive digest
+    # follows the exported certificate on renewal without a fourth environment variable.
+    # https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#vars-context
+    # https://manpages.debian.org/trixie/gpg/gpg.1.en.html#export-minimal
     # https://docs.github.com/en/actions/reference/security/secure-use#use-secrets-for-sensitive-information
     # https://manpages.debian.org/trixie/coreutils/sha256sum.1.en.html#DESCRIPTION
     if secrets is not None and (
         key != os.environ["GPG_FINGERPRINT"]
-        or digest(keys / "kvmnet.ec.pub") != os.environ["APK_PUBLIC_SHA256"]
-        or digest(keys / "kvmnet.mldsa.pub") != os.environ["MLDSA_PUBLIC_SHA256"]
+        or identity["keys"]["kvmnet.ec.pub"] != os.environ["APK_PUBLIC_SHA256"]
+        or identity["keys"]["kvmnet.mldsa.pub"] != os.environ["MLDSA_PUBLIC_SHA256"]
     ):
         raise ValueError("Release keys do not match the pinned identities")
-    return key, ec, pq
+    return identity, ec, pq
 
 
 # Name both the detached signature and its exact input during verification to avoid inference from
@@ -543,27 +559,45 @@ def source_checksums(plan: SourceManifest) -> dict[str, str]:
     return checks
 
 
+# Keep all links to live repository files relative for project Pages and custom domains.
+# Escape the project metadata and reject missing template fields before signing the page.
+# https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages#types-of-github-pages-sites
+# https://docs.python.org/3.11/library/html.html#html.escape
+# https://docs.python.org/3.11/library/string.html#template-strings
+def index_page(plan: RepositoryManifest, identity: SigningIdentity) -> str:
+    template: Template = Template(
+        Path(__file__).with_name("index.html").read_text(encoding="utf-8")
+    )
+    return template.substitute(
+        project=escape(PROJECT_NAME),
+        tag=escape(plan["tag"]),
+        guide=escape(f"{homepage()}/blob/{plan['commit']}/docs/signing.md"),
+        **key_fields(identity),
+    )
+
+
 # Record the repository roots checked by each native client and the exact public keys in the
 # manifest before computing release checksums.
 # https://manpages.debian.org/trixie/apt/apt-secure.8.en.html#SIGNED_REPOSITORIES
 # https://dnf.readthedocs.io/en/latest/conf_ref.html#repo-gpgcheck-label
 # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-mkndx.8.scd#L13-L45
-def publish_files(plan: RepositoryManifest, key: str, pq: Path) -> ReleaseManifest:
-    for path in (SITE / "keys").iterdir():
-        shutil.copyfile(path, ASSETS / path.name)
-    # Include both landing pages in the signed manifest so the public check also catches
-    # a missing or stale link to the source directory. Neither page embeds a manifest hash.
-    # https://github.com/torvalds/linux/blob/v7.4/LICENSES/preferred/GPL-2.0#L153-L189
-    save(
-        SITE / "index.html",
-        (
-            f'<!doctype html><meta charset="utf-8"><title>{PROJECT_NAME}</title>'
-            f'<h1>{PROJECT_NAME} {plan["tag"]}</h1><a href="manifest.json">Manifest</a> · '
-            '<a href="LICENSE">Project license</a> · <a href="source/">Corresponding source</a> · '
-            '<a href="SHA256SUMS">SHA-256</a> · <a href="SHA256SUMS.asc">OpenPGP</a>'
-            ' · <a href="SHA256SUMS.mldsa">ML-DSA-65</a>'
-        ).encode(),
-    )
+def publish_files(plan: RepositoryManifest, identity: SigningIdentity, pq: Path) -> ReleaseManifest:
+    key: str = identity["fingerprint"]
+    # The entire site is deployed. Refuse unexpected files even if the release archive would
+    # have omitted them. The three exports are the only public files allowed in keys/.
+    # https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages#configuring-the-upload-pages-artifact-action
+    keys: Path = SITE / "keys"
+    if {p.name for p in keys.iterdir()} != set(PUBLIC_KEYS):
+        raise ValueError("Unexpected public key files")
+    for name in PUBLIC_KEYS:
+        path: Path = keys / name
+        if path.is_symlink() or not path.is_file() or digest(path) != identity["keys"][name]:
+            raise ValueError(f"Invalid public key file: {name}")
+        shutil.copyfile(path, ASSETS / name)
+    # Render before hashing the site. Both landing pages are covered by the signed manifest,
+    # so the deployment check also detects stale keys or links on the live page.
+    # https://docs.python.org/3.11/library/hashlib.html#hashlib.file_digest
+    save(SITE / "index.html", index_page(plan, identity).encode())
     roots: list[str] = [
         "index.html",
         "source/index.html",
@@ -586,15 +620,9 @@ def publish_files(plan: RepositoryManifest, key: str, pq: Path) -> ReleaseManife
     indexes: set[str] = set(roots)
     for pattern in ("apt/dists/**/*", "rpm/*/repodata/*"):
         indexes.update(p.relative_to(SITE).as_posix() for p in SITE.glob(pattern) if p.is_file())
-    # Report the primary key's actual expiration time (field seven), including after renewal.
-    # https://github.com/gpg/gnupg/blob/a17cd7e9089bb4b89cb0edc5731778c4d1906a0f/doc/DETAILS#L149-L153
-    listing: str = output("gpg", "--batch", "--with-colons", "--list-keys", key).decode()
-    (expires,) = (row.split(":")[6] for row in listing.splitlines() if row.startswith("pub:"))
     manifest: ReleaseManifest = {
         **plan,
-        "gpg_expires": int(expires),
-        "fingerprint": key,
-        "keys": {p.name: digest(p) for p in (SITE / "keys").iterdir()},
+        **identity,
         "repository_sha256": {
             **{name: digest(SITE / name) for name in sorted(indexes)},
             **source_checksums(plan),
@@ -672,12 +700,12 @@ def main() -> None:
         home: Path = Path(tmp)
         os.environ["GNUPGHOME"] = tmp
         try:
-            key, ec, pq = prepare_keys(home, secrets)
+            identity, ec, pq = prepare_keys(home, secrets)
             del secrets
-            apt(key)
-            rpm(home, key)
+            apt(identity["fingerprint"])
+            rpm(home, identity["fingerprint"])
             apk(ec)
-            publish_files(plan, key, pq)
+            publish_files(plan, identity, pq)
         finally:
             subprocess.run(["gpgconf", "--kill", "gpg-agent"])
 

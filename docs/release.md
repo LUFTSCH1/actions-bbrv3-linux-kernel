@@ -67,7 +67,7 @@ sh "$KEYGEN" kvmnet-signing
 cd kvmnet-signing
 ```
 
-脚本生成 Ed25519、ECDSA P-384 和 ML-DSA-65 三套独立密钥。OpenPGP 用户 ID 固定为 `luft-linux-bbrv3-server archive`，有效期两年。CI 需要无口令私钥。离线加密备份整个目录，限制本地访问，不要提交或打印私钥。将[续期](#续期与换钥)加入维护日历，首次提醒设在到期前 90 天。保留初次生成的 `gnupg/openpgp-revocs.d/` 吊销证书。
+脚本生成 Ed25519、ECDSA P-384 和 ML-DSA-65 三套独立密钥。OpenPGP 用户 ID 固定为 `luft-linux-bbrv3-server archive`，有效期两年。CI 需要无口令私钥。将脚本输出的完整指纹和三份公钥摘要随密钥目录一起离线加密备份，供首次发布核对。限制本地访问，不要提交或打印私钥。将[续期](#续期与换钥)加入维护日历，首次提醒设在到期前 90 天。保留初次生成的 `gnupg/openpgp-revocs.d/` 吊销证书。
 
 ### 配置签名环境
 
@@ -86,10 +86,11 @@ PQ_PIN=$(sha256sum kvmnet.mldsa.pub | cut -d' ' -f1)
 gh variable set GPG_FINGERPRINT --env signing --repo "$REPO" --body "$FPR"
 gh variable set APK_PUBLIC_SHA256 --env signing --repo "$REPO" --body "$APK_PIN"
 gh variable set MLDSA_PUBLIC_SHA256 --env signing --repo "$REPO" --body "$PQ_PIN"
-sha256sum archive.asc kvmnet.ec.pub kvmnet.mldsa.pub
 ```
 
-通过可信渠道向安装者公布三个公钥文件的 SHA-256 与完整 OpenPGP 指纹。只从待验证的同一站点获取公钥和哈希，无法独立确认首次信任。
+每次正式发布时，[签名任务](../.github/workflows/release.yml)读取 `signing` 环境的三个变量，与实际签名密钥逐一核对。任一不符即停止。工作流从本次导出的 `archive.asc` 计算 SHA-256，从 OpenPGP 主密钥读取到期时间，无需另设变量。
+
+[软件源首页](https://luftsch1.github.io/linux-kernel-bbrv3-server/#signing-keys)列出当前公钥下载链接、文件摘要、完整指纹和到期时间。每版 [Release 正文](../ci/release.md)从该版签名清单读取相同字段，三份公钥随 `verification.tar` 一同发布。无需手工发布公钥或编辑页面。
 
 ### 首次发布与自动构建
 
@@ -155,7 +156,7 @@ Pages 只保留当前版本。客户端若看到旧索引中包路径返回 404�
    ```
 
 4. **在旧期限内先发布新索引，再更新客户端。** 手动以 `publish=true`、`force=true` 发布。密钥不参与构建去重，强制构建会生成新修订。核对 Pages 的 `keys/archive.asc` 和 Release 的 `verification.tar` 中的 `archive.asc`、指纹与新到期时间。分别用新旧公钥验证已上线的索引。
-5. 通过独立渠道公布新公钥摘要，按[客户端续期步骤](signing.md#更新已有客户端的公钥)在旧期限前更新已有主机。确认三种客户端的升级结果，再恢复调度。下次续期使用本次新备份作为输入。
+5. 核对两页自动展示的新摘要和到期时间，按[客户端续期步骤](signing.md#更新已有客户端的公钥)在旧期限前更新已有主机。确认三种客户端的升级结果，再恢复调度。下次续期使用本次新备份作为输入。
 
 项目用 [GnuPG `export-minimal`](https://manpages.debian.org/trixie/gpg/gpg.1.en.html#export-minimal) 仅保留最新自签名。若先换公钥，旧 `InRelease` 的签署时间早于该自签名。Debian 13 和 Ubuntu 26.10 的 APT 在此情况下报 `No binding signature at time`。验证历史 Release 时使用该版的公钥和已核对的摘要。
 

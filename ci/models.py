@@ -151,12 +151,17 @@ class RepositoryManifest(SourceManifest):
     builds: list[PackagedBuild]
 
 
-# Include the public trust material and repository indexes in the final manifest so clients can
-# check published content.
-# https://manpages.debian.org/trixie/apt/apt-secure.8.en.html#SIGNED_REPOSITORIES
-# https://dnf.readthedocs.io/en/latest/conf_ref.html#repo-gpgcheck-label
-class ReleaseManifest(RepositoryManifest):
+# Pages needs the public key information before its own checksum can enter the manifest.
+# Keep the same fields in the signed JSON used later to render the release notes.
+# https://docs.python.org/3.11/library/typing.html#typing.TypedDict
+class SigningIdentity(TypedDict):
     fingerprint: str
     keys: dict[str, str]
     gpg_expires: int
+
+
+# Bind the public signing identity and repository indexes to the same release.
+# https://manpages.debian.org/trixie/apt/apt-secure.8.en.html#SIGNED_REPOSITORIES
+# https://dnf.readthedocs.io/en/latest/conf_ref.html#repo-gpgcheck-label
+class ReleaseManifest(RepositoryManifest, SigningIdentity):
     repository_sha256: dict[str, str]
