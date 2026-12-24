@@ -151,6 +151,37 @@ check_driver() {
     modprobe -S "$1" --show-depends nvidia_uvm >/dev/null
 }
 
+# In-place Alpine updates can leave a new kernel with an old initramfs. Run this
+# check only for an active policy. The selected file holds the ABI on success and
+# the vendor flavour while awaiting repair.
+# https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L39-L46
+# https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-query.8.scd#L114-L123
+check_apk_refresh() {
+    selected=$(cat "$state/selected")
+    if [ "$selected" = "$fallback" ]; then
+        # A skipped repair leaves the previous ABI's nonempty initramfs in place.
+        # Require another trigger attempt even for an explicit selection.
+        # https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L3-L9
+        apk_trigger_retried || die 'Enable the trigger and run apk fix mkinitfs before selecting'
+    elif [ "$action" = select ]; then
+        # Explicit selection goes through select_kernel even for an unchanged ABI.
+        # https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/syslinux/update-extlinux#L182-L214
+        return 0
+    fi
+    if ! (check_pair kvmnet); then
+        # Another failed attempt also rewrites the native suffix. Advance the
+        # failure marker without selecting the fallback a second time.
+        # https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L39-L46
+        if [ "$selected" != "$fallback" ]; then select_kernel "$fallback" "$fallback"; fi
+        printf '%s\n' "$fallback" > "$state/selected"
+        die "Keeping $fallback until the project initramfs is repaired"
+    fi
+    # Post-commit runs for unrelated changes too. End the hook without touching
+    # the loader or state when the previously selected ABI remains healthy.
+    # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk.8.scd#L448-L461
+    if [ "$selected" = "$abi" ]; then exit 0; fi
+}
+
 # Record selection only after the boot loader accepts both entries. For a first install require
 # the distribution fallback to match the running image.
 # https://kernel-team.pages.debian.net/kernel-handbook/ch-update-hooks.html#s-kernel-hooks-loader
@@ -161,16 +192,8 @@ select_project() {
         printf '%s\n' "$installed" | vendor_versions | grep -Fxq "$local_image" ||
             die 'Boot a distribution kernel before installing'
         mkdir -p "$state"
-    fi
-    # An in-place Alpine upgrade can leave a mixed boot pair. Temporarily select a verified
-    # distribution fallback and retain a marker for the repair transaction.
-    # https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L39-L46
-    # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-query.8.scd#L114-L123
-    if [ "$family" = apk ] && [ "$action" = configure ] && [ -s "$state/selected" ] &&
-        [ "$(cat "$state/selected")" != "$fallback" ] && ! (check_pair kvmnet); then
-        select_kernel "$fallback" "$fallback"
-        printf '%s\n' "$fallback" > "$state/selected"
-        die "Selected $fallback until the project initramfs is repaired"
+    elif [ "$family" = apk ] && [ -s "$state/selected" ]; then
+        check_apk_refresh
     fi
     select_kernel "$active" "$fallback"
     if [ "$fresh" = yes ]; then

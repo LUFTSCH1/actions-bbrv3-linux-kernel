@@ -394,10 +394,17 @@ EOF
     [ "$(cat trace)" = 'run configure apk' ] || die 'Missed first apk install'
     rm trace
     echo "$abi" > abi
-    echo deb > family
+    echo apk > family
     sh apk-refresh post-commit
+    [ ! -e trace ] || die 'Reactivated Alpine after restore'
+    # The same ABI can have a failed initramfs rebuild. The selector, which can
+    # check package status, decides whether any boot changes are necessary.
+    # https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L39-L46
     cp abi selected
     sh apk-refresh post-commit
+    [ "$(cat trace)" = 'run configure apk' ] || die 'Skipped Alpine trigger checks'
+    rm trace
+    echo deb > family
     sh deb-refresh "$abi"
     # No selection while the image is registering, including a vendor add in that
     # transaction. Only the completed project tracker can start selection then.
@@ -720,7 +727,8 @@ case "$*" in
     --version) echo 'apk-tools 3.0' ;;
     'info -e linux-virt'|'info -e linux-lts') test -f "$3" ;;
     'query --installed --fields status '*)
-        if [ -e broken ]; then echo 'Status: installed broken-script'; else echo 'Status: installed'; fi ;;
+        if [ -e "broken-$5" ]; then echo 'Status: installed broken-script'; else echo 'Status: installed'; fi
+        [ ! -e "failed-$5" ] ;;
     *)
         echo "$*" >> calls
         exit 1 ;;
@@ -836,12 +844,53 @@ EOF
     mkdir -p modules/new-kvmnet
     echo '-kvmnet' > modules/new-kvmnet/initramfs-suffix
     cp abi selected
-    touch broken
-    if sh kvmnet configure apk 2>/dev/null; then die 'Ignored broken mkinitfs'; fi
-    [ "$(cat menu-target)" = 'virt virt' ] && [ "$(cat selected)" = virt ] || die 'Lost fallback'
-    rm broken
+    # Rebuild the same ABI. A healthy post-commit leaves a local menu alone.
+    # A failed trigger or query must switch to the intact vendor pair until repair.
+    # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/src/commit.c#L500-L511
+    # https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#tag_19_09_01_03
+    for fault in broken-mkinitfs broken-luft-linux-bbrv3-server failed-mkinitfs; do
+        echo local > menu-target
+        sh kvmnet configure apk
+        grep -qx local menu-target || die 'Rewrote a healthy same-ABI menu'
+        touch "$fault"
+        if sh kvmnet configure apk 2>/dev/null; then die "Ignored $fault"; fi
+        [ "$(cat menu-target)" = 'virt virt' ] && [ "$(cat selected)" = virt ] || die 'Lost fallback'
+        rm "$fault"
+        # A disabled trigger can clear the error without touching the old suffix
+        # or archive. Fix the times explicitly so the test needs no timer sleeps.
+        # https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L3-L9
+        # https://man7.org/linux/man-pages/man1/touch.1p.html#OPTIONS
+        suffix=modules/new-kvmnet/initramfs-suffix
+        touch -t 202501010000 "$suffix" selected
+        if sh kvmnet configure apk 2>/dev/null; then die 'Accepted an ambiguous repair'; fi
+        touch -t 202501010001 selected
+        if sh kvmnet select 2>/dev/null; then die 'Selected a stale initramfs'; fi
+        grep -qx virt selected && grep -qx 'virt virt' menu-target || die 'Lost the recovery target'
+        # A second failed rebuild writes another suffix. Its timestamp cannot
+        # authorize a later skipped repair, even after the error flag disappears.
+        # https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L39-L46
+        touch -t 202501010002 "$suffix"
+        touch broken-mkinitfs
+        if sh kvmnet configure apk 2>/dev/null; then die 'Accepted a second failed rebuild'; fi
+        rm broken-mkinitfs
+        if sh kvmnet configure apk 2>/dev/null; then die 'Reused a failed trigger timestamp'; fi
+        touch -t 202501010001 selected
+        sh kvmnet configure apk
+        [ "$(cat menu-target)" = 'kvmnet virt' ] && cmp abi selected || die 'Failed to reselect'
+    done
+    # Never advertise a broken vendor package as the recovery target. A manual
+    # restore, once successful, stays in effect even after the project recovers.
+    # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-query.8.scd#L114-L123
+    touch broken-mkinitfs broken-linux-virt
+    if sh kvmnet configure apk 2>/dev/null; then die 'Accepted a broken backup'; fi
+    [ "$(cat menu-target)" = 'kvmnet virt' ] && cmp abi selected || die 'Lost the previous choice'
+    rm broken-linux-virt
+    sh kvmnet restore >/dev/null
+    rm broken-mkinitfs
     sh kvmnet configure apk
-    [ "$(cat menu-target)" = 'kvmnet virt' ] && cmp abi selected || die 'Failed to reselect'
+    [ ! -e selected ] && grep -qx 'virt virt' menu-target || die 'Undid an explicit restore'
+    sh kvmnet select
+    cmp abi selected || die 'Ignored an explicit Alpine selection'
 
     # A package hook may query the installed system. Trap attempts to start another update.
     # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-mscriptsinstact

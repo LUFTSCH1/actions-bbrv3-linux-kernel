@@ -5,6 +5,36 @@
 # https://pubs.opengroup.org/onlinepubs/9799919799/utilities/awk.html#tag_20_06_04
 grub_entry() { awk -v want="$1" -f "$lib/menu.awk" "$2"; }
 
+# A failed trigger can leave the new version installed with broken-script status.
+# Require a successful query too, since a failed reader can still produce output.
+# https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-query.8.scd#L114-L123
+# https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/src/commit.c#L500-L511
+# https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#tag_19_09_01_03
+apk_installed() {
+    package_status=$(apk query --installed --fields status "$1") || die "Cannot query $1"
+    [ "$package_status" = 'Status: installed' ] || die "Check $1 before selecting a kernel"
+}
+
+# Reinstalling mkinitfs clears broken-script even when disable_trigger makes the
+# trigger exit successfully without writing anything. After an automatic fallback,
+# require a new trigger attempt for this ABI. The native suffix is written before
+# generation, so check_pair must still verify both package status and the files.
+# https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/src/database.c#L3236-L3241
+# https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L3-L9
+# https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L39-L46
+apk_trigger_retried() {
+    # BusyBox test -nt compares whole seconds. Compare fixed-width UTC times in
+    # C collation to distinguish retries within a second. Use root filesystem
+    # metadata only, as /boot may have coarser timestamps. Ties stay on fallback.
+    # https://github.com/mirror/busybox/blob/371fe9f71d445d18be28c82a2a6d82115c8af19d/coreutils/test.c#L495-L511
+    # https://github.com/mirror/busybox/blob/371fe9f71d445d18be28c82a2a6d82115c8af19d/coreutils/stat.c#L152-L162
+    # https://github.com/mirror/busybox/blob/371fe9f71d445d18be28c82a2a6d82115c8af19d/coreutils/stat.c#L389-L394
+    # https://man7.org/linux/man-pages/man1/awk.1p.html#EXTENDED_DESCRIPTION
+    failed=$(TZ=UTC0 stat -c '%y' "$state/selected") || return 1
+    retried=$(TZ=UTC0 stat -c '%y' "/lib/modules/$abi/initramfs-suffix") || return 1
+    awk -v failed="$failed" -v retried="$retried" 'BEGIN { exit !(retried > failed) }'
+}
+
 # Check the image and matching initramfs under the distribution's actual filenames before making
 # either a candidate.
 # https://kernel-team.pages.debian.net/kernel-handbook/ch-update-hooks.html#s-kernel-hooks-initramfs
@@ -23,19 +53,18 @@ check_pair() {
         apk)
             initrd=/boot/initramfs-$1
             if [ "$1" = kvmnet ]; then
-                # Reject a broken package status even if the transaction already updated the
-                # installed version.
-                # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-query.8.scd#L114-L123
-                # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/src/commit.c#L500-L511
-                for package in mkinitfs luft-linux-bbrv3-server; do
-                    [ "$(apk query --installed --fields status "$package")" = 'Status: installed' ] ||
-                        die "Check $package before selecting $abi"
-                done
+                apk_installed mkinitfs
+                apk_installed luft-linux-bbrv3-server
                 # The suffix marker ties the trigger to this ABI. It is written before mkinitfs
                 # runs, which is why the package status and file checks are also needed.
                 # https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L39-L46
                 grep -qxF -- '-kvmnet' "/lib/modules/$abi/initramfs-suffix" ||
                     die "No mkinitfs trigger for $abi"
+            else
+                # A failed project rebuild must leave an intact vendor pair usable.
+                # Check the fallback package's own state, independent of mkinitfs.
+                # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-query.8.scd#L114-L123
+                apk_installed "linux-$1"
             fi ;;
     esac
     [ -s "$initrd" ] || die "Missing $initrd"

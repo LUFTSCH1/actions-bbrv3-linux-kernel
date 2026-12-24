@@ -93,6 +93,8 @@ dnf remove --noautoremove luft-linux-bbrv3-server
 
 ### Alpine Linux
 
+[apk 在卸载前脚本失败后仍会删除文件](https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/src/database.c#L3224-L3233)。卸载前核对 `uname -r` 以 `-virt` 或 `-lts` 结尾，并确认[默认启动项](apk.md#检查引导菜单)指向该原厂内核。
+
 ```sh
 apk del luft-linux-bbrv3-server
 ```

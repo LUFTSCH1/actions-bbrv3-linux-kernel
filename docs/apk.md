@@ -4,12 +4,28 @@
 
 适用于 Alpine 3.23 起的 x86_64 和 aarch64 磁盘安装，使用 apk-tools 3，引导器为 Extlinux 或 GRUB 2。最多 8 个逻辑 CPU，无显卡驱动。首次安装前从 `linux-virt` 或 `linux-lts` 启动，确认控制台能选择备用内核，已关闭 Secure Boot，且已启用 mkinitfs 触发器。[检查驱动与空间](#系统要求)
 
+[apk 的安装前脚本报错后仍可继续解包](https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/src/database.c#L2710-L2715)。下面的命令在 `apk add` 前检查 [DKMS 登记](drivers.md#如何核对自己的机器) 和 [mkinitfs 触发器](https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L3-L9)。
+
 以 root 身份执行以下命令。提示输入 `kvmnet.ec.pub SHA-256` 时，粘贴[公钥页](https://luftsch1.github.io/linux-kernel-bbrv3-server/#signing-keys)上 `kvmnet.ec.pub` 的 **文件 SHA-256**（64 位十六进制）。[首次信任](signing.md#首次信任)
 
 ```sh
 (
 set -eu
 umask 022
+registrations=
+modules=
+if [ -d /var/lib/dkms ]; then registrations=$(find /var/lib/dkms -name dkms.conf -print); fi
+if command -v dkms >/dev/null; then modules=$(dkms status); fi
+if [ -n "$registrations$modules" ]; then
+    printf 'DKMS detected. Keep the distribution kernel.\n%s\n%s\n' "$registrations" "$modules" >&2
+    exit 1
+fi
+if [ -f /etc/mkinitfs/mkinitfs.conf ]; then
+    disabled=$(set +u; . /etc/mkinitfs/mkinitfs.conf >/dev/null; printf %s "${disable_trigger:-}")
+    case "$disabled" in
+        yes|YES|true|TRUE|1) echo 'Enable the mkinitfs trigger before installing.' >&2; exit 1 ;;
+    esac
+fi
 BASE=https://luftsch1.github.io/linux-kernel-bbrv3-server
 apk add --no-cache ca-certificates curl
 
@@ -31,7 +47,7 @@ kvmnet status
 )
 ```
 
-**已添加软件源**时，直接运行 `apk add luft-linux-bbrv3-server@kvmnet`。保留 [`@kvmnet` 标签](https://man.archlinux.org/man/extra/apk-tools/apk-repositories.5.en#FILE_FORMAT)，使 apk 只按需从此源选包。APK v3 用 ECDSA P-384 验证索引和软件包，[公钥目录](https://man.archlinux.org/man/extra/apk-tools/apk-keys.5.en#DESCRIPTION)由整个系统信任。
+**已添加软件源**且已完成上述检查时，运行 `apk add luft-linux-bbrv3-server@kvmnet`。保留 [`@kvmnet` 标签](https://man.archlinux.org/man/extra/apk-tools/apk-repositories.5.en#FILE_FORMAT)，使 apk 只按需从此源选包。APK v3 用 ECDSA P-384 验证索引和软件包，[公钥目录](https://man.archlinux.org/man/extra/apk-tools/apk-keys.5.en#DESCRIPTION)由整个系统信任。
 
 ## 重启与验证
 
@@ -94,11 +110,15 @@ Extlinux 根据 `/etc/update-extlinux.conf` 的 `default=kvmnet` [重新生成�
 
 `uname -r` 以 `-luft-linux-bbrv3-server-<12 位摘要>-kvmnet` 结尾。[mkinitfs 触发脚本](https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L12-L46) 读取模块目录中的 `kernel-suffix`，固定写入 `/boot/initramfs-kvmnet`。安装、更新和卸载都由发行版触发器处理。`initramfs-suffix` 在生成镜像前写入。
 
-包内的 [post-commit 钩子](https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/src/commit.c#L504-L509) 在发行版触发器结束后检查包状态、当前 ABI 的标记和两套启动文件。如果新 initramfs 生成失败，钩子会尝试将默认项切到原厂内核，修复后再选回项目内核。执行 `kvmnet restore` 明确回退后，升级不再自动切回。
+包内的 [post-commit 钩子](https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/src/commit.c#L504-L509) 在发行版触发器结束后检查项目包、mkinitfs、当前 ABI 的标记和启动文件。同一 ABI 的 initramfs 重建也会触发检查。检查通过且 ABI 未变时，保留当前菜单。重建失败时，钩子会尝试切到包状态正常、启动文件齐全的原厂内核，修复后再选回项目内核。执行 `kvmnet restore` 明确回退后，升级和修复均保留回退选择。
 
 ## 修复启动项
 
-先排除空间或配置问题，再执行 `apk fix mkinitfs`，留意它会重建所有已装内核的 initramfs。确认命令成功，按上文核对项目和原厂两套文件。用 `kvmnet status` 检查 `selected` 和 `installed` 是否一致，并复查实际菜单。若首次使用安装脚本时中断，重跑安装脚本。
+用 `apk query --installed --fields name,status mkinitfs luft-linux-bbrv3-server` [检查包状态](https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-query.8.scd#L114-L120)。排除空间或配置问题，确认触发器已启用，再执行 `apk fix mkinitfs`。此命令会重建所有已装内核的 initramfs。
+
+临时回退后，当前 ABI 的 `initramfs-suffix` 修改时间必须晚于 `/etc/kvmnet/selected` 的回退记录。禁用触发器时，`apk fix` 可以成功结束并清除错误标记，旧 initramfs 仍在磁盘上。时间相同或系统时钟回拨时，保留原厂默认项，校准时间后再次执行 `apk fix mkinitfs`。
+
+确认命令成功，按上文核对项目和原厂两套文件。用 `kvmnet status` 检查 `selected` 和 `installed` 是否一致，并复查实际菜单。若首次使用安装脚本时中断，重跑安装脚本。
 
 ## 使用 Podman
 

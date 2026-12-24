@@ -6,12 +6,9 @@ set -eu
 # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk.8.scd#L448-L461
 # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/src/commit.c#L500-L511
 [ "$1" = post-commit ] || exit 0
-# Track the ABI behind Alpine's fixed suffix. Avoid reselection on unrelated transactions and
-# preserve an explicit restore when selected is absent. Read the native release marker.
-# https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/syslinux/update-extlinux#L182-L205
-# https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L12-L46
-if [ -e /etc/kvmnet/family ]; then
-    [ -s /etc/kvmnet/selected ] || exit 0
-    cmp -s /usr/share/kernel/kvmnet/kernel.release /etc/kvmnet/selected && exit 0
-fi
+# Leave an explicit restore alone. Even an unchanged kernel.release needs validation:
+# apk fix mkinitfs can replace the fixed-name initramfs without installing a new ABI.
+# https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L39-L46
+# https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/src/commit.c#L500-L511
+if [ -e /etc/kvmnet/family ] && [ ! -s /etc/kvmnet/selected ]; then exit 0; fi
 exec /usr/sbin/kvmnet configure apk
