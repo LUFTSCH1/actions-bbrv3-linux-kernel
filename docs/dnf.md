@@ -1,30 +1,80 @@
 # Fedora 与 Rocky Linux
 
-面向 x86_64、aarch64 的 KVM 及[硬件匹配的独立服务器](kernel.md#独立服务器)，使用 DNF、kernel-install、dracut、GRUB 2、BLS 和 grubby。CI 使用 Fedora 最新稳定版和 Rocky Linux 最近两个主版本的默认 `dnf` [验证软件源](release.md#软件源测试范围)。内核保留 SELinux 与 Btrfs。原子桌面、rpm-ostree、UKI 和厂商托管引导不在此流程内。
+## 仓库安装
 
-## 安装
+适用于 x86_64 和 aarch64，使用 GRUB 2、BLS 和 grubby。首次安装前从发行版 `kernel-core` 启动，确认控制台能选择备用内核，已关闭 Secure Boot，且不依赖第三方 kmod 或 DKMS。[检查驱动与空间](#系统要求)
 
-先通过服务商控制台确认可以选择原厂启动项。当前系统须从发行版 `kernel-core` 启动。检查 [模块与驱动取舍](drivers.md)，尤其是 Secure Boot、第三方 kmod 与内核 ABI。为根分区预留至少 160 MiB，为 `/boot` 预留至少 64 MiB。dracut 及 DNF 缓存可能需要更多空间。
-
-已配好项目签名源的系统可直接运行 `sudo dnf install luft-linux-bbrv3-server`。跟踪包会记录原厂内核并设置默认启动项。
-
-以下命令在可信版本的项目根目录执行。若使用[验签后的 Release 附件](signing.md#验证下载)，将 `setup/install.sh` 换为 `./install.sh`。`BASE` 为 Pages 根地址。按[首次信任说明](signing.md#验证下载)核对[软件源首页](https://luftsch1.github.io/linux-kernel-bbrv3-server/#signing-keys)的 `archive.asc` 文件 SHA-256，将 64 位十六进制值填入 `PIN`。
+DNF 4 和 DNF 5 使用同一份配置。以 root 身份执行以下命令。提示输入 `archive.asc SHA-256` 时，粘贴[公钥页](https://luftsch1.github.io/linux-kernel-bbrv3-server/#signing-keys)上 `archive.asc` 的 **文件 SHA-256**（64 位十六进制）。DNF 可能两次提示导入公钥，分别用于元数据和软件包。每次都要核对完整指纹。[首次信任](signing.md#首次信任)
 
 ```sh
-sudo dnf install -y ca-certificates curl grubby dracut
-sudo grubby --default-kernel
+(
+set -eu
+umask 022
 BASE=https://luftsch1.github.io/linux-kernel-bbrv3-server
-PIN=REPLACE_WITH_ARCHIVE_ASC_SHA256
-sudo sh setup/install.sh "$BASE" "$PIN"
-sudo grubby --default-kernel
-sudo grubby --info=ALL
+dnf install ca-certificates grubby dracut
+command -v curl >/dev/null || dnf install curl
+grubby --default-kernel
+
+printf 'archive.asc SHA-256: '
+read -r PIN
+key=$(mktemp)
+trap 'rm -f "$key"' EXIT
+curl -fsSL --proto '=https' --retry 3 "$BASE/keys/archive.asc" -o "$key"
+printf '%s  %s\n' "$PIN" "$key" | sha256sum -c -
+install -Dm644 "$key" /etc/pki/rpm-gpg/KVMNET
+cat > /etc/yum.repos.d/kvmnet.repo <<EOF
+[kvmnet]
+name=linux-kernel-bbrv3-server
+baseurl=$BASE/rpm/\$basearch
+enabled=1
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/KVMNET
+includepkgs=luft-linux-bbrv3-server,luft-linux-bbrv3-server-nvidia-*,luft-linux-bbrv3-server-amdgpu,kvmnet-image-*,kvmnet-drm-*,kvmnet-nvidia-*,kvmnet-amdgpu-*
+metadata_expire=1h
+EOF
+
+dnf --refresh install luft-linux-bbrv3-server
+kvmnet status
+grubby --default-kernel
+)
 ```
 
-`/etc/yum.repos.d/kvmnet.repo` 启用软件包与仓库元数据两级验签，仅允许项目内核、可选 GPU 模块和各自的跟踪包。公钥放在 `/etc/pki/rpm-gpg/KVMNET`。DNF 可能分别导入元数据和软件包公钥。RPM 数据库中的公钥信任范围是系统级的。
+**已添加软件源**时，直接运行 `dnf --refresh install luft-linux-bbrv3-server`。
 
-普通安装不包含显卡驱动。计算节点可按需加上 [AMD 的 `--amdgpu`](amdgpu.md) 或 [NVIDIA 的 `--nvidia=版本号`](nvidia.md)，两个选项可同时使用。
+## 重启与验证
 
-DNF 使用 Ed25519 验证 RPM 包和仓库元数据。下载 Release 附件时可在另一台机器上[同时验证传统签名与后量子签名](signing.md)。
+检查 `kvmnet status` 与 `grubby --default-kernel`。`selected` 应与 `installed` 一致，默认路径应为 `/boot/vmlinuz-<installed>`。用 `grubby --info=ALL` 确认该内核与 `fallback` 所指的发行版内核都有匹配的 initramfs。若登记失败，先[修复启动项](#修复启动项)。
+
+确认无误后执行 `systemctl reboot`。重新登录后运行以下命令，`running`、`installed` 和 `selected` 应一致。
+
+```sh
+kvmnet status
+getenforce
+rpm -q luft-linux-bbrv3-server kernel-core
+```
+
+## 更新
+
+```sh
+dnf upgrade --refresh
+```
+
+确认已选装的 GPU 驱动与内核一起更新。升级后按[重启与验证](#重启与验证)检查。发行版内核沿用 DNF 的 `installonly_limit`。项目镜像按 ABI 单独命名，清理时保留正在运行的内核、待验证的新内核、可启动的发行版内核及各自的模块。
+
+只检查更新可用 [DNF 4 的 `dnf --refresh check-update luft-linux-bbrv3-server`](https://dnf.readthedocs.io/en/latest/command_ref.html#check-update-command) 或 [DNF 5 的 `dnf5 --refresh check-upgrade luft-linux-bbrv3-server`](https://dnf5.readthedocs.io/en/latest/commands/check-upgrade.8.html)。退出码 100 表示有更新，0 表示没有更新。
+
+## 其他安装方式
+
+- 需要自动检查启动环境时，可用 [Release 安装器](signing.md#使用-release-安装器)。
+- 计算节点可选装 [NVIDIA](nvidia.md) 或 [AMD](amdgpu.md) 驱动。
+- 无法访问软件源时，从 [Release](https://github.com/LUFTSCH1/linux-kernel-bbrv3-server/releases/latest) 下载同一架构的 RPM 基础包并[验签](signing.md#验证下载)。
+
+## 系统要求
+
+支持 KVM 和[硬件匹配的独立服务器](kernel.md#独立服务器)，使用 kernel-install 和 dracut。保留 SELinux 与 Btrfs。rpm-ostree、UKI 和厂商托管引导不适用。核对[模块与驱动](drivers.md)，根分区至少留出 160 MiB，`/boot` 至少留出 64 MiB。另计 dracut 与 DNF 缓存。[测试的发行版](release.md#软件源测试范围)
+
+[DNF 4](https://dnf.readthedocs.io/en/latest/conf_ref.html#repo-gpgcheck-label) 和 [DNF 5](https://dnf5.readthedocs.io/en/latest/dnf5.conf.5.html#repo-gpgcheck-options-label) 分别校验软件包与仓库元数据。保留命令中 `\$basearch` 的反斜杠，让 [DNF 按架构选源](https://dnf.readthedocs.io/en/latest/conf_ref.html#variable-basearch-label)。`includepkgs` 仅允许项目内核、可选 GPU 模块和各自的跟踪包。RPM 数据库中的公钥由整个系统信任。
 
 ## 核对模块与许可证
 
@@ -36,36 +86,24 @@ rpm -q --licensefiles "kvmnet-image-$abi"
 modprobe -S "$abi" --show-depends sch_fq_pie
 ```
 
-## 重启与更新
-
-确认 `dnf repolist` 中有 `kvmnet`。执行 [`sudo dnf --refresh check-update luft-linux-bbrv3-server`](https://dnf.readthedocs.io/en/latest/command_ref.html#check-update-command)，使用 DNF5 时可执行 [`sudo dnf5 --refresh check-upgrade luft-linux-bbrv3-server`](https://dnf5.readthedocs.io/en/latest/commands/check-upgrade.8.html)。退出码 100 表示有更新，0 表示没有更新。
-
-确认新旧启动项的内核路径和 initramfs 正确后，执行 `sudo systemctl reboot`。重启后检查以下结果。
-
-```sh
-sudo kvmnet status
-getenforce
-rpm -q luft-linux-bbrv3-server kernel-core
-```
-
-`running` 和 `installed` 应相同。`fallback` 应仍是发行版提供的内核。核对 [网络设置](kernel.md)。
+## 启动钩子
 
 镜像包在 [RPM 事务末尾](https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#Transaction_scripts) 调用 [kernel-install add](https://man7.org/linux/man-pages/man8/kernel-install.8.html#COMMANDS)。系统插件生成模块索引、initramfs 和 BLS 条目。镜像直接安装到 `/boot`，节省一份常驻副本。卸载时由 `kernel-install remove` 清理对应版本。
 
 GRUB 插件会先于 RPM 删除 `vmlinuz`、`config` 和 `System.map`。这三个文件使用 [`%missingok`](https://rpm.org/docs/latest/manual/spec.html#missingok-since-rpm--414-in-standalone-form)，因此仅凭 `rpm -V` 无法判断它们是否缺失。重启前还要检查磁盘上的镜像和 initramfs。
 
-如果发行版自动选中了刚登记的镜像，镜像包会先恢复原默认项。跟踪包核对项目与备用条目的镜像、initramfs 和已订阅的驱动后，再选中项目内核。原厂内核更新时，`99-kvmnet.install` 会在系统插件之后恢复项目选择。执行 `sudo kvmnet restore` 后，更新不会自动切回项目内核。`/etc/sysconfig/kernel` 中的 `UPDATEDEFAULT` 保持原值。
+如果发行版自动选中了刚登记的镜像，镜像包会先恢复原默认项。跟踪包核对项目与备用条目的镜像、initramfs 和已订阅的驱动后，再选中项目内核。原厂内核更新时，`99-kvmnet.install` 会在系统插件之后恢复项目选择。执行 `kvmnet restore` 后，更新不会自动切回项目内核。`/etc/sysconfig/kernel` 中的 `UPDATEDEFAULT` 保持原值。
 
-更新后运行 `sudo grubby --default-kernel`，返回路径应为 `/boot/vmlinuz-<installed>`，版本取自 `sudo kvmnet status`。如果登记失败，先不要重启。根据报错修复系统插件或空间问题，再重装对应的镜像包。以下命令适用于已安装跟踪包的系统。
+## 修复启动项
+
+登记失败时不要重启。先修复系统插件或空间问题，再重装对应的镜像包。以下命令适用于已安装跟踪包的系统。
 
 ```sh
 abi=$(cat /usr/lib/kvmnet/abi)
-sudo dnf reinstall "kvmnet-image-$abi"
-sudo grubby --info=ALL
+dnf reinstall "kvmnet-image-$abi"
+grubby --info=ALL
 ```
 
-核实两套启动文件后，需要启用项目内核时执行 `sudo kvmnet select` 并再次检查默认项。
+核实两套启动文件后，需要启用项目内核时执行 `kvmnet select` 并再次检查默认项。
 
-使用 `sudo dnf upgrade --refresh` 更新系统。若安装了 GPU 跟踪包，确认它们与内核一起更新。发行版内核沿用 DNF 的 `installonly_limit`。项目镜像按 ABI 单独命名，软件包不会自行删除旧版本。清理前保留正在运行的内核、尚待验证的镜像和可用的原厂备用内核及其模块。
-
-[启动失败或卸载](recovery.md) · [维护自己的仓库](release.md) · [首页](../README.md)
+[网络设置](kernel.md) · [启动失败或卸载](recovery.md) · [维护自己的仓库](release.md) · [首页](../README.md)

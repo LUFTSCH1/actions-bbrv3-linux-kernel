@@ -2,13 +2,21 @@
 
 每版 `SHA256SUMS` 有两份独立签名。`SHA256SUMS.asc` 使用 OpenPGP Ed25519，`SHA256SUMS.mldsa` 使用 [ML-DSA-65](https://csrc.nist.gov/pubs/fips/204/final)。两份签名覆盖同一文件，任一缺失或无效都会停止发布。这套检查验证来源和完整性，不提供机密性，也不能单独判断版本是否最新。
 
+## 从软件源安装
+
+按 [APT](apt.md#仓库安装)、[DNF](dnf.md#仓库安装) 或 [APK](apk.md#仓库安装) 指南安装。包管理器使用[原生签名](#包管理器的信任范围)，无需下载 Release 附件。
+
+## 首次信任
+
+从[公钥页](https://luftsch1.github.io/linux-kernel-bbrv3-server/#signing-keys)复制**文件 SHA-256**。APT、DNF 选 `archive.asc`，APK 选 `kvmnet.ec.pub`。安装命令用 [`sha256sum -c`](https://manpages.debian.org/trixie/coreutils/sha256sum.1.en.html#DESCRIPTION) 校验下载的公钥。校验失败时，不会写入公钥和源配置。
+
+Release 和 Pages 由同一工作流发布。首次直接采用页面上的值，信任就建立在该 GitHub 项目及其发布流程上。需要独立验证发布者身份时，请与预先保存或通过独立可信渠道取得的指纹和摘要比对。已固定的值发生变化时，先查明[续期或换钥](release.md#续期与换钥)原因。
+
 ## 验证下载
 
 在可信的工作站上准备 GnuPG、`gpgv`、`tar`、`sha256sum` 和支持 [ML-DSA 的 OpenSSL 3.5+](https://docs.openssl.org/3.5/man1/openssl-pkeyutl/)。从可信检出取得[验证脚本](../setup/verify-release.sh)。
 
-核对目标版本 Release 正文中的签名公钥。将 `archive.asc` 的文件 SHA-256 填入 `ARCHIVE_PIN`，将 `kvmnet.mldsa.pub` 的文件 SHA-256 填入 `PQ_PIN`。[软件源首页](https://luftsch1.github.io/linux-kernel-bbrv3-server/#signing-keys)显示当前版本的公钥。验证旧版时使用旧版的摘要和归档。
-
-Release 和 Pages 由同一工作流发布。首次直接采用页面上的值，信任就建立在该 GitHub 项目及其发布流程上。需要独立验证发布者身份时，请与预先保存或通过独立可信渠道取得的指纹和摘要比对。已固定的值发生变化时，先查明[续期或换钥](release.md#续期与换钥)原因。
+按[首次信任](#首次信任)核对目标版本 Release 正文中的签名公钥。将 `archive.asc` 的文件 SHA-256 填入 `ARCHIVE_PIN`，将 `kvmnet.mldsa.pub` 的文件 SHA-256 填入 `PQ_PIN`。[软件源首页](https://luftsch1.github.io/linux-kernel-bbrv3-server/#signing-keys)显示当前版本的公钥。验证旧版时使用旧版的摘要和归档。
 
 从同一版 Release 下载 `verification.tar` 和所需附件，放到空目录中，保留原文件名。进入该目录执行以下命令。脚本会读取归档中的校验清单、签名、公钥和构建清单，无需手动解包。
 
@@ -19,7 +27,7 @@ PQ_PIN=REPLACE_WITH_MLDSA_PUBLIC_SHA256
 sh "$VERIFY" "$ARCHIVE_PIN" "$PQ_PIN" install.sh
 ```
 
-- **使用 Release 安装器**时，下载 `install.sh` 和 `verification.tar`，按上例验证。直接[通过 APT 安装](apt.md#安装)时，由 APT 验证仓库签名和包摘要，无需下载这两个附件。
+- **使用 Release 安装器**时，下载 `install.sh` 和 `verification.tar`，按上例验证。
 - **离线安装**按 Release 表格选择格式和架构，下载基础包一栏的全部文件。选装 GPU 时另取同一行的 DRM 和对应驱动栏的全部文件。把命令末尾的 `install.sh` 换成下载的一个或多个包文件名。提前备齐发行版依赖、所需公钥及外部固件，按发行版指南检查启动条件和备用内核。
 - **核对源码**时将 `install.sh` 换为 `source.tar`。
 - **整版归档**需下载全部软件包和三个配套文件。省略两个摘要之后的文件名，脚本按签名清单检查所有软件包、`install.sh` 和 `source.tar`。
@@ -27,6 +35,25 @@ sh "$VERIFY" "$ARCHIVE_PIN" "$PQ_PIN" install.sh
 验证通过后执行 `tar -xOf verification.tar manifest.json` 查看构建清单。`keys` 记录公钥 SHA-256，`fingerprint` 记录 OpenPGP 指纹，`gpg_expires` 记录到期时间（Unix 时间戳）。
 
 `repository_sha256` 覆盖 Pages 首页、`source/` 下的文件及目录页、APT 发布文件及索引、RPM 全部仓库元数据与签名、APK 索引。`builds[].packages` 将软件源中的包映射到同一内容的 Release 附件。核对镜像时使用最终附件哈希，`unsigned_sha256` 只用于构建阶段。
+
+## 使用 Release 安装器
+
+需要自动检查启动环境时，从[同一版 Release](https://github.com/LUFTSCH1/linux-kernel-bbrv3-server/releases/latest) 下载 `install.sh` 和 `verification.tar`，按[验证下载](#验证下载)核对安装器。脚本安装软件源中的最新版，重新运行会重新选择项目内核。
+
+在目标机安装 `ca-certificates` 和 `curl`，Fedora 和 Rocky Linux 还需 `grubby` 和 `dracut`。进入已验证的 `install.sh` 所在目录，以 root 执行。提示输入 `PIN` 时，粘贴[对应公钥的文件 SHA-256](#首次信任)。
+
+```sh
+(
+set -eu
+BASE=https://luftsch1.github.io/linux-kernel-bbrv3-server
+printf 'PIN (SHA-256): '
+read -r PIN
+sh ./install.sh "$BASE" "$PIN"
+kvmnet status
+)
+```
+
+使用可信检出时，在仓库根目录将 `./install.sh` 换为 `setup/install.sh`。DEB 和 RPM 可加 [`--amdgpu`](amdgpu.md) 或 [`--nvidia=版本号`](nvidia.md)，也可同时指定。重启前按 [APT](apt.md#重启与验证)、[DNF](dnf.md#重启与验证) 或 [APK](apk.md#重启与验证) 核对默认项和备用项。
 
 ## 验证试跑报告
 

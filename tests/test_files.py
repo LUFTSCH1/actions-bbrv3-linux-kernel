@@ -63,11 +63,32 @@ class Repository(unittest.TestCase):
         installer: list[str] = Path("setup/install.sh").read_text(encoding="utf8").splitlines()
         self.assertIn(f"tracker={PACKAGE}", installer)
         self.assertIn(f"name={PROJECT_NAME}", installer)
+        # The first fenced block is the whole interactive install. Check it in isolation so
+        # a package name in the update notes cannot hide a missing command in the example.
+        # https://spec.commonmark.org/0.31.2/#fenced-code-blocks
+        # https://manpages.debian.org/trixie/dash/dash.1.en.html#noexec
         for guide in ("apt", "dnf", "apk"):
             with self.subTest(guide=guide):
                 text: str = Path(f"docs/{guide}.md").read_text(encoding="utf8")
-                self.assertIn(f"BASE=https://luftsch1.github.io/{PROJECT_NAME}", text.splitlines())
-                self.assertIn(f"{PACKAGE}@kvmnet" if guide == "apk" else f"install {PACKAGE}", text)
+                block: str = text.partition("```sh\n")[2].partition("\n```")[0]
+                subprocess.run(["sh", "-n"], input=block, text=True, check=True)
+                self.assertNotIn("REPLACE_WITH_", block)
+                self.assertIn(f"BASE=https://luftsch1.github.io/{PROJECT_NAME}", block.splitlines())
+                package: str = f"{PACKAGE}@kvmnet" if guide == "apk" else f"install {PACKAGE}"
+                self.assertIn(package, block)
+                self.assertIn("kvmnet status", block.splitlines())
+
+                # Compare the source declaration before shell expansion. Preserve the escaped
+                # DNF $basearch and APK's explicit v3 tag. Only the base URL variable differs.
+                # https://manpages.debian.org/trixie/dash/dash.1.en.html#Redirections
+                # https://dnf.readthedocs.io/en/latest/conf_ref.html#variable-basearch-label
+                # https://man.archlinux.org/man/extra/apk-tools/apk-repositories.5.en#FILE_FORMAT
+                if guide == "apk":
+                    source: str = next(s for s in block.splitlines() if s.startswith("printf 'v3 "))
+                else:
+                    start: int = block.index("cat > /etc/")
+                    source = block[start : block.index("\nEOF\n", start) + len("\nEOF")]
+                self.assertIn(source.replace("$BASE", "$base"), "\n".join(installer))
 
     # Compare bytes before newline translation. Relative links also have to work in a checkout
     # without a documentation renderer.
