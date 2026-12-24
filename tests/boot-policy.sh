@@ -47,6 +47,22 @@ abi=7.3.10-190-luft-cloud-bbrv3-0123456789ab
 if grub_entry test "$tmp/grub"; then die 'Matched an invalid initrd'; fi
 if grub_entry 7.3.1 "$tmp/grub"; then die 'Matched a kernel prefix'; fi
 
+# A recovery stanza has the same boot files as a normal entry. Match its generated
+# type even when the administrator overrides GRUB_CMDLINE_LINUX_RECOVERY.
+# https://github.com/rhboot/grub2/blob/grub-2.12/util/grub.d/10_linux.in#L44-L46
+# https://github.com/rhboot/grub2/blob/grub-2.12/util/grub.d/10_linux.in#L101-L109
+# https://github.com/rhboot/grub2/blob/grub-2.12/util/grub.d/10_linux.in#L300-L305
+for change in 's/stock-id/gnulinux-6.12.10-cloud-amd64-recovery-disk/' \
+    '/linuxefi/s/$/ single/' '/linuxefi/s/$/ recovery/' \
+    's/gnulinux-advanced-disk/invalid>parent/'; do
+    sed "$change" "$tmp/grub" > "$tmp/bad-grub"
+    if grub_entry 6.12.10-cloud-amd64 "$tmp/bad-grub"; then die "Unsafe default: $change"; fi
+done
+# Commands after a closing brace cannot supply a missing initramfs.
+# https://github.com/rhboot/grub2/blob/grub-2.12/util/grub.d/10_linux.in#L144-L162
+printf '%s\n' "menuentry 'Incomplete' {" ' linux /vmlinuz-test' '}' 'initrd /initrd.img-test' > "$tmp/bad-grub"
+if grub_entry test "$tmp/bad-grub"; then die 'Used an initrd outside the menu entry'; fi
+
 # Distinguish graphical MENU DEFAULT from a direct default label and check the kernel and
 # initramfs together.
 # https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/syslinux/update-extlinux#L103-L119
@@ -557,7 +573,7 @@ if (original=custom; printf '%s\n' "$installed" | vendor_versions | newest); the
 [ "$(deb_flavour 6.1.0-31-rt-amd64)" = unknown ]
 # The unsigned marker is part of the package name only. Keep the ABI used by uname and
 # vmlinuz, ignoring residual configuration, unconfigured images and other flavours.
-# https://sources.debian.org/src/linux/6.12.101-1/debian/templates/image-unsigned.control.in/#L1
+# https://salsa.debian.org/kernel-team/linux/-/blob/debian/6.12.118-1/debian/templates/image-unsigned.control.in#L1
 # https://documentation.ubuntu.com/kernel/how-to/develop-customise/build-kernel/#build-the-kernel
 # https://manpages.debian.org/trixie/dpkg/dpkg-query.1.en.html#OPTIONS
 (
@@ -809,7 +825,7 @@ EOF
         [ "$(cat menu-target)" = "$stock $stock" ] && [ ! -e selected ] || die 'Lost restore'
         # Simulate replacing the restored image. A dangling GRUB default boots entry zero.
         # Follow the new vendor ABI only while our generated override is still enabled.
-        # https://github.com/rhboot/grub2/blob/grub-2.12/grub-core/normal/menu.c#L553-L560
+        # https://github.com/rhboot/grub2/blob/grub-2.12/grub-core/normal/menu.c#L585-L590
         # https://www.debian.org/doc/debian-policy/ch-files.html#behavior
         if [ "$format" = deb ]; then
             updated=6.12.10-cloud-amd64

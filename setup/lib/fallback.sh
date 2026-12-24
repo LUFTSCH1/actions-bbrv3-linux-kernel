@@ -33,7 +33,7 @@ kernels() {
         deb)
             # Debian puts -unsigned after the ABI, Ubuntu puts unsigned- before it.
             # Remove only the packaging marker. deb_flavour still validates the complete ABI.
-            # https://sources.debian.org/src/linux/6.12.101-1/debian/templates/image-unsigned.control.in/#L1
+            # https://salsa.debian.org/kernel-team/linux/-/blob/debian/6.12.118-1/debian/templates/image-unsigned.control.in#L1
             # https://documentation.ubuntu.com/kernel/how-to/develop-customise/build-kernel/#build-the-kernel
             # Check the query itself before filtering. A pipeline would report awk's exit status.
             # https://manpages.debian.org/trixie/dpkg/dpkg-query.1.en.html#EXIT_STATUS

@@ -19,7 +19,7 @@ sudo sh setup/install.sh "$BASE" "$PIN"
 sudo kvmnet status
 ```
 
-安装脚本创建 `/etc/apt/sources.list.d/kvmnet.sources`。`Signed-By` 仅指向 `/etc/apt/keyrings/kvmnet.asc`。APT 先验证 InRelease，再按索引校验包。跟踪包 `linux-luft-cloud-bbrv3` 精确依赖配套的 `linux-image-<ABI>`，内核钩子生成 initramfs。GRUB 按实际菜单项选择镜像，同时检查备用项。
+安装脚本创建 `/etc/apt/sources.list.d/kvmnet.sources`。`Signed-By` 仅指向 `/etc/apt/keyrings/kvmnet.asc`。APT 先验证 InRelease，再按索引校验包。跟踪包 `linux-luft-cloud-bbrv3` 精确依赖配套的 `linux-image-<ABI>`，内核钩子生成 initramfs。GRUB 按实际菜单项选择镜像，同时检查备用项。恢复模式菜单项不能用作默认项或备用项。
 
 普通安装不包含显卡驱动。计算节点可按需加上 [AMD 的 `--amdgpu`](amdgpu.md) 或 [NVIDIA 的 `--nvidia=版本号`](nvidia.md)，两个选项可同时使用。
 

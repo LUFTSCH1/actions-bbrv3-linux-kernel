@@ -1,6 +1,6 @@
 .\" Follow the section order and command notation in man-pages(7).
 .\" https://man7.org/linux/man-pages/man7/man-pages.7.html#DESCRIPTION
-.TH KVMNET 8 2026-12-23 kvmnet "System Administration"
+.TH KVMNET 8 2026-12-24 kvmnet "System Administration"
 .SH NAME
 kvmnet \- manage the cloud kernel and a distribution fallback
 .SH SYNOPSIS
@@ -25,8 +25,11 @@ Check the installed kernel and fallback, then select the cloud kernel.
 Package hooks will refresh the selection on upgrades.
 .TP
 .B restore
-Disable automatic selection on upgrades.
-Select the distribution fallback and leave the packages installed.
+Select the distribution fallback.
+Stop selecting the cloud kernel automatically on upgrades.
+On Debian and Ubuntu, the enabled kvmnet GRUB hook follows updates to
+the original distribution kernel flavour.
+The cloud kernel packages remain installed.
 Reboot and verify the running kernel before removing any cloud kernel packages.
 .SH FILES
 .TP
@@ -34,7 +37,7 @@ Reboot and verify the running kernel before removing any cloud kernel packages.
 Distribution release used to identify compatible fallback kernels.
 .TP
 .I /etc/kvmnet/selected
-Recorded selection, present while package hooks manage the default.
+Recorded selection, removed on successful restore.
 .SH EXIT STATUS
 Zero on success.
 A nonzero exit status indicates an error.
