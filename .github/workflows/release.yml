@@ -352,10 +352,6 @@ jobs:
   # https://docs.github.com/en/rest/releases/releases#get-the-latest-release
   release:
     needs: [sign, pages]
-    # Use the same deployed URL for the download checks and the public installation instructions.
-    # https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#needs-context
-    env:
-      PAGE_URL: ${{ needs.pages.outputs.page_url }}
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -393,7 +389,10 @@ jobs:
       # A successful deployment can still serve stale files. Require the signed repository and
       # every package over public HTTPS before marking this build as latest.
       # https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages#deploying-github-pages-artifacts
+      # https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#needs-context
       - name: Verify the live package repositories
+        env:
+          PAGE_URL: ${{ needs.pages.outputs.page_url }}
         run: python3 -m ci.pages
       # Limit the release token to the step creating the draft and publishing the verified files.
       # https://cli.github.com/manual/gh_release_create

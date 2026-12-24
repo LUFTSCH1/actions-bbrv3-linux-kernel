@@ -10,14 +10,14 @@
 
 ## 安装前
 
-- 从 `linux-virt` 或 `linux-lts` 启动。首次安装会记录当前内核，后续沿用同一风味作为备用。例如，从 `linux-virt` 安装就要保留该包及非空的 `/boot/vmlinuz-virt` 和 `/boot/initramfs-virt`。另装 `linux-lts` 不能替代它。
+- 从 `linux-virt` 或 `linux-lts` 启动。首次安装会记录当前内核变体，后续保留该变体作为备用。例如，从 `linux-virt` 安装就要保留该包及非空的 `/boot/vmlinuz-virt` 和 `/boot/initramfs-virt`。另装 `linux-lts` 不能替代它。
 - 可用根文件系统包括 ext4 和 XFS。小内存配置去掉了 Btrfs、软件 RAID 与 SquashFS。diskless、USB 根盘及依赖外部模块的系统不适用。
 - 根分区至少留出 64 MiB，`/boot` 至少留出 32 MiB。它们是脚本的最低检查值。另计现有 initramfs、缓存、临时文件和业务数据。尤其需要检查原始 ARM64 Image 大小。
 - 192 MiB 是 QEMU 测试的客户机内存。安装包解压、mkinitfs、守护进程与连接跟踪都会消耗额外内存。首次更新时保留控制台，暂停高耗内存任务，检查 `df -h`、`free -m` 与 `/tmp` 所在文件系统。
 
 ## 安装与重启
 
-已配好项目签名源的系统可直接运行 `apk add linux-luft-cloud-bbrv3@kvmnet`。软件包会记录原厂风味并选择项目内核。
+已配好项目签名源的系统可直接运行 `apk add linux-luft-cloud-bbrv3@kvmnet`。软件包会记录原厂内核变体并选择项目内核。
 
 首次配置软件源，请从可信项目版本取得 [安装脚本](../setup/install.sh)。`BASE` 为 Pages 根地址。`PIN` 取维护者独立公布的 **kvmnet.ec.pub** 文件 SHA-256。APK v3 使用 ECDSA P-384 验证包和索引。下载 Release 附件时可在另一台机器上[同时验证传统签名与后量子签名](signing.md)。
 
@@ -69,16 +69,16 @@ cat /sys/fs/cgroup/cgroup.controllers
 
 执行 `apk update` 和 [`apk policy linux-luft-cloud-bbrv3`](https://man.archlinux.org/man/apk-policy.8.en)，核对候选版本及来源。保留 `/etc/apk/world` 中的 `linux-luft-cloud-bbrv3@kvmnet` 约束，后续由 apk 处理更新。
 
-运行 `apk upgrade` 前，按 `/etc/kvmnet/original` 记录的风味确认原厂内核包、镜像和 initramfs 齐全。检查 `/etc/mkinitfs/mkinitfs.conf` 中的触发器仍然启用。单独更新项目包可用 `apk add --upgrade linux-luft-cloud-bbrv3@kvmnet`。
+运行 `apk upgrade` 前，根据 `/etc/kvmnet/original` 识别原厂内核变体，确认原厂内核包、镜像和 initramfs 齐全。检查 `/etc/mkinitfs/mkinitfs.conf` 中的触发器仍然启用。单独更新项目包可用 `apk add --upgrade linux-luft-cloud-bbrv3@kvmnet`。
 
-Extlinux 根据 `/etc/update-extlinux.conf` 的 `default=kvmnet` [重新生成菜单](https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/syslinux/update-extlinux#L182-L213)，GRUB 使用 `/etc/grub.d/09_kvmnet`。两个引导器都使用固定风味名。发行版触发器生成的菜单已匹配默认项、备用项及各自的 initramfs 时，项目钩子会沿用现有菜单。更新后按上文检查两套启动项。
+Extlinux 根据 `/etc/update-extlinux.conf` 的 `default=kvmnet` [重新生成菜单](https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/syslinux/update-extlinux#L182-L213)，GRUB 使用 `/etc/grub.d/09_kvmnet`。两个引导器都使用固定的内核变体名 `kvmnet`。发行版触发器生成的菜单已匹配默认项、备用项及各自的 initramfs 时，项目钩子会沿用现有菜单。更新后按上文检查两套启动项。
 
-`uname -r` 以 `-luft-cloud-bbrv3-<12 位摘要>-kvmnet` 结尾。[mkinitfs 触发脚本](https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L12-L46) 读取模块目录中的 `kernel-suffix`，固定写入 `/boot/initramfs-kvmnet`。安装、更新和卸载都由发行版触发器处理。`initramfs-suffix` 在生成镜像前写入，单凭标记不能判定生成成功。
+`uname -r` 以 `-luft-cloud-bbrv3-<12 位摘要>-kvmnet` 结尾。[mkinitfs 触发脚本](https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L12-L46) 读取模块目录中的 `kernel-suffix`，固定写入 `/boot/initramfs-kvmnet`。安装、更新和卸载都由发行版触发器处理。`initramfs-suffix` 在生成镜像前写入。
 
 包内的 [post-commit 钩子](https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/src/commit.c#L504-L509) 在发行版触发器结束后检查包状态、当前 ABI 的标记和两套启动文件。项目升级会原地替换镜像。如果新 initramfs 生成失败，钩子会尝试将默认项切到原厂内核，修复后再选回项目内核。执行 `kvmnet restore` 明确回退后，升级不再自动切回。
 
 `apk` [可能在 `post-commit` 报错后仍返回成功](https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/src/commit.c#L503-L544)。若看到钩子报错，或 `mkinitfs` 触发器失败，不要重启。先排除空间或配置问题，再执行 `apk fix mkinitfs`，留意它会重建所有已装内核的 initramfs。确认命令成功，按上文核对项目和原厂两套文件。用 `kvmnet status` 检查 `selected` 和 `installed` 是否一致，并复查实际菜单。若首次使用安装脚本时中断，重跑安装脚本。
 
-同名包滚动替换 `vmlinuz-kvmnet`、`initramfs-kvmnet` 和模块目录。升级后旧内核可继续运行，尚未加载的旧版模块可能已不可用。应尽快安排重启。引导所需的 VirtIO 和常用根文件系统已编进内核。若同时装有 virt 和 lts，脚本不会自行删除另一种风味。
+同名包滚动替换 `vmlinuz-kvmnet`、`initramfs-kvmnet` 和模块目录。升级后旧内核可继续运行，尚未加载的旧版模块可能已不可用。应尽快安排重启。引导所需的 VirtIO 和常用根文件系统已编进内核。若同时装有 `linux-virt` 和 `linux-lts`，脚本会保留这两种内核变体。
 
 [配置与网络](kernel.md) · [启动失败或卸载](recovery.md) · [维护自己的仓库](release.md) · [首页](../README.md)

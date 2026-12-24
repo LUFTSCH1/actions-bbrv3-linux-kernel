@@ -1,6 +1,6 @@
 # AMD 计算节点
 
-面向有 AMD Instinct 或兼容 Radeon 独显的无头 DEB、RPM 主机。虚拟机需要完整的 PCIe 设备透传。本项目常规内核最多使用 64 个逻辑 CPU。先核对 [ROCm 兼容矩阵](https://rocm.docs.amd.com/en/latest/compatibility/compatibility-matrix.html)中的 GPU、CPU 架构、发行版与运行库。项目内核没有 AMD 整机认证。提供 arm64 模块不代表有对应的 ROCm 用户态发行包。
+面向有 AMD Instinct 或兼容 Radeon 独显的无头 DEB、RPM 主机。虚拟机需要完整的 PCIe 设备透传。本项目常规内核最多使用 64 个逻辑 CPU。先核对 [ROCm 兼容矩阵](https://rocm.docs.amd.com/en/latest/compatibility/compatibility-matrix.html)中的 GPU、CPU 架构、发行版与运行库。
 
 | 组件 | 来源 |
 | --- | --- |

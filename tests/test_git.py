@@ -1,16 +1,19 @@
 """Exercise both object formats offline, including a nested Google checkout."""
 
+import io
 import json
 import os
+import re
 import tempfile
 import unittest
-from contextlib import chdir
+from contextlib import chdir, redirect_stdout
+from fnmatch import fnmatchcase
 from pathlib import Path
 from unittest.mock import patch
 
 from ci import release
-from ci.models import Checkout
-from ci.naming import ARCHES, FORMATS
+from ci.models import Checkout, Plan
+from ci.naming import ARCHES, FORMATS, package_files
 from ci.plan import PreviousRelease, checkout, google_refs, last_release, plan, recipe
 from ci.source import digest, git, resolve_google
 
@@ -142,25 +145,12 @@ class GitFormats(unittest.TestCase):
     # https://docs.github.com/en/rest/releases/releases#get-the-latest-release
     def test_release_uses_the_full_project_commit(self) -> None:
         project: Checkout = {"commit": "d" * 64, "object_format": "sha256"}
-        tip: str = "e" * 40
-        manifest: dict[str, object] = {
-            **plan("7.3.10", {"v3": tip}, "recipe", None, 100),
-            **project,
-            "google_tip": tip,
-            "fingerprint": "test",
-            "gpg_expires": 1893456000,
-            "llvm": {
-                "ubuntu": "26.04",
-                "version": "23.1.8",
-                "commit": "1" * 40,
-                "sha256": {"x86_64": "a" * 64, "aarch64": "b" * 64},
-            },
-            "keys": {"archive.asc": "gpg", "kvmnet.ec.pub": "apk", "kvmnet.mldsa.pub": "pq"},
-        }
+        inputs: Plan = plan("7.3.10", {"v3": "e" * 40}, "recipe", None, 100)
+        manifest: dict[str, object] = {**inputs, **project, "gpg_expires": 1893456000}
         with (
             tempfile.TemporaryDirectory() as tmp,
             chdir(tmp),
-            patch.dict(os.environ, PAGE_URL="https://example.org/linux/"),
+            patch.dict(os.environ, GITHUB_REPOSITORY="owner/repo"),
             patch("ci.release.checkout", return_value=project),
             patch("ci.release.subprocess.run") as run,
         ):
@@ -173,6 +163,8 @@ class GitFormats(unittest.TestCase):
                 release.main(preview=True)
             for fmt in FORMATS:
                 for arch in ARCHES:
+                    for package in package_files(inputs, fmt, arch).values():
+                        (path.parent / package).touch()
                     for name in ("kernel.config", "modules.txt"):
                         (path.parent / f"{fmt}-{arch}-{name}").write_text("sample\n")
             checksums.write_text(
@@ -180,26 +172,35 @@ class GitFormats(unittest.TestCase):
             )
             for suffix in ("asc", "mldsa"):
                 (path.parent / f"SHA256SUMS.{suffix}").touch()
-            with patch("builtins.print") as preview:
+            with redirect_stdout(io.StringIO()) as preview:
                 release.main(preview=True)
-            self.assertIn("发布预览", preview.call_args.args[0])
+            self.assertIn("发布预览", preview.getvalue())
             run.assert_not_called()
             release.main()
             args: list[str] = run.call_args.args[0]
             self.assertEqual(args[args.index("--target") + 1], project["commit"])
             self.assertEqual(args[args.index("--notes-file") + 1], "-")
             data: dict[str, str] = {"tag_name": args[3], "body": run.call_args.kwargs["input"]}
-            self.assertIn("https://example.org/linux`", data["body"])
-            self.assertIn("2030-01-01 00:00:00 UTC", data["body"])
-            self.assertEqual(data["body"].count("-modules.txt)"), 6)
-            self.assertEqual(data["body"].count("-kernel.config)"), 6)
-            self.assertIn("Google BBR v3", data["body"])
-            self.assertIn("net.core.default_qdisc", data["body"])
-            self.assertNotIn("发布预览", data["body"])
-            self.assertIn("LLVM/Clang `23.1.8`", data["body"])
-            self.assertIn("ClangBuiltLinux", data["body"])
-            self.assertIn("1" * 40, data["body"])
-            self.assertIn("kvmnet.mldsa.pub", data["body"])
+            body: str = data["body"]
+            self.assertTrue(preview.getvalue().endswith(body))
+            self.assertNotIn("发布预览", body)
+            for guide in ("apt", "dnf", "apk", "drivers"):
+                self.assertIn(
+                    f"(https://github.com/owner/repo/blob/{project['commit']}/docs/{guide}.md)",
+                    body,
+                )
+            # Match the first column against release attachment names, including APK's
+            # architecture suffix. Each file should map to exactly one description.
+            # https://docs.github.com/en/get-started/writing-on-github/working-with-advanced-formatting/organizing-information-with-tables#creating-a-table
+            # https://docs.python.org/3.11/library/fnmatch.html#fnmatch.fnmatchcase
+            patterns: list[str] = [
+                pattern
+                for cell in re.findall(r"^\| ([^|]+) \|", body, re.M)
+                for pattern in re.findall(r"`([^`]+)`", cell)
+            ]
+            for asset in path.parent.iterdir():
+                with self.subTest(asset=asset.name):
+                    self.assertEqual(sum(fnmatchcase(asset.name, p) for p in patterns), 1)
             with (
                 patch("ci.plan.read_json", return_value=data),
                 patch.dict(os.environ, GH_TOKEN="test"),

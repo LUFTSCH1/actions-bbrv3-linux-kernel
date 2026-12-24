@@ -81,7 +81,7 @@ sha256sum archive.asc kvmnet.ec.pub kvmnet.mldsa.pub
 
 首次发布前确认默认分支的 Checks 和完整试跑均已通过，并完成安装和回退验证。先不设置 `ENABLE_RELEASES`。
 
-1. 在 `main` 上手动运行 **Kernel release**，设置 `publish=true`、`force=false`、`trial_repository=false`。这一步会公开软件源和 Release。检查 `pages` 和 `release` 均成功。将 Release 列出的公钥摘要与离线记录逐一比对。按 [APT](apt.md)、[DNF](dnf.md)、[APK](apk.md) 指南从正式地址安装，核对候选版本与来源。
+1. 在 `main` 上手动运行 **Kernel release**，设置 `publish=true`、`force=false`、`trial_repository=false`。这一步会公开软件源和 Release。检查 `pages` 和 `release` 均成功。使用离线保存的公钥摘要[验证发布清单](signing.md#验证下载)，再核对 `manifest.json` 的 `keys` 和 `fingerprint`。按 [APT](apt.md)、[DNF](dnf.md)、[APK](apk.md) 指南从正式地址安装，核对候选版本与来源。
 2. 上游和构建配方未变时，以相同参数新建一次运行。应只有 `plan` 执行，输出 `Already published`。`publish=false` 的试跑始终构建，不能验证去重。
 3. 验证同一签名身份下的升级后，开启自动发布。若使用 `force=true` 验证升级，它会实际发布新修订版。
 
@@ -96,9 +96,9 @@ gh variable set ENABLE_RELEASES --repo "$REPO" --body true
 
 ## Release 正文与软件源
 
-[Markdown 模板](../ci/release.md)按安装、默认值、驱动、构建和验证分组，参考 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/#principles)。GitHub 的 [`.github/release.yml`](https://docs.github.com/en/repositories/releasing-projects-on-github/automatically-generated-release-notes#configuring-automatically-generated-release-notes)用于归类合并的 PR。本项目用[渲染程序](../ci/release.py)填入签名清单中的版本、ABI、构建输入、公钥和到期时间，通过 [`gh release create --notes-file -`](https://cli.github.com/manual/gh_release_create#options) 发布。正文底部的两条 HTML 注释分别供到期提醒和构建去重使用。
+[Release 模板](../ci/release.md)列出适用范围、安装指南、[模块与驱动取舍](drivers.md)和附件用途。表格按文件名归类，省略 [GitHub 自动生成的源码压缩包](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases#about-releases)。新增或重命名附件时同步更新表格。构建版本、工具链和公钥信息见签名清单 `manifest.json`。
 
-改动驱动范围或默认配置时，同步更新模板及[驱动说明](drivers.md)。每次构建按实际文件生成六份模块清单，签名前复核摘要。试跑和正式发布都先预览正文。模板缺少字段会中止本次发布。
+[渲染程序](../ci/release.py)将文档链接固定到本次构建的提交，通过 [`gh release create --notes-file -`](https://cli.github.com/manual/gh_release_create#options) 发布。试跑和正式发布使用同一模板。保留正文末尾的两条 HTML 注释，供到期提醒和构建去重使用。
 
 [部署后检查](../ci/pages.py)使用 Pages 返回的 HTTPS 地址，逐项比对安装脚本、许可证、公钥、清单及其签名、包管理索引和全部软件包。下载失败或缓存内容过旧时，仅重试未通过的文件。所有文件一致后创建 Release。Pages 已部署的内容此时已对外可见。若归档失败，核查站点、草稿和标签，优先重跑失败的任务。
 

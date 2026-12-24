@@ -9,13 +9,13 @@ kvmnet status
 kvmnet restore
 ```
 
-以上命令需要 root。`restore` 选择同风味的最新发行版内核。检查启动菜单后手动重启。此后更新项目包和原厂内核都不会自动切回项目内核。要再次默认启动项目内核，可运行 `kvmnet select`。
+以上命令需要 root。`restore` 按首次安装时记录的内核变体，选择已安装的最新原厂内核。检查启动菜单后手动重启。此后更新项目包和原厂内核都不会自动切回项目内核。要再次默认启动项目内核，可运行 `kvmnet select`。
 
-`kvmnet status` 中，`selected` 记录最近一次成功选择的项目版本或临时备用风味。回退后不再显示 `selected`。手动修改过引导菜单时，以引导器的实际配置为准。
+`kvmnet status` 中，`selected` 记录最近一次成功选择的项目版本或临时备用的内核变体。回退后不再显示 `selected`。手动修改过引导菜单时，以引导器的实际配置为准。
 
 ## 无法通过 SSH 登录
 
-通过服务商控制台重启，在 GRUB 的高级选项、BLS 菜单或 Extlinux 中选择原厂内核。首次安装时记录的 ABI 存在 `/etc/kvmnet/original`。它用于识别内核风味，原版本可能已被后续的发行版更新替代。登录后先执行 `kvmnet restore`。
+通过服务商控制台重启，在 GRUB 的高级选项、BLS 菜单或 Extlinux 中选择原厂内核。首次安装时记录的 ABI 存在 `/etc/kvmnet/original`。它用于识别内核变体，原版本可能已被后续的发行版更新替代。登录后先执行 `kvmnet restore`。
 
 只能进入救援系统时，按实际磁盘布局挂载根、独立 `/boot` 和 ESP，绑定 `/dev`、`/proc`、`/sys` 与 `/run` 后进入 chroot。检查目标系统的 `/boot` 目录和原厂 initramfs。移除 `/etc/kvmnet/selected`，停止自动选择。在 GRUB 系统停用 `/etc/grub.d/09_kvmnet` 并重新生成菜单，在 BLS 系统用 `grubby --set-default=/boot/vmlinuz-实际版本`，在 Extlinux 系统把 `/etc/update-extlinux.conf` 中的 `default` 改回 `virt` 或 `lts` 并运行 `update-extlinux`。救援环境中的 `uname -r` 不能用来确定目标系统正在使用哪个包。
 
@@ -56,7 +56,7 @@ dnf remove --noautoremove linux-luft-cloud-bbrv3
 apk del linux-luft-cloud-bbrv3
 ```
 
-卸载时，Extlinux 的 `default=kvmnet` 会改回记录的原厂风味，GRUB 的项目钩子随包清理。发行版的 `/boot` 触发器负责刷新菜单。如果禁用了触发器，重启前手动执行 `update-extlinux` 或 `update-grub`。核对菜单后移除 `/etc/apk/repositories.d/kvmnet.list` 和 `/etc/apk/keys/kvmnet.ec.pub`。
+卸载时，Extlinux 的 `default=kvmnet` 会改回记录的原厂内核变体名，GRUB 的项目钩子随包清理。发行版的 `/boot` 触发器负责刷新菜单。如果禁用了触发器，重启前手动执行 `update-extlinux` 或 `update-grub`。核对菜单后移除 `/etc/apk/repositories.d/kvmnet.list` 和 `/etc/apk/keys/kvmnet.ec.pub`。
 
 各平台卸载完成后，确认原厂镜像与 initramfs 成对存在，并核对下一次启动的默认项。
 

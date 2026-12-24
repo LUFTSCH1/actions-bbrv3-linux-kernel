@@ -3,13 +3,11 @@
 import argparse
 import json
 import subprocess
-from datetime import UTC, datetime
 from pathlib import Path
 from string import Template
 
-from ci.models import LLVM, Checkout, ReleaseManifest
-from ci.naming import ARCHES, FORMATS, NVIDIA_VERSION, PACKAGE, homepage, kernel_abi
-from ci.pages import base_url
+from ci.models import Checkout, ReleaseManifest
+from ci.naming import ARCHES, FORMATS, homepage
 from ci.plan import checkout
 
 
@@ -22,9 +20,10 @@ def release_assets(directory: Path) -> list[Path]:
     # unlisted files that a wildcard upload would publish without signatures.
     lines: list[str] = (directory / "SHA256SUMS").read_text().splitlines()
     names: set[str] = {line.split("  ", 1)[1] for line in lines}
-    # Every matrix link in the release body must resolve to a signed attachment. A complete
-    # checksum file for an incomplete matrix would otherwise pass signature verification.
-    # https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases#linking-to-an-older-release
+    # Require the final config and inventory for every target. The signatures alone would
+    # also verify a checksum list generated from an incomplete matrix.
+    # https://docs.kernel.org/kbuild/kbuild.html#modules-builtin
+    # https://manpages.debian.org/trixie/coreutils/sha256sum.1.en.html#DESCRIPTION
     for fmt in FORMATS:
         for arch in ARCHES:
             prefix: str = f"{fmt}-{arch}"
@@ -41,58 +40,15 @@ def release_assets(directory: Path) -> list[Path]:
     return paths
 
 
-# Generate every asset link from the build matrix. Release notes render outside the repository
-# tree, so pin documentation and downloads to this release, including on forks.
-# https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases#linking-to-an-older-release
-# https://docs.github.com/en/get-started/writing-on-github/working-with-advanced-formatting/organizing-information-with-tables#creating-a-table
-def artifact_table(tag: str) -> str:
-    rows: list[str] = []
-    for fmt in FORMATS:
-        cells: list[str] = [fmt.upper()]
-        for arch in ARCHES:
-            prefix: str = f"{homepage()}/releases/download/{tag}/{fmt}-{arch}"
-            cells.append(f"[模块]({prefix}-modules.txt) · [配置]({prefix}-kernel.config)")
-        rows.append("| " + " | ".join(cells) + " |")
-    return "\n".join(rows)
-
-
-# Group user-visible defaults and drivers together. Resolve placeholders strictly so a typo
-# fails the preview. Keep the planner's machine-readable markers outside the editable template.
-# https://keepachangelog.com/en/1.1.0/#principles
+# Link to the exact instructions used by this build, even in previews before the tag exists.
+# Strict substitution catches unknown fields. Keep both planner markers outside the template.
+# https://docs.github.com/en/repositories/working-with-files/using-files/getting-permanent-links-to-files#press-y-to-permalink-to-a-file-in-a-specific-commit
 # https://docs.python.org/3.11/library/string.html#template-strings
-# https://docs.python.org/3.11/library/datetime.html#datetime.datetime.fromtimestamp
-def release_notes(plan: ReleaseManifest, site: str) -> str:
-    llvm: LLVM = plan["llvm"]
-    source: str = (
-        f"APT `{llvm['package']}`" if "package" in llvm else "ClangBuiltLinux (kernel.org)"
-    )
-    expiry: datetime = datetime.fromtimestamp(plan["gpg_expires"], UTC)
+def release_notes(plan: ReleaseManifest) -> str:
     template: Template = Template(Path(__file__).with_suffix(".md").read_text(encoding="utf-8"))
     body: str = template.substitute(
         repo=homepage().removeprefix("https://github.com/"),
-        site=site,
-        tag=plan["tag"],
-        linux=plan["linux"],
-        google_tip=plan["google_tip"],
-        google_short=plan["google_tip"][:12],
-        package=PACKAGE,
-        abi=plan["abi"],
-        apk_abi=kernel_abi(plan, "apk"),
-        nvidia=NVIDIA_VERSION,
-        artifacts=artifact_table(plan["tag"]),
-        ubuntu=llvm["ubuntu"],
-        llvm=llvm["version"],
-        toolchain=source,
-        llvm_short=llvm["commit"][:12],
-        llvm_commit=llvm["commit"],
-        object_format=plan["object_format"],
         commit=plan["commit"],
-        identity=plan["identity"],
-        fingerprint=plan["fingerprint"],
-        expiry=expiry.strftime("%Y-%m-%d %H:%M:%S"),
-        archive_pin=plan["keys"]["archive.asc"],
-        apk_pin=plan["keys"]["kvmnet.ec.pub"],
-        mldsa_pin=plan["keys"]["kvmnet.mldsa.pub"],
     )
     return (
         f"{body}\n<!-- kvmnet-gpg-expires:{plan['gpg_expires']} -->\n"
@@ -115,10 +71,11 @@ def main(*, preview: bool = False) -> None:
     # on stdin to gh so shell expansion and option parsing cannot change its bytes.
     # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#adding-a-job-summary
     # https://cli.github.com/manual/gh_release_create#options
+    notes: str = release_notes(plan)
     if preview:
-        print(release_notes(plan, "**发布预览，链接在正式发布后生效。请勿导入试跑公钥。**"), end="")
+        print("**发布预览，请勿导入试跑公钥。**\n")
+        print(notes, end="")
         return
-    notes: str = release_notes(plan, f"软件源根地址 `{base_url()}`")
     subprocess.run(
         [
             "gh",

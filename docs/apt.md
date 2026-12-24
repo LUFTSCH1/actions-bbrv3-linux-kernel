@@ -6,7 +6,7 @@
 
 首次安装前从发行版内核启动，确认能从服务商控制台选择备用内核。检查 [模块与驱动取舍](drivers.md)，确认 Secure Boot 已关闭，无 DKMS 依赖。根分区至少留出 160 MiB，`/boot` 至少留出 64 MiB。若 initramfs 较大，按现有镜像大小增加余量。
 
-已配好项目签名源的系统可直接运行 `sudo apt-get update && sudo apt-get install linux-luft-cloud-bbrv3`。跟踪包会记录原厂风味并选择项目内核。
+已配好项目签名源的系统可直接运行 `sudo apt-get update && sudo apt-get install linux-luft-cloud-bbrv3`。跟踪包会记录原厂内核变体并选择项目内核。
 
 首次配置软件源，请从可信的项目版本取得 [安装脚本](../setup/install.sh)。`BASE` 为 Pages 根地址，`PIN` 为维护者通过可信渠道发布的 `archive.asc` 文件 SHA-256。这个值有 64 位，和 OpenPGP 指纹不同。
 
@@ -52,7 +52,7 @@ apt-cache policy linux-luft-cloud-bbrv3
 
 镜像包在配置和卸载时调用 [linux-update-symlinks](https://manpages.debian.org/trixie/linux-base/linux-update-symlinks.1.en.html#DESCRIPTION)，由系统维护内核和 initramfs 的主链接及 `.old` 链接。链接位置和是否启用由 `/etc/kernel-img.conf` 控制。确认下次启动项时请以 GRUB 菜单为准。
 
-安装或更新跟踪包以及更新原厂内核时，[dpkg 触发器](https://manpages.debian.org/trixie/dpkg-dev/deb-triggers.5.en.html#interest-noawait) 等待镜像配置和 `zz-update-grub` 完成。跟踪包核对项目内核、同风味最新原厂内核和两份 initramfs。已订阅 GPU 驱动时还会校验新 ABI 的模块。
+安装或更新跟踪包以及更新原厂内核时，[dpkg 触发器](https://manpages.debian.org/trixie/dpkg-dev/deb-triggers.5.en.html#interest-noawait) 等待镜像配置和 `zz-update-grub` 完成。跟踪包核对项目内核、同一变体的最新原厂内核和两份 initramfs。已订阅 GPU 驱动时还会校验新 ABI 的模块。
 
 `/etc/grub.d/09_kvmnet` 按菜单路径设置默认项，保留 [grub-reboot 的单次选择](https://manpages.debian.org/trixie/grub2-common/grub-reboot.8.en.html)。现有菜单和钩子符合要求时直接沿用。需要切换时，先在临时目录生成菜单，确认默认项和备用项均可定位后再替换。
 

@@ -164,7 +164,7 @@ def check_config(
         DEFAULT_TCP_CONG='"bbr"',
         DEFAULT_NET_SCH='"fq"',
         NR_CPUS="8" if fmt == "apk" else "64",
-        # Validate the resolved timer frequency advertised in the release, not just the choice.
+        # Check the timer frequency Kconfig resolved from the requested HZ_250 choice.
         # https://github.com/torvalds/linux/blob/v7.4/kernel/Kconfig.hz#L51-L56
         HZ="250",
         # The boot test loads these from the installed module tree.
