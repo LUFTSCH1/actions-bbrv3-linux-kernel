@@ -2,13 +2,16 @@
 
 import argparse
 import json
+import os
 import subprocess
 from pathlib import Path
 from string import Template
+from urllib.parse import quote
 
-from ci.models import Checkout, ReleaseManifest
+from ci.metadata import read_json
+from ci.models import BuildPlan, Checkout, Plan, ReleaseManifest
 from ci.naming import ARCHES, FORMATS, homepage
-from ci.plan import checkout
+from ci.plan import PreviousRelease, checkout, last_release, version_key
 
 
 # A verified checksum file covers only its named assets. Refuse extra uploads, duplicate entries
@@ -56,6 +59,37 @@ def release_notes(plan: ReleaseManifest) -> str:
     )
 
 
+# Concurrency serializes jobs but a retry can reuse an earlier plan after a newer release.
+# Recheck both monotonic fields before each public write, including a release-only retry.
+# https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs#re-running-failed-jobs-in-a-workflow
+# https://docs.github.com/en/rest/releases/releases#get-the-latest-release
+def require_newer(candidate: Plan) -> None:
+    previous: PreviousRelease | None = last_release(os.environ["GITHUB_REPOSITORY"])
+    if previous:
+        linux, serial, _ = previous
+        if version_key(candidate["linux"]) < version_key(linux) or candidate["serial"] <= serial:
+            raise ValueError("Stale release plan. Start a new workflow run.")
+
+
+# A full rerun keeps the original SHA even when it computes a new serial. Require the live
+# branch tip before replacing Pages. Once deployed, archive those exact bytes even if the
+# branch advances while we verify the site.
+# https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs
+# https://docs.github.com/en/rest/git/refs#get-a-reference
+# https://docs.github.com/en/actions/reference/workflows-and-actions/variables#default-environment-variables
+def check_deployment() -> None:
+    candidate: BuildPlan = json.loads(os.environ["EXPECTED_PLAN"])
+    repo: str = os.environ["GITHUB_REPOSITORY"]
+    branch: str = quote(os.environ["GITHUB_REF_NAME"])
+    head: object = read_json(
+        f"https://api.github.com/repos/{repo}/git/ref/heads/{branch}",
+        Authorization="Bearer " + os.environ["GH_TOKEN"],
+    ).get("object")
+    if not isinstance(head, dict) or head.get("sha") != candidate["commit"]:
+        raise ValueError("Release branch moved. Start a new workflow run.")
+    require_newer(candidate)
+
+
 # Bind the target tag to the checked-out, signed project revision and its Git format. A default
 # branch can advance while the build runs.
 # https://git-scm.com/docs/git-rev-parse.html#SPECIFYING_REVISIONS
@@ -73,9 +107,10 @@ def main(*, preview: bool = False) -> None:
     # https://cli.github.com/manual/gh_release_create#options
     notes: str = release_notes(plan)
     if preview:
-        print("**发布预览，请勿导入试跑公钥。**\n")
+        print("**发布预览。试跑密钥仅供隔离测试。**\n")
         print(notes, end="")
         return
+    require_newer(plan)
     subprocess.run(
         [
             "gh",
@@ -99,5 +134,13 @@ def main(*, preview: bool = False) -> None:
 
 if __name__ == "__main__":
     parser: argparse.ArgumentParser = argparse.ArgumentParser()
-    parser.add_argument("--preview", action="store_true")
-    main(preview=parser.parse_args().preview)
+    # Deployment preflight only reads GitHub. Keep it separate from uploading the assets.
+    # https://docs.python.org/3.11/library/argparse.html#argparse.ArgumentParser.add_mutually_exclusive_group
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--preview", action="store_true")
+    mode.add_argument("--check-deployment", action="store_true")
+    args: argparse.Namespace = parser.parse_args()
+    if args.check_deployment:
+        check_deployment()
+    else:
+        main(preview=args.preview)

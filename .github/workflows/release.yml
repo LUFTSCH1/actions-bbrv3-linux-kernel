@@ -271,8 +271,8 @@ jobs:
       # https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages#linking-separate-build-and-deploy-jobs
       - name: Check signed repositories on all five distributions
         run: sh tests/repositories.sh
-      # Keep a small trial report by default. Uploading the full repository costs another copy of
-      # all packages and source.
+      # Bundle the signed installer with the trial report for subset verification. Leave
+      # the full repository opt-in to avoid uploading a second copy of all packages and source.
       # https://github.com/actions/upload-artifact/blob/cf430e030ddbb5b0abf93d22962f4752f3646cd9/README.md#L80-L100
       - name: Upload trial manifest and checksums
         if: needs.plan.outputs.publish != 'true'
@@ -281,6 +281,7 @@ jobs:
           name: trial-report
           path: |
             assets/LICENSE
+            assets/install.sh
             assets/*-modules.txt
             assets/*-kernel.config
             assets/project-source.tar.gz
@@ -328,6 +329,7 @@ jobs:
     needs: [plan, sign]
     if: needs.plan.outputs.publish == 'true'
     permissions:
+      contents: read
       pages: write
       id-token: write
     runs-on: ubuntu-latest
@@ -340,6 +342,20 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      # Read the guard at the workflow revision without persisting the token in Git.
+      # https://github.com/actions/checkout/blob/3d3c42e5aac5ba805825da76410c181273ba90b1/README.md#L108-L115
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # A retry can reuse a signed artifact from an older run. Check the branch and latest
+      # release with contents: read before replacing the only live package repository.
+      # https://docs.github.com/en/rest/git/refs#get-a-reference
+      # https://docs.github.com/en/rest/releases/releases#get-the-latest-release
+      - name: Reject stale deployments
+        env:
+          EXPECTED_PLAN: ${{ needs.plan.outputs.plan }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -m ci.release --check-deployment
       # Expose the URL returned by the deploy step as the environment URL. A successful deployment
       # is a prerequisite for publishing the release marker.
       # https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages#deploying-github-pages-artifacts
@@ -387,7 +403,7 @@ jobs:
           fi
           sh ../setup/verify-release.sh "$ARCHIVE_PIN" "$MLDSA_PIN"
       # A successful deployment can still serve stale files. Require the signed repository and
-      # every package over public HTTPS before marking this build as latest.
+      # all source and binary downloads over HTTPS before marking this build as latest.
       # https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages#deploying-github-pages-artifacts
       # https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#needs-context
       - name: Verify the live package repositories

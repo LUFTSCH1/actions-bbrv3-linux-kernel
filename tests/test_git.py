@@ -139,6 +139,44 @@ class GitFormats(unittest.TestCase):
             with patch("ci.source.GOOGLE", str(bundle)):
                 self.assertEqual(resolve_google(work, refs), child)
 
+    # A rerun keeps the event SHA. Simulate both a later push and two builds of one
+    # commit, including a legitimate rebuild with a higher serial and the same identity.
+    # https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs
+    # https://docs.github.com/en/rest/git/refs#get-a-reference
+    def test_deploy_only_the_current_branch_and_a_newer_revision(self) -> None:
+        inputs: Plan = plan("7.4", {"v3": "e" * 40}, "recipe", None, 100)
+        commit: str = "d" * 64
+        with (
+            patch.dict(
+                os.environ,
+                GITHUB_REPOSITORY="owner/repo",
+                GITHUB_REF_NAME="main",
+                EXPECTED_PLAN=json.dumps({**inputs, "commit": commit}),
+                GH_TOKEN="test",
+            ),
+            patch("ci.release.last_release", return_value=None) as latest,
+            patch("ci.release.read_json", return_value={"object": {"sha": commit}}) as read,
+        ):
+            release.check_deployment()
+            read.assert_called_once_with(
+                "https://api.github.com/repos/owner/repo/git/ref/heads/main",
+                Authorization="Bearer test",
+            )
+            latest.return_value = ("7.4.0", 99, inputs["identity"])
+            release.check_deployment()
+            for linux, serial in (("7.4.0", 100), ("7.4.0", 101), ("7.4.1", 99)):
+                latest.return_value = (linux, serial, inputs["identity"])
+                with (
+                    self.subTest(linux=linux, serial=serial),
+                    self.assertRaisesRegex(ValueError, "Stale release plan"),
+                ):
+                    release.check_deployment()
+            latest.return_value = None
+            for ref in ({}, {"object": {"sha": commit[:40]}}, {"object": {"sha": "a" * 64}}):
+                read.return_value = ref
+                with self.assertRaisesRegex(ValueError, "branch moved"):
+                    release.check_deployment()
+
     # Check that release creation targets the complete project ID and that the saved release
     # marker can be read back.
     # https://cli.github.com/manual/gh_release_create#options
@@ -152,6 +190,7 @@ class GitFormats(unittest.TestCase):
             chdir(tmp),
             patch.dict(os.environ, GITHUB_REPOSITORY="owner/repo"),
             patch("ci.release.checkout", return_value=project),
+            patch("ci.release.last_release", return_value=None) as latest,
             patch("ci.release.subprocess.run") as run,
         ):
             path: Path = Path("assets/manifest.json")
@@ -176,7 +215,11 @@ class GitFormats(unittest.TestCase):
                 release.main(preview=True)
             self.assertIn("发布预览", preview.getvalue())
             run.assert_not_called()
+            latest.assert_not_called()
             release.main()
+            latest.return_value = (inputs["linux"], inputs["serial"] + 1, inputs["identity"])
+            with self.assertRaisesRegex(ValueError, "Stale release plan"):
+                release.main()
             args: list[str] = run.call_args.args[0]
             self.assertEqual(args[args.index("--target") + 1], project["commit"])
             self.assertEqual(args[args.index("--notes-file") + 1], "-")

@@ -6,19 +6,32 @@
 
 在可信的工作站上准备 GnuPG、`gpgv`、`sha256sum` 和支持 [ML-DSA 的 OpenSSL 3.5+](https://docs.openssl.org/3.5/man1/openssl-pkeyutl/)。从可信检出取得[验证脚本](../setup/verify-release.sh)，从独立渠道确认 `archive.asc`、`kvmnet.mldsa.pub` 两个公钥文件的 SHA-256。
 
-下载同一版本的这两个公钥、`SHA256SUMS`、`SHA256SUMS.asc`、`SHA256SUMS.mldsa` 和要验证的附件。进入下载目录执行以下命令。
+从同一版 Release 下载上述两个公钥、`SHA256SUMS`、`SHA256SUMS.asc`、`SHA256SUMS.mldsa` 和要验证的附件。以下示例在下载目录里验证安装脚本和发布清单。
 
 ```sh
 VERIFY=/path/to/actions-bbrv3-linux-kernel/setup/verify-release.sh
 ARCHIVE_PIN=REPLACE_WITH_ARCHIVE_ASC_SHA256
 PQ_PIN=REPLACE_WITH_MLDSA_PUBLIC_SHA256
-sh "$VERIFY" "$ARCHIVE_PIN" "$PQ_PIN" manifest.json
+sh "$VERIFY" "$ARCHIVE_PIN" "$PQ_PIN" install.sh manifest.json
 ```
 
-- 检查单个包时，把 `manifest.json` 换为附件原名。可以一次列出多个文件。请求的文件必须在清单中恰好出现一次。
-- 下载了完整 Release 时，省略两个哈希之后的文件名，逐项校验全部附件。试跑报告只含部分文件，可指定 `manifest.json` 和 `manifest.json.asc` 复核，临时密钥只用于该次试跑。
+- 检查单个包时，把 `install.sh manifest.json` 换为附件原名。可以一次列出多个文件。请求的文件必须在清单中恰好出现一次。
+- 下载了完整 Release 时，省略两个哈希之后的文件名，逐项校验全部附件。
 - 验签通过后，可在 `manifest.json` 中核对 `keys` 记录的公钥 SHA-256、`fingerprint` 记录的 OpenPGP 指纹和 `gpg_expires` 记录的到期时间（Unix 时间戳）。
-- `manifest.json` 中的 `repository_sha256` 覆盖 Pages 的 APT 发布文件及索引、RPM 全部仓库元数据与签名、APK 索引。`builds[].packages` 将软件源中的包映射到同一内容的 Release 附件。核对镜像时使用最终附件哈希，`unsigned_sha256` 只用于构建阶段。
+- `manifest.json` 中的 `repository_sha256` 覆盖 Pages 首页、`source/` 下的源码及目录页、APT 发布文件及索引、RPM 全部仓库元数据与签名、APK 索引。`builds[].packages` 将软件源中的包映射到同一内容的 Release 附件。核对镜像时使用最终附件哈希，`unsigned_sha256` 只用于构建阶段。
+
+## 验证试跑报告
+
+在 GitHub Actions 中确认运行所属仓库、提交和工作流，从该次运行下载 `trial-report`。它只含部分附件。进入解压目录，用上文的 `VERIFY` 路径执行以下命令。
+
+```sh
+ARCHIVE_PIN=$(sha256sum archive.asc | cut -d' ' -f1)
+PQ_PIN=$(sha256sum kvmnet.mldsa.pub | cut -d' ' -f1)
+sh "$VERIFY" "$ARCHIVE_PIN" "$PQ_PIN" install.sh manifest.json manifest.json.asc \
+    kvmnet.ec.pub project-source.tar.gz *-kernel.config *-modules.txt
+```
+
+此处信任来自已核对的 Actions 运行。将验证过的 `install.sh` 复制到测试机，配合同次运行的 `trial-repository` 使用。临时公钥只用于本次隔离测试。正式发布时须通过独立渠道确认公钥摘要。
 
 ## 包管理器的信任范围
 

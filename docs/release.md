@@ -14,11 +14,11 @@ git rev-parse --show-object-format
 
 1. 默认分支使用 `main`。检查与发布跟随 GitHub 托管的 [`ubuntu-latest`](https://github.com/actions/runner-images#available-images)。等待 **Checks** 通过。该工作流用 [Ubuntu 默认的 LLVM](https://ubuntu.com/developers/docs/reference/availability/llvm/) 编译和链接两种架构的小样本，检查 QEMU 设备、宿主架构的 initramfs 工具及 DEB、RPM、APK 打包。独立的签名检查用临时密钥签署两种架构的小样本，在五个发行版中验包，并检查漏签、篡改和错误的公钥哈希都会导致失败。整个过程无需编译内核。
 2. 打开 **Actions → Kernel release → Run workflow**，选择 `main`，关闭 `publish` 和 `force`。测试修复时需新建运行，**Re-run jobs** 会沿用原提交。试跑会验签源码、移植补丁、完成六组原生编译和 QEMU 启动检查，再用临时密钥签名并测试五个发行版的软件源。无需配置生产密钥和 Pages，也不会创建 Release。
-3. 在签名任务的 Summary 中查看 Release 正文预览。在 Actions 制品中查看各组的 `boot.log`、`kernel.config`、`modules.txt` 和 `result.json`。amd64 另有 `boot-qemu64.log`。`trial-report` 提供六份模块清单和最终配置、临时公钥、签名清单、校验和、项目许可证和对应提交的 `project-source.tar.gz`。六个构建任务上传的是签名前的包，签名后的 RPM 和 APK 校验值会变化。可用 `builds[].unsigned_sha256` 核对签名前的制品。制品保留 1 天。请勿在服务器上信任试跑密钥。
+3. 在签名任务的 Summary 中查看 Release 正文预览。在 Actions 制品中查看各组的 `boot.log`、`kernel.config`、`modules.txt` 和 `result.json`。amd64 另有 `boot-qemu64.log`。`trial-report` 提供安装脚本、六份模块清单和最终配置、临时公钥、签名清单、校验和、项目许可证和对应提交的 `project-source.tar.gz`。六个构建任务上传的是签名前的包，签名后的 RPM 和 APK 校验值会变化。可用 `builds[].unsigned_sha256` 核对签名前的制品。制品保留 1 天。试跑密钥只用于本次隔离测试。
 
 ## 软件源测试范围
 
-**Checks** 和 **Kernel release** 共用[选版规则](../tests/clients.py)和[仓库测试](../tests/repositories.sh)。每个客户端都在断网容器中检查 x86_64 和 aarch64 两套索引、签名、软件包和依赖。运行日志记录镜像摘要、系统版本和包管理器版本。
+**Checks** 和 **Kernel release** 共用[选版规则](../tests/clients.py)和[仓库测试](../tests/repositories.sh)。每个客户端都在断网容器中检查 x86_64 和 aarch64 两套索引、签名、软件包和依赖。APT 和 DNF 还检查每个包的版本与架构，并逐项核对跟踪包、内核、DRM 和两种显卡驱动之间的精确版本依赖。日志记录镜像摘要、系统版本和包管理器版本。
 
 | 发行版 | 测试版本 |
 | --- | --- |
@@ -35,7 +35,7 @@ git rev-parse --show-object-format
 QEMU 直接加载内核和测试用 initramfs，在来宾里运行最小 OCI 容器。实际引导菜单、安装钩子和[容器引擎](kernel.md#docker-与-podman)仍需在目标系统上验证。
 
 1. 在 `main` 上手动试跑，关闭 `publish`，开启 `trial_repository`。下载同一次运行的 `trial-repository` 和 `trial-report`。完整测试源只保留一天，默认不上传。
-2. 按[试跑验签说明](signing.md)核对报告。将 `trial-repository` 解压到隔离的 HTTPS 站点，根目录应直接包含 `apt/`、`rpm/`、`apk/`、`keys/` 和 `source/`。测试机使用该站点作为 `BASE`，从已核对的报告取得 `archive.asc` 或 `kvmnet.ec.pub` 的 SHA-256 作为 `PIN`。每次试跑都会生成新密钥，禁止将测试公钥用作生产信任根。
+2. 按[试跑验签说明](signing.md#验证试跑报告)核对报告。将 `trial-repository` 解压到隔离的 HTTPS 站点，根目录应直接包含 `apt/`、`rpm/`、`apk/`、`keys/` 和 `source/`。测试机使用该站点作为 `BASE`，从已核对的报告取得 `archive.asc` 或 `kvmnet.ec.pub` 的 SHA-256 作为 `PIN`。每次试跑都会生成新密钥，禁止将测试公钥用作生产信任根。
 3. 在有快照和控制台的 KVM 客户机上，按 [APT](apt.md)、[DNF](dnf.md)、[APK](apk.md) 的说明安装。覆盖两种架构及实际使用的引导器。按目标内存测试，Alpine 为 192 MiB，其余为 512 MiB。记录安装和生成 initramfs 时的可用空间及内存，检查有无 OOM。
 4. 首次重启后核对 `uname -r`、`kvmnet status`、[网络设置](kernel.md)和远程连通性。再通过控制台实际启动发行版备用内核，确认[恢复步骤](recovery.md)可用。
 5. 首次正式发布先保持调度关闭。用同一套正式密钥验证下一版升级，核对包管理器的版本排序、重启前后的默认启动项和回退能力。试跑密钥每次不同，重新导入测试公钥无法验证持续信任。
@@ -54,7 +54,7 @@ QEMU 直接加载内核和测试用 initramfs，在来宾里运行最小 OCI 容
 | Settings → Rules → Rulesets | 保护 `main`，禁止强推和删除，建议合并前要求 Checks 通过。重点审核工作流、`ci/`、打包与安装脚本 |
 | Settings → Secrets and variables → Actions → Variables | 首发时不建 `ENABLE_RELEASES`。确认升级通过后设置为 `true` |
 
-工作流按任务申请[最小权限](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idpermissions)。仓库默认权限可保持只读。部署使用 `pages: write` 和 `id-token: write`，创建 Release 使用 `contents: write`。无需另建个人访问令牌。若限制标签创建，确保发布任务能创建项目的 `v*` 标签。
+工作流按任务申请[最小权限](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idpermissions)。仓库默认权限可保持只读。部署前用 `contents: read` 核对分支和最新发布，部署用 `pages: write` 和 `id-token: write`，创建 Release 用 `contents: write`。无需另建个人访问令牌。若限制标签创建，确保发布任务能创建项目的 `v*` 标签。
 
 ### 生成密钥
 
@@ -114,7 +114,11 @@ gh variable set ENABLE_RELEASES --repo "$REPO" --body true
 
 [渲染程序](../ci/release.py)将文档链接固定到本次构建的提交，通过 [`gh release create --notes-file -`](https://cli.github.com/manual/gh_release_create#options) 发布。试跑和正式发布使用同一模板。保留正文末尾的两条 HTML 注释，供到期提醒和构建去重使用。
 
-[部署后检查](../ci/pages.py)使用 Pages 返回的 HTTPS 地址，逐项比对安装脚本、许可证、公钥、清单及其签名、包管理索引和全部软件包。下载失败或缓存内容过旧时，仅重试未通过的文件。所有文件一致后创建 Release。Pages 已部署的内容此时已对外可见。若归档失败，核查站点、草稿和标签，优先重跑失败的任务。
+部署前检查当前分支的最新提交是否仍与构建计划一致。部署和创建 Release 前分别读取最新正式版，拒绝较旧的 Linux 版本或未递增的修订号。`force=true` 也遵守这两条规则。
+
+[部署后检查](../ci/pages.py)通过 Pages 返回的 HTTPS 地址下载首页、对应源码及目录页、安装脚本、许可证、公钥、清单和签名、包管理索引及全部软件包。仅重试下载失败或内容不一致的文件。核对通过后创建 Release。
+
+Pages 部署成功后，站点已对外可见。若归档失败，先核查站点、草稿和标签。尚无更新版本时可[重跑失败的任务](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs#re-running-failed-jobs-in-a-workflow)。若部署前分支已更新，或运行提示计划过旧，请从最新提交新建运行。
 
 Pages 只保留当前版本。客户端若看到旧索引中包路径返回 404，刷新索引后重试。[Pages 站点上限为 1 GB，月流量软限制为 100 GB](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits#usage-limits)。项目在 950 MB 处停止部署。大规模分发时应提前安排镜像和带宽。
 
@@ -172,7 +176,7 @@ linux-meta-x86_64-7.3.10-1797700000-luft-cloud-bbrv3-a1b2c3d4e5f6.rpm
 linux-image-aarch64-7.3.10-1797700000-luft-cloud-bbrv3-a1b2c3d4e5f6.apk
 ```
 
-- 末尾 12 位取自 Linux 版本、所跟踪的 Google 引用及其完整对象 ID 和构建配方摘要的 SHA-256。LLVM 版本单独记录，不参与更新判断和短摘要计算。仅修改普通文档不会触发重编。强制重编相同输入时，短摘要不变，数字修订号递增。
+- 末尾 12 位取自 Linux 版本、所跟踪的 Google 引用及其完整对象 ID 和构建配方摘要的 SHA-256。LLVM 版本单独记录，不参与更新判断和短摘要计算。仅修改 README 或 `docs/` 不触发重编。`ci/release.md` 属于构建配方。强制重编相同输入时，短摘要不变，数字修订号递增。
 - `manifest.json` 中的 `identity` 是上面的 64 位十六进制摘要，`commit` 是项目提交，`google_tip` 是实际使用的 Google 提交。Google 源码在独立 Git 对象库中处理。验证文件内容使用已签名的 `SHA256SUMS`。
 - Release 标签以 `v` 开头，后接内核版本、修订号、署名和摘要。Debian 与 RPM 的 `uname -r` 使用去掉 `v` 的值。Alpine 在其后追加 `-kvmnet`，[mkinitfs](https://github.com/alpinelinux/mkinitfs/blob/master/mkinitfs.in) 据此识别固定的启动文件名。
 - 软件源遵循各包管理器的文件命名规则。`builds[].packages` 记录从仓库相对路径到 Release 附件名的映射。两个架构的 APK 在软件源中分目录存放，归档时文件名附带架构。附件和对应的仓库包字节相同。
