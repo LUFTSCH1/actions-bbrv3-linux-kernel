@@ -49,7 +49,7 @@ sh "$VERIFY" "$ARCHIVE_PIN" "$PQ_PIN" install.sh manifest.json manifest.json.asc
 
 [同一把 OpenPGP 密钥续期](release.md#续期与换钥)后，指纹保持不变。新的自签名写入了新的到期时间，`archive.asc` 的 SHA-256 随之改变。已安装的公钥副本仍记录旧期限。请在旧期限结束前完成更新。Alpine 的 APK 公钥不受这次续期影响。
 
-从独立渠道取得新的 `archive.asc` 和 SHA-256，在文件所在目录执行以下命令。先核对摘要、原有完整指纹和新到期时间。任何一项不符都应停止。
+确认维护者已[发布续期后签署的新索引](release.md#续期与换钥)，再下载新的 `archive.asc`。从独立渠道取得 SHA-256，在文件所在目录核对摘要、原有完整指纹和新到期时间。任何一项不符都应停止。
 
 ```sh
 PIN=REPLACE_WITH_NEW_ARCHIVE_ASC_SHA256
@@ -65,12 +65,12 @@ sudo apt-get update --error-on=any
 apt-cache policy luft-linux-bbrv3-server
 ```
 
-**Fedora 与 Rocky Linux** 的 [DNF 元数据密钥与 RPM 包签名密钥分开存储](https://dnf.readthedocs.io/en/latest/conf_ref.html#repo-gpgcheck-label)。更新本地文件后，分别检查两个密钥库。导入提示出现时比对完整指纹。
+**Fedora 与 Rocky Linux** 的 [DNF 4](https://dnf.readthedocs.io/en/latest/conf_ref.html#repo-gpgcheck-label) 和 [DNF5](https://dnf5.readthedocs.io/en/latest/dnf5.conf.5.html#repo-gpgcheck-options-label) 分开保存元数据密钥和 RPM 包签名密钥。备份旧公钥，暂停其他包管理事务。刷新时[禁止跳过不可用的项目源](https://dnf5.readthedocs.io/en/latest/dnf5.conf.5.html#skip-if-unavailable-options-label)。出现导入提示时比对完整指纹。
 
 ```sh
 sudo install -m 0644 archive.asc /etc/pki/rpm-gpg/KVMNET
 sudo rpmkeys --import /etc/pki/rpm-gpg/KVMNET
-sudo dnf --refresh --repo=kvmnet makecache
+sudo dnf --repo=kvmnet --setopt=kvmnet.skip_if_unavailable=false --refresh makecache
 ```
 
 支持 [`rpmkeys --export`](https://rpm-software-management.github.io/rpm/man/rpmkeys.8) 的系统可用以下命令确认 RPM 保存的期限。再下载该源中的新 RPM，用 `rpmkeys --checksig 包文件.rpm` 验签。
@@ -82,7 +82,13 @@ rpmkeys --export "$FPR" | gpg --show-keys --fingerprint
 
 ### RPM 和 DNF 仍显示旧期限
 
-在 RPM 4.20.1 和 DNF 4.23 的隔离测试中，`rpmkeys --import` 和 `dnf --refresh makecache` 都保留了旧期限。下面两项分别处理包签名和元数据签名。操作前先备份旧公钥，验证新公钥的 SHA-256、完整指纹与期限。暂停其他包管理事务。
+旧期限内刷新成功，仍需核对两处保存的到期时间。以下为同指纹续期后执行上述命令的隔离测试结果。[RPM 6 起支持更新已导入的密钥](https://rpm.org/releases/6.0.0)。
+
+| 系统 | RPM 包签名密钥 | DNF 元数据密钥 |
+| --- | --- | --- |
+| Fedora 45 | RPM 6.1.0 更新期限 | DNF5 5.4.6.0 保留旧期限 |
+| Rocky Linux 10.3 | RPM 4.19.1.1 保留旧期限 | DNF 4.20.0 保留旧期限 |
+| Rocky Linux 9.9 | RPM 4.16.1.3 保留旧期限 | DNF 4.14.0 保留旧期限 |
 
 1. **RPM 4 使用 rpmdb 存储公钥时**，用 `rpm -qa 'gpg-pubkey*'` 列出完整包名。将候选名赋给 `OLD`。用下列命令核对指纹，不能只凭短 ID 选择密钥。
 
@@ -90,15 +96,12 @@ rpmkeys --export "$FPR" | gpg --show-keys --fingerprint
    rpm -q --qf '%{DESCRIPTION}' "$OLD" | gpg --show-keys --fingerprint
    ```
 
-   仅当指纹完全一致、旧期限仍在且新公钥已备妥时，执行 `sudo rpm -e "$OLD"`，随即执行 `sudo rpmkeys --import /etc/pki/rpm-gpg/KVMNET`。重新查询期限。[其他密钥存储后端](https://rpm-software-management.github.io/rpm/man/rpmkeys.8)使用本机版本的密钥管理命令。
+   仅当指纹完全一致、仍显示旧期限且新公钥已备妥时，执行 `sudo rpm -e "$OLD"`，随即执行 `sudo rpmkeys --import /etc/pki/rpm-gpg/KVMNET`。重新列出包名并核对期限。Rocky Linux 9 上公钥包名的最后一段可能变化。[其他密钥存储后端](https://rpm-software-management.github.io/rpm/man/rpmkeys.8)使用本机版本的密钥管理命令。
 
-2. **DNF 4** 将[元数据公钥](https://github.com/rpm-software-management/dnf/blob/4.23.0/dnf/repo.py#L440-L441)保存在对应仓库缓存的 `pubring` 下。用 `sudo dnf -v repoinfo kvmnet` 确认缓存根目录与仓库。将 `RING` 设为该源实际的 `kvmnet-<摘要>/pubring` 绝对路径。确认目录由系统管理、存在且仅对应项目源。将 `FPR` 设为完整项目指纹。先核对旧指纹，再向该目录[导入](https://www.gnupg.org/documentation/manuals/gnupg/Operational-GPG-Commands.html#index-import)更新的自签名并复查。
+2. **DNF 元数据**。[DNF 4](https://github.com/rpm-software-management/dnf/blob/4.20.0/dnf/repo.py#L477-L478) 和 [DNF5](https://github.com/rpm-software-management/dnf5/blob/5.4.6.0/libdnf5/repo/repo_pgp.hpp#L57) 使用各仓库缓存中的 `pubring`。默认缓存根目录通常为 `/var/cache/dnf` 或 `/var/cache/libdnf5`。确认实际生效的 `kvmnet-<摘要>/pubring` 绝对路径和所属仓库。存在多个候选且无法确认时停止。
 
-   ```sh
-   sudo gpg --homedir "$RING" --list-keys "$FPR"
-   sudo gpg --homedir "$RING" --import /etc/pki/rpm-gpg/KVMNET
-   sudo gpg --homedir "$RING" --list-keys "$FPR"
-   sudo dnf --refresh --repo=kvmnet makecache
-   ```
+   对 [`.pub` 文件](https://github.com/rpm-software-management/librepo/blob/1.20.0/librepo/gpg_rpm.c#L304-L316)使用 `sudo cat 完整公钥路径 | gpg --show-keys --fingerprint`。对含 `pubring.kbx` 的 GnuPG 目录使用 `sudo gpg --homedir "$RING" --list-keys --fingerprint`，其中 `RING` 为已核对的目录。确认仅有本项目的完整指纹、仍显示旧期限且 `gpgkey` 指向已验证的 `file:///etc/pki/rpm-gpg/KVMNET`。
 
-DNF5 的[密钥处理](https://github.com/rpm-software-management/dnf5/issues/2354)随版本变化，不套用 DNF 4 的缓存路径。不要清空系统密钥库或关闭 `gpgcheck` 和 `repo_gpgcheck`。更新公钥无需重跑安装脚本，后者会重新选择项目内核。
+   将该项目源的 `pubring` 目录改名备份到尚不存在的同级路径，再运行上面的 `makecache` 命令，让 DNF 重新导入。复查新目录内的指纹和期限。若导入失败，保留故障目录并恢复备份。
+
+最后用 `sudo dnf --repo=kvmnet repoquery --available luft-linux-bbrv3-server` 确认候选版本。不要清空系统密钥库或关闭 `gpgcheck` 和 `repo_gpgcheck`。更新公钥无需重跑安装脚本，后者会重新选择项目内核。

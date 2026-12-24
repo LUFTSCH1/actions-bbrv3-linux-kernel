@@ -137,7 +137,7 @@ Pages 只保留当前版本。客户端若看到旧索引中包路径返回 404�
    ```
 
 2. 脚本在新目录导入原密钥，使用 [`gpg --quick-set-expire`](https://www.gnupg.org/documentation/manuals/gnupg/OpenPGP-Key-Management.html#index-quick_002dset_002dexpire) 将有效期设为从操作日起两年。确认完整指纹与两份 OpenSSL 公钥摘要保持不变，OpenPGP 到期时间延后。保存新的 `archive.asc` 摘要，加密备份新目录并保留原吊销证书。
-3. 通过独立渠道提前分发新公钥和摘要，按[客户端续期步骤](signing.md#更新已有客户端的公钥)更新已有主机。先在测试机确认新公钥仍能验证当前仓库。仅更新 `signing` 的一个 Secret。
+3. 保留旧公钥、摘要和客户端配置。仅更新 `signing` 环境的 `RELEASE_GPG_B64`。
 
    ```bash
    set -euo pipefail
@@ -146,7 +146,10 @@ Pages 只保留当前版本。客户端若看到旧索引中包路径返回 404�
        gh secret set RELEASE_GPG_B64 --env signing --repo "$REPO"
    ```
 
-4. 手动以 `publish=true`、`force=true` 发布。密钥不参与构建去重，强制构建会生成新修订。核对正式源的 `archive.asc`、新到期时间和三种客户端的升级结果，再恢复调度。
+4. **在旧期限内先发布新索引，再更新客户端。** 手动以 `publish=true`、`force=true` 发布。密钥不参与构建去重，强制构建会生成新修订。核对 Pages 和 Release 的 `archive.asc`、指纹与新到期时间。分别用新旧公钥验证已上线的索引。
+5. 通过独立渠道公布新公钥摘要，按[客户端续期步骤](signing.md#更新已有客户端的公钥)在旧期限前更新已有主机。确认三种客户端的升级结果，再恢复调度。下次续期使用本次新备份作为输入。
+
+项目用 [GnuPG `export-minimal`](https://manpages.debian.org/trixie/gpg/gpg.1.en.html#export-minimal) 仅保留最新自签名。若先换公钥，旧 `InRelease` 的签署时间早于该自签名。Debian 13 和 Ubuntu 26.10 的 APT 在此情况下报 `No binding signature at time`。验证历史 Release 时使用该版的公钥和已核对的摘要。
 
 密钥丢失、泄露或需变更签名身份时，按换钥处理。停止使用受影响的私钥，发布吊销信息，通过独立渠道分发新信任根，验证客户端后再恢复发布。续期保留私钥，无法处置泄露。
 
