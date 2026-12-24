@@ -1,4 +1,4 @@
-适用于 x86_64 和 aarch64 的 KVM 虚拟机。DEB 和 RPM 也适用于硬件兼容的独立服务器，最多支持 64 个逻辑 CPU。Alpine 轻量版最多支持 8 个逻辑 CPU，不含 GPU 驱动。
+适用于 x86_64 和 aarch64 的 KVM 虚拟机。DEB 和 RPM 也适用于硬件兼容的独立服务器，最多支持 64 个逻辑 CPU。Alpine 轻量版最多支持 8 个逻辑 CPU，其不含 GPU 驱动。
 
 安装指南 · [Debian / Ubuntu（DEB）](https://github.com/$repo/blob/$commit/docs/apt.md) · [Fedora / Rocky Linux（RPM）](https://github.com/$repo/blob/$commit/docs/dnf.md) · [Alpine（APK）](https://github.com/$repo/blob/$commit/docs/apk.md) · [模块与驱动取舍](https://github.com/$repo/blob/$commit/docs/drivers.md)
 
