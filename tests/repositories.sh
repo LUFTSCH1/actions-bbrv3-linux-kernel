@@ -7,6 +7,11 @@ set -eu
 # https://docs.python.org/3.11/library/json.html#json.load
 site=$(cd site && pwd)
 abi=$(python3 -c 'import json; print(json.load(open("site/manifest.json"))["abi"])')
+# DEB and RPM share the planned version and numeric revision. Check the whole pair on
+# every edge between our packages, even for a rebuild of the same Linux version.
+# https://www.debian.org/doc/debian-policy/ch-controlfields.html#version
+# https://rpm.org/docs/6.0.x/manual/dependencies.html#versioning
+version=$(python3 -c 'import json; p=json.load(open("site/manifest.json")); print(p["version"], p["serial"], sep="-")')
 driver=$(python3 -c 'import json; print(next(b["nvidia"]["version"] for b in json.load(open("site/manifest.json"))["builds"] if b["format"] == "deb"))')
 # Keep lookup separate from the loop. An assignment propagates the selector exit status to
 # set -e. Each loop splits only the fixed names and numeric branches emitted by clients.py.
@@ -21,7 +26,7 @@ rpm_images=$(python3 tests/clients.py rpm)
 # https://manpages.debian.org/trixie/apt/apt-secure.8.en.html#SIGNED_REPOSITORIES
 for image in $deb_images; do
     docker run --rm --pull=always --network=none -v "$site:/srv:ro" \
-        -e ABI="$abi" -e DRIVER="$driver" "$image" sh -ec '
+        -e ABI="$abi" -e VERSION="$version" -e DRIVER="$driver" "$image" sh -ec '
         # APT reads both the main file and .list/.sources snippets. Drop all three forms only
         # in this disposable client so an older image cannot try its distribution mirrors.
         # https://manpages.debian.org/bookworm/apt/sources.list.5.en.html#SOURCES.LIST.D
@@ -43,20 +48,33 @@ EOF
         dpkg --add-architecture arm64
         apt-get -o APT::Update::Error-Mode=any update
         cd /tmp
-        # Download each architecture explicitly and inspect the exact ABI dependencies without
-        # installing foreign packages.
+        # Our binary control fields use comma-separated, unconditional dependencies. Match
+        # one whole relation so alternatives, wider ranges and other revisions fail.
+        # https://www.debian.org/doc/debian-policy/ch-relationships.html#syntax-of-relationship-fields
+        # https://manpages.debian.org/trixie/dpkg/dpkg-deb.1.en.html#COMMANDS
+        deb_requires() {
+            dpkg-deb -f "${1}_${VERSION}_${arch}.deb" Depends |
+                tr "," "\n" | sed "s/^ *//" | grep -Fx "$2 (= $VERSION)"
+        }
+        # Request the planned version explicitly on both architectures. The tracker and the
+        # optional modules must all resolve to one kernel, with DRM shared by both drivers.
         # https://manpages.debian.org/trixie/apt/apt-get.8.en.html#DESCRIPTION
-        # https://www.debian.org/doc/debian-policy/ch-relationships.html#binary-dependencies-depends-recommends-suggests-enhances-pre-depends
         for arch in amd64 arm64; do
-            apt-get download "linux-luft-cloud-bbrv3:$arch" "linux-image-$ABI:$arch"
-            apt-get download "linux-luft-cloud-bbrv3-nvidia-$DRIVER:$arch" "linux-nvidia-$ABI:$arch"
-            apt-get download "linux-luft-cloud-bbrv3-amdgpu:$arch" "linux-amdgpu-$ABI:$arch" "linux-drm-$ABI:$arch"
+            tracker=linux-luft-cloud-bbrv3
+            apt-get download "$tracker:$arch=$VERSION" "linux-image-$ABI:$arch=$VERSION" \
+                "linux-drm-$ABI:$arch=$VERSION" "$tracker-amdgpu:$arch=$VERSION" \
+                "$tracker-nvidia-$DRIVER:$arch=$VERSION" "linux-amdgpu-$ABI:$arch=$VERSION" \
+                "linux-nvidia-$ABI:$arch=$VERSION"
+            deb_requires "$tracker" "linux-image-$ABI"
+            deb_requires "linux-drm-$ABI" "linux-image-$ABI"
             for gpu in amdgpu nvidia; do
-                dpkg-deb -f linux-"$gpu"-"$ABI"_*_"$arch".deb Depends | grep -F "linux-drm-$ABI"
+                addon=$tracker-$gpu
+                if [ "$gpu" = nvidia ]; then addon=$addon-$DRIVER; fi
+                deb_requires "$addon" "$tracker"
+                deb_requires "$addon" "linux-$gpu-$ABI"
+                deb_requires "linux-$gpu-$ABI" "linux-image-$ABI"
+                deb_requires "linux-$gpu-$ABI" "linux-drm-$ABI"
             done
-            dpkg-deb -f linux-luft-cloud-bbrv3_*_"$arch".deb Depends | grep -F "linux-image-$ABI"
-            dpkg-deb -f linux-luft-cloud-bbrv3-nvidia-*_"$arch".deb Depends | grep -F "linux-nvidia-$ABI"
-            dpkg-deb -f linux-luft-cloud-bbrv3-amdgpu_*_"$arch".deb Depends | grep -F "linux-amdgpu-$ABI"
         done
     '
 done
@@ -70,7 +88,7 @@ filter=$(sed -n 's/^includepkgs=//p' "$site/install.sh")
 test -n "$filter"
 for image in $rpm_images; do
     docker run --rm --pull=always --network=none -v "$site:/srv:ro" \
-        -e ABI="$abi" -e DRIVER="$driver" -e FILTER="$filter" "$image" sh -ec '
+        -e ABI="$abi" -e VERSION="$version" -e DRIVER="$driver" -e FILTER="$filter" "$image" sh -ec '
         # Exercise the same dnf command as install.sh. Fedora supplies it via DNF5 while Rocky
         # may ship an older implementation, so record the actual provider and RPM version.
         # https://fedoraproject.org/wiki/Changes/SwitchToDnf5#Detailed_Description
@@ -81,6 +99,13 @@ for image in $rpm_images; do
         rpm --version
         rpmkeys --import /srv/keys/archive.asc
         mkdir -p /tmp/repos
+        # Query the actual archive header, one requirement per line. Check the exact EVR,
+        # including the revision, on every internal Requires relation.
+        # https://rpm.org/docs/6.0.x/manual/dependencies.html#versioning
+        # https://rpm.org/docs/6.1.x/man/rpm.8#QUERY_OPTIONS
+        rpm_requires() {
+            rpm -qpR "/srv/rpm/$arch/$1-$VERSION.$arch.rpm" | grep -Fx "$2 = $VERSION"
+        }
         for arch in x86_64 aarch64; do
             cat > /tmp/repos/kvmnet.repo <<EOF
 [kvmnet-$arch]
@@ -102,17 +127,23 @@ EOF
             # https://dnf.readthedocs.io/en/latest/command_ref.html#repoquery-command
             # https://dnf5.readthedocs.io/en/latest/commands/repoquery.8.html#formatting-options
             dnf --setopt=reposdir=/tmp/repos --forcearch="$arch" -y --refresh \
-                repoquery --available --queryformat="=%{name}=" > /tmp/available
+                repoquery --available --queryformat="=%{name}-%{version}-%{release}.%{arch}=" > /tmp/available
             for name in linux-luft-cloud-bbrv3 "linux-luft-cloud-bbrv3-nvidia-$DRIVER" \
                 linux-luft-cloud-bbrv3-amdgpu "kvmnet-image-$ABI" "kvmnet-nvidia-$ABI" \
                 "kvmnet-amdgpu-$ABI" "kvmnet-drm-$ABI"; do
-                grep -F "=$name=" /tmp/available
+                grep -F "=$name-$VERSION.$arch=" /tmp/available
             done
-            rpm -qpR /srv/rpm/"$arch"/linux-luft-cloud-bbrv3-amdgpu-*.rpm | grep -F "kvmnet-amdgpu-$ABI ="
+            tracker=linux-luft-cloud-bbrv3
+            rpm_requires "$tracker" "kvmnet-image-$ABI"
+            rpm_requires "kvmnet-drm-$ABI" "kvmnet-image-$ABI"
             for gpu in amdgpu nvidia; do
-                rpm -qpR /srv/rpm/"$arch"/kvmnet-"$gpu"-*.rpm | grep -F "kvmnet-drm-$ABI ="
+                addon=$tracker-$gpu
+                if [ "$gpu" = nvidia ]; then addon=$addon-$DRIVER; fi
+                rpm_requires "$addon" "$tracker"
+                rpm_requires "$addon" "kvmnet-$gpu-$ABI"
+                rpm_requires "kvmnet-$gpu-$ABI" "kvmnet-image-$ABI"
+                rpm_requires "kvmnet-$gpu-$ABI" "kvmnet-drm-$ABI"
             done
-            rpm -qpR /srv/rpm/"$arch"/linux-luft-cloud-bbrv3-nvidia-*.rpm | grep -F "kvmnet-nvidia-$ABI ="
             rpmkeys --define "_pkgverify_level all" --checksig /srv/rpm/"$arch"/*.rpm
         done
     '
