@@ -257,6 +257,15 @@ class SigningIntegration(unittest.TestCase):
         repository.SITE.mkdir()
         repository.ASSETS.mkdir()
         metadata: RepositoryManifest = tiny_packages(SOURCE)
+        # Exercise the same complete source list as the real matrix. The archive content
+        # and git export are tested separately in test_licenses.
+        # https://github.com/torvalds/linux/blob/v7.4/LICENSES/preferred/GPL-2.0#L153-L189
+        sources: Path = repository.SITE / "source"
+        sources.mkdir()
+        (sources / "index.html").write_text("Test sources")
+        for asset in repository.source_files(metadata):
+            asset.write_text(asset.name)
+            shutil.copyfile(asset, sources / asset.name)
         with tempfile.TemporaryDirectory() as tmp:
             home: Path = Path(tmp)
             os.environ["GNUPGHOME"] = tmp
@@ -275,7 +284,7 @@ class SigningIntegration(unittest.TestCase):
                     {
                         p.relative_to(repository.SITE).as_posix(): digest(p)
                         for p in repository.SITE.rglob("*")
-                        if p.is_file() and p.name != "index.html" and "source" not in p.parts
+                        if p.is_file()
                     },
                 )
             finally:

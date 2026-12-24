@@ -55,5 +55,8 @@ class Pages(unittest.TestCase):
             self.assertEqual(attempts.count(f"{base}/key"), 1)
             self.assertEqual(attempts.count(f"{base}/index"), 2)
             self.assertEqual(attempts.count(f"{base}/pkg"), 2)
-            with self.assertRaisesRegex(ValueError, "stale Pages files: broken"):
-                pages.verify(base, {"broken": "0" * 64})
+            # Valid binaries alone cannot qualify a deployment with stale sources.
+            # https://github.com/torvalds/linux/blob/v7.4/LICENSES/preferred/GPL-2.0#L153-L189
+            with self.assertRaisesRegex(ValueError, "stale Pages files: source/bbr.patch"):
+                pages.verify(base, {"image.deb": pin, "source/bbr.patch": "0" * 64})
+            self.assertEqual(attempts.count(f"{base}/image.deb"), 1)

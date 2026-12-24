@@ -187,6 +187,22 @@ def collect() -> RepositoryManifest:
     return {**plan, "builds": results}
 
 
+# The source offer includes the scripts, input archives, applied patches and final Kconfig
+# for each target. Enumerate them from the plan so a missing copy cannot shrink the check.
+# https://github.com/torvalds/linux/blob/v7.4/LICENSES/preferred/GPL-2.0#L153-L189
+def source_files(plan: SourceManifest) -> list[Path]:
+    archive: Path = linux_archive(ASSETS, plan)
+    return [
+        ASSETS / "project-source.tar.gz",
+        archive,
+        archive.with_suffix(".sign"),
+        ASSETS / "bbr.patch",
+        ASSETS / NVIDIA_SOURCE,
+        ASSETS / NVIDIA_PATCH.name,
+        *(ASSETS / f"{fmt}-{arch}-kernel.config" for fmt in FORMATS for arch in ARCHES),
+    ]
+
+
 # GPLv2 section 3 permits equivalent source access alongside binary downloads. Include the exact
 # tracked build scripts, source archives and applied changes on both channels.
 # https://www.gnu.org/licenses/old-licenses/gpl-2.0.en.html#SEC3
@@ -207,16 +223,7 @@ def stage_sources(plan: SourceManifest) -> None:
         f"--output={snapshot}",
         project["commit"],
     )
-    archive: Path = linux_archive(ASSETS, plan)
-    files: list[Path] = [
-        snapshot,
-        archive,
-        archive.with_suffix(".sign"),
-        ASSETS / "bbr.patch",
-        ASSETS / NVIDIA_SOURCE,
-        ASSETS / NVIDIA_PATCH.name,
-        *(ASSETS / f"{fmt}-{arch}-kernel.config" for fmt in FORMATS for arch in ARCHES),
-    ]
+    files: list[Path] = source_files(plan)
     directory: Path = SITE / "source"
     directory.mkdir()
     for path in files:
@@ -513,6 +520,20 @@ def sign_checksums(directory: Path, key: str, pq: Path) -> None:
     run("openssl", "pkeyutl", "-sign", "-rawin", "-inkey", pq, "-in", sums, "-out", signature)
 
 
+# GPLv2 section 3 allows equivalent access at the binary download site. Our release policy
+# requires byte-identical downloads on Pages and Releases, including the build scripts.
+# https://github.com/torvalds/linux/blob/v7.4/LICENSES/preferred/GPL-2.0#L153-L189
+# https://docs.python.org/3.11/library/hashlib.html#hashlib.file_digest
+def source_checksums(plan: SourceManifest) -> dict[str, str]:
+    checks: dict[str, str] = {}
+    for asset in source_files(plan):
+        name: str = f"source/{asset.name}"
+        checks[name] = digest(asset)
+        if digest(SITE / name) != checks[name]:
+            raise ValueError(f"Corresponding source differs from release asset: {name}")
+    return checks
+
+
 # Record the repository roots checked by each native client and the exact public keys in the
 # manifest before computing release checksums.
 # https://manpages.debian.org/trixie/apt/apt-secure.8.en.html#SIGNED_REPOSITORIES
@@ -521,8 +542,22 @@ def sign_checksums(directory: Path, key: str, pq: Path) -> None:
 def publish_files(plan: RepositoryManifest, key: str, pq: Path) -> ReleaseManifest:
     for path in (SITE / "keys").iterdir():
         shutil.copyfile(path, ASSETS / path.name)
-    # Bind repository index roots as well as individually downloadable release assets.
+    # Include both landing pages in the signed manifest so the public check also catches
+    # a missing or stale link to the source directory. Neither page embeds a manifest hash.
+    # https://github.com/torvalds/linux/blob/v7.4/LICENSES/preferred/GPL-2.0#L153-L189
+    save(
+        SITE / "index.html",
+        (
+            '<!doctype html><meta charset="utf-8"><title>actions-bbrv3-linux-kernel</title>'
+            f'<h1>actions-bbrv3-linux-kernel {plan["tag"]}</h1><a href="manifest.json">Manifest</a> · '
+            '<a href="LICENSE">Project license</a> · <a href="source/">Corresponding source</a> · '
+            '<a href="SHA256SUMS">SHA-256</a> · <a href="SHA256SUMS.asc">OpenPGP</a>'
+            ' · <a href="SHA256SUMS.mldsa">ML-DSA-65</a>'
+        ).encode(),
+    )
     roots: list[str] = [
+        "index.html",
+        "source/index.html",
         "apt/dists/stable/InRelease",
         "apt/dists/stable/Release",
         "apt/dists/stable/Release.gpg",
@@ -551,7 +586,10 @@ def publish_files(plan: RepositoryManifest, key: str, pq: Path) -> ReleaseManife
         "gpg_expires": int(expires),
         "fingerprint": key,
         "keys": {p.name: digest(p) for p in (SITE / "keys").iterdir()},
-        "repository_sha256": {name: digest(SITE / name) for name in sorted(indexes)},
+        "repository_sha256": {
+            **{name: digest(SITE / name) for name in sorted(indexes)},
+            **source_checksums(plan),
+        },
     }
     # Serialize the manifest once and sign those bytes. Finish copying all release assets before
     # enumerating them for SHA256SUMS.
@@ -573,16 +611,6 @@ def publish_files(plan: RepositoryManifest, key: str, pq: Path) -> ReleaseManife
         "SHA256SUMS.mldsa",
     ):
         shutil.copyfile(ASSETS / name, SITE / name)
-    save(
-        SITE / "index.html",
-        (
-            '<!doctype html><meta charset="utf-8"><title>actions-bbrv3-linux-kernel</title>'
-            f'<h1>actions-bbrv3-linux-kernel {plan["tag"]}</h1><a href="manifest.json">Manifest</a> · '
-            '<a href="LICENSE">Project license</a> · <a href="source/">Corresponding source</a> · '
-            '<a href="SHA256SUMS">SHA-256</a> · <a href="SHA256SUMS.asc">OpenPGP</a>'
-            ' · <a href="SHA256SUMS.mldsa">ML-DSA-65</a>'
-        ).encode(),
-    )
     # Leave space below the Pages limit for publishing overhead. The 950 MB threshold includes
     # source downloads.
     # https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits#usage-limits

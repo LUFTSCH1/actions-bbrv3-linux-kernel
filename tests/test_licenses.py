@@ -108,3 +108,16 @@ class CorrespondingSource(unittest.TestCase):
             with tarfile.open(site / "project-source.tar.gz") as archive:
                 self.assertIn("project/LICENSE", archive.getnames())
                 self.assertNotIn("project/untracked", archive.getnames())
+            # A truncated archive or an omitted patch must stop signing even if every
+            # package and native index is present.
+            # https://github.com/torvalds/linux/blob/v7.4/LICENSES/preferred/GPL-2.0#L153-L189
+            self.assertEqual(
+                set(repository.source_checksums(plan)),
+                {f"source/{name}" for name in [*sources, "project-source.tar.gz"]},
+            )
+            (site / "bbr.patch").write_bytes(b"")
+            with self.assertRaisesRegex(ValueError, "source/bbr.patch"):
+                repository.source_checksums(plan)
+            (site / "bbr.patch").unlink()
+            with self.assertRaises(FileNotFoundError):
+                repository.source_checksums(plan)
