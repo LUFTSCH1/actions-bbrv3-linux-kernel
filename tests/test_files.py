@@ -1,8 +1,12 @@
 import ast
+import os
 import re
 import subprocess
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+
+from ci.naming import PACKAGE, PROJECT_NAME, homepage
 
 
 # Include tracked and new files, even in a fresh archive with an empty index. Use NUL to keep
@@ -47,6 +51,24 @@ def section_ids(text: str) -> set[str]:
 
 
 class Repository(unittest.TestCase):
+    # GitHub redirects repository URLs after a rename, but project Pages URLs change. Check
+    # the documented first-install commands against the upstream defaults even on forks.
+    # https://docs.github.com/en/repositories/creating-and-managing-repositories/renaming-a-repository
+    # https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages#types-of-github-pages-sites
+    def test_public_installation_names(self) -> None:
+        with patch.dict(os.environ, clear=True):
+            upstream: str = homepage()
+        self.assertEqual(upstream, f"https://github.com/LUFTSCH1/{PROJECT_NAME}")
+        self.assertIn(f"({upstream}/releases)", Path("README.md").read_text(encoding="utf8"))
+        installer: list[str] = Path("setup/install.sh").read_text(encoding="utf8").splitlines()
+        self.assertIn(f"tracker={PACKAGE}", installer)
+        self.assertIn(f"name={PROJECT_NAME}", installer)
+        for guide in ("apt", "dnf", "apk"):
+            with self.subTest(guide=guide):
+                text: str = Path(f"docs/{guide}.md").read_text(encoding="utf8")
+                self.assertIn(f"BASE=https://luftsch1.github.io/{PROJECT_NAME}", text.splitlines())
+                self.assertIn(f"{PACKAGE}@kvmnet" if guide == "apk" else f"install {PACKAGE}", text)
+
     # Compare bytes before newline translation. Relative links also have to work in a checkout
     # without a documentation renderer.
     # https://git-scm.com/docs/gitattributes.html#_checking_out_and_checking_in

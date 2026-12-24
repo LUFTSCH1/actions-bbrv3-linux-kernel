@@ -17,7 +17,7 @@
 
 ## 安装与重启
 
-已配好项目签名源的系统可直接运行 `apk add linux-luft-cloud-bbrv3@kvmnet`。软件包会记录原厂内核变体并选择项目内核。
+已配好项目签名源的系统可直接运行 `apk add luft-linux-bbrv3-server@kvmnet`。软件包会记录原厂内核变体并选择项目内核。
 
 以下命令在可信版本的项目根目录执行。若使用[验签后的 Release 附件](signing.md#验证下载)，将 `setup/install.sh` 换为 `./install.sh`。`BASE` 为 Pages 根地址。`PIN` 取维护者独立公布的 **kvmnet.ec.pub** 文件 SHA-256。APK v3 使用 ECDSA P-384 验证包和索引。下载 Release 附件时可在另一台机器上[同时验证传统签名与后量子签名](signing.md)。
 
@@ -25,7 +25,7 @@
 apk add --no-cache ca-certificates curl
 apk --version
 uname -r
-BASE=https://luftsch1.github.io/actions-bbrv3-linux-kernel
+BASE=https://luftsch1.github.io/linux-kernel-bbrv3-server
 PIN=REPLACE_WITH_KVMNET_EC_PUB_SHA256
 sh setup/install.sh "$BASE" "$PIN"
 kvmnet status
@@ -51,7 +51,7 @@ test -s /boot/initramfs-kvmnet
 
 ```sh
 kvmnet status
-apk policy linux-luft-cloud-bbrv3
+apk policy luft-linux-bbrv3-server
 ```
 
 ## 使用 Podman
@@ -67,13 +67,13 @@ cat /sys/fs/cgroup/cgroup.controllers
 
 ## 更新
 
-执行 `apk update` 和 [`apk policy linux-luft-cloud-bbrv3`](https://man.archlinux.org/man/apk-policy.8.en)，核对候选版本及来源。保留 `/etc/apk/world` 中的 `linux-luft-cloud-bbrv3@kvmnet` 约束，后续由 apk 处理更新。
+执行 `apk update` 和 [`apk policy luft-linux-bbrv3-server`](https://man.archlinux.org/man/apk-policy.8.en)，核对候选版本及来源。保留 `/etc/apk/world` 中的 `luft-linux-bbrv3-server@kvmnet` 约束，后续由 apk 处理更新。
 
-运行 `apk upgrade` 前，根据 `/etc/kvmnet/original` 识别原厂内核变体，确认原厂内核包、镜像和 initramfs 齐全。检查 `/etc/mkinitfs/mkinitfs.conf` 中的触发器仍然启用。单独更新项目包可用 `apk add --upgrade linux-luft-cloud-bbrv3@kvmnet`。
+运行 `apk upgrade` 前，根据 `/etc/kvmnet/original` 识别原厂内核变体，确认原厂内核包、镜像和 initramfs 齐全。检查 `/etc/mkinitfs/mkinitfs.conf` 中的触发器仍然启用。单独更新项目包可用 `apk add --upgrade luft-linux-bbrv3-server@kvmnet`。
 
 Extlinux 根据 `/etc/update-extlinux.conf` 的 `default=kvmnet` [重新生成菜单](https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/syslinux/update-extlinux#L182-L213)，GRUB 使用 `/etc/grub.d/09_kvmnet`。两个引导器都使用固定的内核变体名 `kvmnet`。发行版触发器生成的菜单已匹配默认项、备用项及各自的 initramfs 时，项目钩子会沿用现有菜单。更新后按上文检查两套启动项。
 
-`uname -r` 以 `-luft-cloud-bbrv3-<12 位摘要>-kvmnet` 结尾。[mkinitfs 触发脚本](https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L12-L46) 读取模块目录中的 `kernel-suffix`，固定写入 `/boot/initramfs-kvmnet`。安装、更新和卸载都由发行版触发器处理。`initramfs-suffix` 在生成镜像前写入。
+`uname -r` 以 `-luft-linux-bbrv3-server-<12 位摘要>-kvmnet` 结尾。[mkinitfs 触发脚本](https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L12-L46) 读取模块目录中的 `kernel-suffix`，固定写入 `/boot/initramfs-kvmnet`。安装、更新和卸载都由发行版触发器处理。`initramfs-suffix` 在生成镜像前写入。
 
 包内的 [post-commit 钩子](https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/src/commit.c#L504-L509) 在发行版触发器结束后检查包状态、当前 ABI 的标记和两套启动文件。项目升级会原地替换镜像。如果新 initramfs 生成失败，钩子会尝试将默认项切到原厂内核，修复后再选回项目内核。执行 `kvmnet restore` 明确回退后，升级不再自动切回。
 

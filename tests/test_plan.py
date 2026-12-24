@@ -164,7 +164,7 @@ class Planning(unittest.TestCase):
         prior: PreviousRelease = (old["version"], old["serial"], old["identity"])
         new: Plan | None = plan("7.4", {"v3": "e" * 40}, "recipe", prior, 99)
         assert new is not None
-        self.assertEqual(new["abi"], "7.4.0-101-luft-cloud-bbrv3-" + new["identity"][:12])
+        self.assertEqual(new["abi"], "7.4.0-101-luft-linux-bbrv3-server-" + new["identity"][:12])
         self.assertNotEqual(new["abi"][-12:], old["abi"][-12:])
         forced: Plan | None = plan("7.4", {"v3": SHA}, "recipe", prior, 99, force=True)
         assert forced is not None
@@ -176,8 +176,15 @@ class Planning(unittest.TestCase):
             self.assertEqual(package_version(new, fmt), "7.4.0-101")
             self.assertEqual(kernel_abi(new, fmt), new["abi"])
         self.assertEqual(kernel_abi(new, "apk"), new["abi"] + "-kvmnet")
+
+    # With the full package name and a ten-digit revision, the longest of the three kernel
+    # releases must still fit Kbuild's 64-byte limit. Reject the first excess byte at plan time.
+    # https://github.com/torvalds/linux/blob/v7.4/Makefile#L1450-L1457
+    def test_release_length_includes_alpine_suffix(self) -> None:
+        build: Plan = plan("10.12.345", {"v3": SHA}, "recipe", None, 1797700000)
+        self.assertEqual(len(kernel_abi(build, "apk").encode("ascii")), 64)
         with self.assertRaisesRegex(ValueError, "kernel release"):
-            release_id("7.4.0", 10**32, new["identity"])
+            release_id("10.12.3456", build["serial"], build["identity"])
 
     # Only a genuinely absent previous release permits bootstrap. A malformed marker must not
     # reset the monotonic version check.

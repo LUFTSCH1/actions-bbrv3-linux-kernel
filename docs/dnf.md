@@ -6,14 +6,14 @@
 
 先通过服务商控制台确认可以选择原厂启动项。当前系统须从发行版 `kernel-core` 启动。检查 [模块与驱动取舍](drivers.md)，尤其是 Secure Boot、第三方 kmod 与内核 ABI。为根分区预留至少 160 MiB，为 `/boot` 预留至少 64 MiB。dracut 及 DNF 缓存可能需要更多空间。
 
-已配好项目签名源的系统可直接运行 `sudo dnf install linux-luft-cloud-bbrv3`。跟踪包会记录原厂内核并设置默认启动项。
+已配好项目签名源的系统可直接运行 `sudo dnf install luft-linux-bbrv3-server`。跟踪包会记录原厂内核并设置默认启动项。
 
 以下命令在可信版本的项目根目录执行。若使用[验签后的 Release 附件](signing.md#验证下载)，将 `setup/install.sh` 换为 `./install.sh`。`BASE` 为 Pages 根地址，`PIN` 为维护者独立公布的 `archive.asc` 文件 SHA-256。
 
 ```sh
 sudo dnf install -y ca-certificates curl grubby dracut
 sudo grubby --default-kernel
-BASE=https://luftsch1.github.io/actions-bbrv3-linux-kernel
+BASE=https://luftsch1.github.io/linux-kernel-bbrv3-server
 PIN=REPLACE_WITH_ARCHIVE_ASC_SHA256
 sudo sh setup/install.sh "$BASE" "$PIN"
 sudo grubby --default-kernel
@@ -38,14 +38,14 @@ modprobe -S "$abi" --show-depends sch_fq_pie
 
 ## 重启与更新
 
-确认 `dnf repolist` 中有 `kvmnet`。执行 [`sudo dnf --refresh check-update linux-luft-cloud-bbrv3`](https://dnf.readthedocs.io/en/latest/command_ref.html#check-update-command)，使用 DNF5 时可执行 [`sudo dnf5 --refresh check-upgrade linux-luft-cloud-bbrv3`](https://dnf5.readthedocs.io/en/latest/commands/check-upgrade.8.html)。退出码 100 表示有更新，0 表示没有更新。
+确认 `dnf repolist` 中有 `kvmnet`。执行 [`sudo dnf --refresh check-update luft-linux-bbrv3-server`](https://dnf.readthedocs.io/en/latest/command_ref.html#check-update-command)，使用 DNF5 时可执行 [`sudo dnf5 --refresh check-upgrade luft-linux-bbrv3-server`](https://dnf5.readthedocs.io/en/latest/commands/check-upgrade.8.html)。退出码 100 表示有更新，0 表示没有更新。
 
 确认新旧启动项的内核路径和 initramfs 正确后，执行 `sudo systemctl reboot`。重启后检查以下结果。
 
 ```sh
 sudo kvmnet status
 getenforce
-rpm -q linux-luft-cloud-bbrv3 kernel-core
+rpm -q luft-linux-bbrv3-server kernel-core
 ```
 
 `running` 和 `installed` 应相同。`fallback` 应仍是发行版提供的内核。核对 [网络设置](kernel.md)。

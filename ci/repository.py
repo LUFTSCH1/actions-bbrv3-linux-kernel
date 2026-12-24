@@ -25,7 +25,15 @@ from ci.models import (
     SourceManifest,
     Toolchain,
 )
-from ci.naming import ARCHES, FORMATS, NVIDIA_VERSION, kernel_abi, package_files, release_id
+from ci.naming import (
+    ARCHES,
+    FORMATS,
+    NVIDIA_VERSION,
+    PROJECT_NAME,
+    kernel_abi,
+    package_files,
+    release_id,
+)
 from ci.package import ALPINE
 from ci.plan import checkout
 from ci.source import (
@@ -368,7 +376,7 @@ def apt(key: str) -> None:
     # https://manpages.debian.org/trixie/apt/apt-secure.8.en.html#SIGNED_REPOSITORIES
     args: list[str] = []
     for field, value in {
-        "Origin": "actions-bbrv3-linux-kernel",
+        "Origin": PROJECT_NAME,
         "Label": "kvmnet",
         "Suite": "stable",
         "Codename": "stable",
@@ -548,8 +556,8 @@ def publish_files(plan: RepositoryManifest, key: str, pq: Path) -> ReleaseManife
     save(
         SITE / "index.html",
         (
-            '<!doctype html><meta charset="utf-8"><title>actions-bbrv3-linux-kernel</title>'
-            f'<h1>actions-bbrv3-linux-kernel {plan["tag"]}</h1><a href="manifest.json">Manifest</a> · '
+            f'<!doctype html><meta charset="utf-8"><title>{PROJECT_NAME}</title>'
+            f'<h1>{PROJECT_NAME} {plan["tag"]}</h1><a href="manifest.json">Manifest</a> · '
             '<a href="LICENSE">Project license</a> · <a href="source/">Corresponding source</a> · '
             '<a href="SHA256SUMS">SHA-256</a> · <a href="SHA256SUMS.asc">OpenPGP</a>'
             ' · <a href="SHA256SUMS.mldsa">ML-DSA-65</a>'

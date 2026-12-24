@@ -21,7 +21,7 @@ Copyright (c) 2026 LUFTSCH1
 | --- | --- |
 | DEB | `/usr/share/doc/<包名>/copyright` 汇总项目与对应上游声明，`changelog.Debian.gz` 记录构建版本。 |
 | RPM | `rpm -q --licensefiles <包名>` 列出随包安装的许可文件。`rpm -q --qf '%{LICENSE}\n' <包名>` 查看许可表达式。 |
-| APK | `/usr/share/licenses/linux-luft-cloud-bbrv3/` 包含项目 MIT、Linux COPYING、GPLv2 正文和系统调用例外。 |
+| APK | `/usr/share/licenses/luft-linux-bbrv3-server/` 包含项目 MIT、Linux COPYING、GPLv2 正文和系统调用例外。 |
 
 跟踪包提供启动策略或版本标记，许可为 MIT。内核和驱动包另含上游载荷。Alpine 把项目工具与内核放在同一包中，标为 `GPL-2.0-only AND MIT`。在 [SPDX 表达式](https://spdx.github.io/spdx-spec/v2.3/SPDX-license-expressions/) 中，`AND` 表示多项条款同时适用，`OR` 表示可选其一。
 

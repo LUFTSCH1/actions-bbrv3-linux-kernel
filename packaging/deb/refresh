@@ -6,7 +6,7 @@ exec </dev/null >&2
 # Ignore this project's images. Its tracking package schedules selection after the kernel and boot
 # loader hooks have finished.
 # https://kernel-team.pages.debian.net/kernel-handbook/ch-update-hooks.html#s-kernel-hooks-loader
-case "$1" in *-luft-cloud-bbrv3-*) exit 0 ;; esac
+case "$1" in *-luft-linux-bbrv3-server-*) exit 0 ;; esac
 # A restored GRUB default also names a specific ABI. Let configure refresh that default
 # after a vendor upgrade, even though restore removed the project selection.
 # https://www.gnu.org/software/grub/manual/grub/html_node/default.html#default

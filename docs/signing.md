@@ -9,7 +9,7 @@
 从同一版 Release 下载上述两个公钥、`SHA256SUMS`、`SHA256SUMS.asc`、`SHA256SUMS.mldsa` 和要验证的附件。以下示例在下载目录里验证安装脚本和发布清单。
 
 ```sh
-VERIFY=/path/to/actions-bbrv3-linux-kernel/setup/verify-release.sh
+VERIFY=/path/to/linux-kernel-bbrv3-server/setup/verify-release.sh
 ARCHIVE_PIN=REPLACE_WITH_ARCHIVE_ASC_SHA256
 PQ_PIN=REPLACE_WITH_MLDSA_PUBLIC_SHA256
 sh "$VERIFY" "$ARCHIVE_PIN" "$PQ_PIN" install.sh manifest.json
@@ -62,7 +62,7 @@ gpg --show-keys --fingerprint archive.asc
 ```sh
 sudo install -m 0644 archive.asc /etc/apt/keyrings/kvmnet.asc
 sudo apt-get update --error-on=any
-apt-cache policy linux-luft-cloud-bbrv3
+apt-cache policy luft-linux-bbrv3-server
 ```
 
 **Fedora 与 Rocky Linux** 的 [DNF 元数据密钥与 RPM 包签名密钥分开存储](https://dnf.readthedocs.io/en/latest/conf_ref.html#repo-gpgcheck-label)。更新本地文件后，分别检查两个密钥库。导入提示出现时比对完整指纹。

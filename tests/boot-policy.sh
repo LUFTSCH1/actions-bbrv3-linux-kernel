@@ -18,13 +18,13 @@ trap 'rm -rf "$tmp"' EXIT
 # https://www.gnu.org/software/grub/manual/grub/grub.html#default
 cat > "$tmp/grub" <<'EOF'
 menuentry 'Debian' $menuentry_id_option 'gnulinux-simple-disk' {
-    linux /boot/vmlinuz-7.3.10-190-luft-cloud-bbrv3-0123456789ab root=/dev/vda1
-    initrd /boot/initrd.img-7.3.10-190-luft-cloud-bbrv3-0123456789ab
+    linux /boot/vmlinuz-7.3.10-190-luft-linux-bbrv3-server-0123456789ab root=/dev/vda1
+    initrd /boot/initrd.img-7.3.10-190-luft-linux-bbrv3-server-0123456789ab
 }
 submenu 'Advanced options' $menuentry_id_option 'gnulinux-advanced-disk' {
     menuentry 'Linux 7.3.10' $menuentry_id_option 'new-id' {
-        linux /boot/vmlinuz-7.3.10-190-luft-cloud-bbrv3-0123456789ab root=/dev/vda1
-        initrd /boot/intel-ucode.img /boot/initrd.img-7.3.10-190-luft-cloud-bbrv3-0123456789ab
+        linux /boot/vmlinuz-7.3.10-190-luft-linux-bbrv3-server-0123456789ab root=/dev/vda1
+        initrd /boot/intel-ucode.img /boot/initrd.img-7.3.10-190-luft-linux-bbrv3-server-0123456789ab
     }
     menuentry 'Old' $menuentry_id_option 'stock-id' {
         linuxefi /vmlinuz-6.12.10-cloud-amd64
@@ -40,7 +40,7 @@ menuentry 'Alpine Linux kvmnet' {
     initrd /initramfs-kvmnet
 }
 EOF
-abi=7.3.10-190-luft-cloud-bbrv3-0123456789ab
+abi=7.3.10-190-luft-linux-bbrv3-server-0123456789ab
 [ "$(grub_entry "$abi" "$tmp/grub")" = 'gnulinux-advanced-disk>new-id' ]
 [ "$(grub_entry 6.12.10-cloud-amd64 "$tmp/grub")" = 'gnulinux-advanced-disk>stock-id' ]
 [ "$(grub_entry kvmnet "$tmp/grub")" = 'Alpine Linux kvmnet' ]
@@ -405,7 +405,7 @@ run configure deb' ] || die 'Unexpected trigger sequence'
             "packaging/deb/$script" > "$dir/$script"
     done
     cd "$dir"
-    export PATH="$PWD:$PATH" DPKG_MAINTSCRIPT_PACKAGE=linux-luft-cloud-bbrv3
+    export PATH="$PWD:$PATH" DPKG_MAINTSCRIPT_PACKAGE=luft-linux-bbrv3-server
     printf '%s\n' '#!/bin/sh' 'echo 0:0:755:1' > stat
     printf '%s\n' '#!/bin/sh' 'echo "${diversion:-}"' > dpkg-divert
     printf '%s\n' '#!/bin/sh' 'exit 0' > dpkg-trigger
@@ -555,10 +555,10 @@ dpkg() {
 }
 family=deb
 original=6.12.9-cloud-amd64
-installed="7.3.9-123-luft-cloud-bbrv3-9876543210ab
+installed="7.3.9-123-luft-linux-bbrv3-server-9876543210ab
 $abi
-7.3.10-189-luft-cloud-bbrv3-ffffffffffff
-7.3.10-188-luft-cloud-bbrv3-invalid
+7.3.10-189-luft-linux-bbrv3-server-ffffffffffff
+7.3.10-188-luft-linux-bbrv3-server-invalid
 6.12.9-cloud-amd64
 6.12.10-cloud-amd64
 6.12.19-amd64

@@ -6,20 +6,20 @@
 
 首次安装前从发行版内核启动，确认能从服务商控制台选择备用内核。检查 [模块与驱动取舍](drivers.md)，确认 Secure Boot 已关闭，无 DKMS 依赖。根分区至少留出 160 MiB，`/boot` 至少留出 64 MiB。若 initramfs 较大，按现有镜像大小增加余量。
 
-已配好项目签名源的系统可直接运行 `sudo apt-get update && sudo apt-get install linux-luft-cloud-bbrv3`。跟踪包会记录原厂内核变体并选择项目内核。
+已配好项目签名源的系统可直接运行 `sudo apt-get update && sudo apt-get install luft-linux-bbrv3-server`。跟踪包会记录原厂内核变体并选择项目内核。
 
 以下命令在可信版本的项目根目录执行。若使用[验签后的 Release 附件](signing.md#验证下载)，将 `setup/install.sh` 换为 `./install.sh`。`BASE` 为 Pages 根地址，`PIN` 为维护者通过可信渠道发布的 `archive.asc` 文件 SHA-256。这个值有 64 位，和 OpenPGP 指纹不同。
 
 ```sh
 sudo apt-get update
 sudo apt-get install ca-certificates curl
-BASE=https://luftsch1.github.io/actions-bbrv3-linux-kernel
+BASE=https://luftsch1.github.io/linux-kernel-bbrv3-server
 PIN=REPLACE_WITH_ARCHIVE_ASC_SHA256
 sudo sh setup/install.sh "$BASE" "$PIN"
 sudo kvmnet status
 ```
 
-安装脚本创建 `/etc/apt/sources.list.d/kvmnet.sources`。`Signed-By` 仅指向 `/etc/apt/keyrings/kvmnet.asc`。APT 先验证 InRelease，再按索引校验包。跟踪包 `linux-luft-cloud-bbrv3` 精确依赖配套的 `linux-image-<ABI>`，内核钩子生成 initramfs。GRUB 按实际菜单项选择镜像，同时检查备用项。恢复模式菜单项不能用作默认项或备用项。
+安装脚本创建 `/etc/apt/sources.list.d/kvmnet.sources`。`Signed-By` 仅指向 `/etc/apt/keyrings/kvmnet.asc`。APT 先验证 InRelease，再按索引校验包。跟踪包 `luft-linux-bbrv3-server` 精确依赖配套的 `linux-image-<ABI>`，内核钩子生成 initramfs。GRUB 按实际菜单项选择镜像，同时检查备用项。恢复模式菜单项不能用作默认项或备用项。
 
 普通安装不包含显卡驱动。计算节点可按需加上 [AMD 的 `--amdgpu`](amdgpu.md) 或 [NVIDIA 的 `--nvidia=版本号`](nvidia.md)，两个选项可同时使用。
 
@@ -31,7 +31,7 @@ APT 使用 Ed25519 验证仓库。下载 Release 附件时可在另一台机器�
 
 ```sh
 sudo apt-get update --error-on=any
-apt-cache policy linux-luft-cloud-bbrv3
+apt-cache policy luft-linux-bbrv3-server
 apt-get -s upgrade --with-new-pkgs
 ```
 
@@ -39,7 +39,7 @@ apt-get -s upgrade --with-new-pkgs
 
 ```sh
 sudo kvmnet status
-apt-cache policy linux-luft-cloud-bbrv3
+apt-cache policy luft-linux-bbrv3-server
 ```
 
 `running` 和 `installed` 应相同，`fallback` 应为发行版内核。核对 [网络设置](kernel.md)。新 ABI 对应新的镜像包。更新时运行 `sudo apt-get update` 和 [`sudo apt-get upgrade --with-new-pkgs`](https://manpages.debian.org/trixie/apt/apt-get.8.en.html#OPTIONS)，允许 APT 安装新增依赖。若安装了 GPU 跟踪包，确认它们在同一笔事务中更新。

@@ -6,7 +6,7 @@ set -eu
 # https://github.com/systemd/systemd/blob/v257/man/kernel-install.xml#L106-L135
 # https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#Transaction_scripts
 [ "$1" = add ] && [ -s /etc/kvmnet/selected ] || exit 0
-case "$2" in *-luft-cloud-bbrv3-*) exit 0 ;; esac
+case "$2" in *-luft-linux-bbrv3-server-*) exit 0 ;; esac
 abi=$(cat /usr/lib/kvmnet/abi)
 if [ ! -e "/var/lib/rpm-state/kvmnet-$abi" ]; then
     /usr/sbin/kvmnet select

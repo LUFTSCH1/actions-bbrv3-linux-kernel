@@ -27,7 +27,7 @@ check_pair() {
                 # installed version.
                 # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-query.8.scd#L114-L123
                 # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/src/commit.c#L500-L511
-                for package in mkinitfs linux-luft-cloud-bbrv3; do
+                for package in mkinitfs luft-linux-bbrv3-server; do
                     [ "$(apk query --installed --fields status "$package")" = 'Status: installed' ] ||
                         die "Check $package before selecting $abi"
                 done

@@ -22,14 +22,14 @@ URL: @URL@
 # https://rpm.org/docs/latest/manual/spec.html#autoreqprov
 # https://github.com/torvalds/linux/blob/v7.4/scripts/package/kernel.spec#L37-L43
 License: MIT
-Summary: Linux with Google TCP BBR v3 for cloud servers
+Summary: Linux with Google TCP BBR v3 for servers
 Requires: kvmnet-image-%{abi} = %{version}-%{release}
 Requires: grubby, rpm
 Requires(preun): grubby, rpm
 AutoReqProv: no
 
 %description
-Kernel tracking package and boot policy for cloud servers.
+Kernel tracking package and boot policy for servers.
 
 # Use distinct names for installed ABIs. Scriptlet dependencies ensure the initramfs builder and
 # boot manager are available in the required transaction phases. Fedora's grub2-common ships
@@ -39,7 +39,7 @@ Kernel tracking package and boot policy for cloud servers.
 # https://rpm.org/docs/latest/manual/spec.html#requires
 %package -n kvmnet-image-%{abi}
 License: GPL-2.0-only AND MIT
-Summary: Cloud kernel image and modules
+Summary: Server kernel image and modules
 Requires: kmod, dracut, grub2-common, grubby, /usr/bin/kernel-install
 Requires(posttrans): kmod, dracut, grub2-common, grubby, /usr/bin/kernel-install, /usr/bin/grub2-editenv
 Requires(preun): kmod, dracut, grub2-common, /usr/bin/kernel-install
@@ -80,7 +80,7 @@ Signed open NVIDIA kernel modules for compute and unified memory.
 # https://rpm.org/docs/latest/manual/spec.html#dependencies
 # https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/README.md#L16-L21
 %package -n @NVIDIA_PACKAGE@
-Summary: Track cloud kernels with NVIDIA @NVIDIA_VERSION@
+Summary: Track server kernels with NVIDIA @NVIDIA_VERSION@
 Requires: @PACKAGE@ = %{version}-%{release}
 Requires: kvmnet-nvidia-%{abi} = %{version}-%{release}
 AutoReqProv: no
@@ -101,7 +101,7 @@ AutoReqProv: no
 Signed in-tree AMDGPU, KFD and DRM support for compute nodes.
 
 %package -n @AMDGPU_PACKAGE@
-Summary: Track cloud kernels with AMD GPU compute support
+Summary: Track server kernels with AMD GPU compute support
 Requires: @PACKAGE@ = %{version}-%{release}
 Requires: kvmnet-amdgpu-%{abi} = %{version}-%{release}
 AutoReqProv: no

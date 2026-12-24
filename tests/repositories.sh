@@ -60,7 +60,7 @@ EOF
         # optional modules must all resolve to one kernel, with DRM shared by both drivers.
         # https://manpages.debian.org/trixie/apt/apt-get.8.en.html#DESCRIPTION
         for arch in amd64 arm64; do
-            tracker=linux-luft-cloud-bbrv3
+            tracker=luft-linux-bbrv3-server
             apt-get download "$tracker:$arch=$VERSION" "linux-image-$ABI:$arch=$VERSION" \
                 "linux-drm-$ABI:$arch=$VERSION" "$tracker-amdgpu:$arch=$VERSION" \
                 "$tracker-nvidia-$DRIVER:$arch=$VERSION" "linux-amdgpu-$ABI:$arch=$VERSION" \
@@ -109,7 +109,7 @@ for image in $rpm_images; do
         for arch in x86_64 aarch64; do
             cat > /tmp/repos/kvmnet.repo <<EOF
 [kvmnet-$arch]
-name=actions-bbrv3-linux-kernel
+name=linux-kernel-bbrv3-server
 baseurl=file:///srv/rpm/$arch
 gpgkey=file:///srv/keys/archive.asc
 gpgcheck=1
@@ -128,12 +128,12 @@ EOF
             # https://dnf5.readthedocs.io/en/latest/commands/repoquery.8.html#formatting-options
             dnf --setopt=reposdir=/tmp/repos --forcearch="$arch" -y --refresh \
                 repoquery --available --queryformat="=%{name}-%{version}-%{release}.%{arch}=" > /tmp/available
-            for name in linux-luft-cloud-bbrv3 "linux-luft-cloud-bbrv3-nvidia-$DRIVER" \
-                linux-luft-cloud-bbrv3-amdgpu "kvmnet-image-$ABI" "kvmnet-nvidia-$ABI" \
+            for name in luft-linux-bbrv3-server "luft-linux-bbrv3-server-nvidia-$DRIVER" \
+                luft-linux-bbrv3-server-amdgpu "kvmnet-image-$ABI" "kvmnet-nvidia-$ABI" \
                 "kvmnet-amdgpu-$ABI" "kvmnet-drm-$ABI"; do
                 grep -F "=$name-$VERSION.$arch=" /tmp/available
             done
-            tracker=linux-luft-cloud-bbrv3
+            tracker=luft-linux-bbrv3-server
             rpm_requires "$tracker" "kvmnet-image-$ABI"
             rpm_requires "kvmnet-drm-$ABI" "kvmnet-image-$ABI"
             for gpu in amdgpu nvidia; do

@@ -7,8 +7,8 @@
 本项目使用 [SHA-256 仓库](https://docs.github.com/en/repositories/creating-and-managing-repositories/about-repositories#about-sha-256-repositories)。已有本地副本时，在项目根目录运行 `git remote -v` 确认远端地址，跳过克隆步骤。
 
 ```sh
-git clone https://github.com/LUFTSCH1/actions-bbrv3-linux-kernel.git
-cd actions-bbrv3-linux-kernel
+git clone https://github.com/LUFTSCH1/linux-kernel-bbrv3-server.git
+cd linux-kernel-bbrv3-server
 git rev-parse --show-object-format
 ```
 
@@ -61,13 +61,13 @@ QEMU 直接加载内核和测试用 initramfs，在来宾里运行最小 OCI 容
 在配有 Git、GnuPG 2.4、OpenSSL 3.5 或更高版本的可信 Linux 主机上，从项目目录外调用 [密钥生成脚本](../ci/new-keys.sh)。使用一个全新的目录。
 
 ```sh
-KEYGEN=/path/to/actions-bbrv3-linux-kernel/ci/new-keys.sh
+KEYGEN=/path/to/linux-kernel-bbrv3-server/ci/new-keys.sh
 cd "$HOME"
 sh "$KEYGEN" kvmnet-signing
 cd kvmnet-signing
 ```
 
-脚本生成 Ed25519、ECDSA P-384 和 ML-DSA-65 三套独立密钥。CI 需要无口令私钥。离线加密备份整个目录，限制本地访问，不要提交或打印私钥。OpenPGP 有效期两年。将[续期](#续期与换钥)加入维护日历，首次提醒设在到期前 90 天。保留初次生成的 `gnupg/openpgp-revocs.d/` 吊销证书。
+脚本生成 Ed25519、ECDSA P-384 和 ML-DSA-65 三套独立密钥。OpenPGP 用户 ID 固定为 `luft-linux-bbrv3-server archive`，有效期两年。CI 需要无口令私钥。离线加密备份整个目录，限制本地访问，不要提交或打印私钥。将[续期](#续期与换钥)加入维护日历，首次提醒设在到期前 90 天。保留初次生成的 `gnupg/openpgp-revocs.d/` 吊销证书。
 
 ### 配置签名环境
 
@@ -75,7 +75,7 @@ cd kvmnet-signing
 
 ```bash
 set -euo pipefail
-REPO=LUFTSCH1/actions-bbrv3-linux-kernel
+REPO=LUFTSCH1/linux-kernel-bbrv3-server
 gh auth status
 base64 -w0 archive.secret | gh secret set RELEASE_GPG_B64 --env signing --repo "$REPO"
 base64 -w0 kvmnet.ec | gh secret set RELEASE_APK_B64 --env signing --repo "$REPO"
@@ -100,7 +100,7 @@ sha256sum archive.asc kvmnet.ec.pub kvmnet.mldsa.pub
 3. 验证同一签名身份下的升级后，开启自动发布。若使用 `force=true` 验证升级，它会实际发布新修订版。
 
 ```sh
-REPO=LUFTSCH1/actions-bbrv3-linux-kernel
+REPO=LUFTSCH1/linux-kernel-bbrv3-server
 gh variable set ENABLE_RELEASES --repo "$REPO" --body true
 ```
 
@@ -131,7 +131,7 @@ Pages 只保留当前版本。客户端若看到旧索引中包路径返回 404�
 1. 把仓库变量 `ENABLE_RELEASES` 设为 `false`，等待正在发布的任务完成。取出最近一次完整备份，在仓库外执行下列命令。目标目录必须尚不存在。
 
    ```sh
-   KEYGEN=/path/to/actions-bbrv3-linux-kernel/ci/new-keys.sh
+   KEYGEN=/path/to/linux-kernel-bbrv3-server/ci/new-keys.sh
    cd "$HOME"
    sh "$KEYGEN" --renew kvmnet-signing kvmnet-renewed
    ```
@@ -141,7 +141,7 @@ Pages 只保留当前版本。客户端若看到旧索引中包路径返回 404�
 
    ```bash
    set -euo pipefail
-   REPO=LUFTSCH1/actions-bbrv3-linux-kernel
+   REPO=LUFTSCH1/linux-kernel-bbrv3-server
    base64 -w0 "$HOME/kvmnet-renewed/archive.secret" |
        gh secret set RELEASE_GPG_B64 --env signing --repo "$REPO"
    ```
@@ -171,17 +171,17 @@ DEB 和 RPM 每种架构各有七个包，分别为内核镜像、[AMD 计算模
 [命名规则](../ci/naming.py)对两个架构和三种格式统一生效。以下文件名使用示例版本和摘要。
 
 ```text
-linux-image-amd64-7.3.10-1797700000-luft-cloud-bbrv3-a1b2c3d4e5f6.deb
-linux-meta-x86_64-7.3.10-1797700000-luft-cloud-bbrv3-a1b2c3d4e5f6.rpm
-linux-image-aarch64-7.3.10-1797700000-luft-cloud-bbrv3-a1b2c3d4e5f6.apk
+linux-image-amd64-7.3.10-1797700000-luft-linux-bbrv3-server-a1b2c3d4e5f6.deb
+linux-meta-x86_64-7.3.10-1797700000-luft-linux-bbrv3-server-a1b2c3d4e5f6.rpm
+linux-image-aarch64-7.3.10-1797700000-luft-linux-bbrv3-server-a1b2c3d4e5f6.apk
 ```
 
 - 末尾 12 位取自 Linux 版本、所跟踪的 Google 引用及其完整对象 ID 和构建配方摘要的 SHA-256。LLVM 版本单独记录，不参与更新判断和短摘要计算。仅修改 README 或 `docs/` 不触发重编。`ci/release.md` 属于构建配方。强制重编相同输入时，短摘要不变，数字修订号递增。
 - `manifest.json` 中的 `identity` 是上面的 64 位十六进制摘要，`commit` 是项目提交，`google_tip` 是实际使用的 Google 提交。Google 源码在独立 Git 对象库中处理。验证文件内容使用已签名的 `SHA256SUMS`。
-- Release 标签以 `v` 开头，后接内核版本、修订号、署名和摘要。Debian 与 RPM 的 `uname -r` 使用去掉 `v` 的值。Alpine 在其后追加 `-kvmnet`，[mkinitfs](https://github.com/alpinelinux/mkinitfs/blob/master/mkinitfs.in) 据此识别固定的启动文件名。
+- Release 标签为 `v<内核版本>-<修订号>-luft-linux-bbrv3-server-<12 位摘要>`。DEB 和 RPM 的 `uname -r` 使用去掉 `v` 的值。Alpine 在其后追加 `-kvmnet`，[mkinitfs](https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L15-L25) 据此识别固定的启动文件名。
 - 软件源遵循各包管理器的文件命名规则。`builds[].packages` 记录从仓库相对路径到 Release 附件名的映射。两个架构的 APK 在软件源中分目录存放，归档时文件名附带架构。附件和对应的仓库包字节相同。
 
-| 发行格式 | 跟踪包 `linux-luft-cloud-bbrv3` 的示例版本 | 安装内容 |
+| 发行格式 | `luft-linux-bbrv3-server` 的示例版本 | 安装内容 |
 | --- | --- | --- |
 | [DEB](https://www.debian.org/doc/debian-policy/ch-controlfields.html#version) | `7.3.10-1797700000` | 精确依赖 `linux-image-<ABI>` |
 | [RPM](https://rpm.org/docs/6.0.x/man/rpm-version.7) | `7.3.10-1797700000` | 精确依赖 `kvmnet-image-<ABI>` |

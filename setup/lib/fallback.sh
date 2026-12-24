@@ -59,7 +59,7 @@ kernels() {
 vendor_versions() {
     key=$(deb_flavour "$original")
     while read -r rel; do
-        case "$rel" in *-luft-cloud-bbrv3-*|*rc[0-9]*|*[!a-zA-Z0-9.+_-]*|'') continue ;; esac
+        case "$rel" in *-luft-linux-bbrv3-server-*|*rc[0-9]*|*[!a-zA-Z0-9.+_-]*|'') continue ;; esac
         case "$family" in
             deb)
                 [ "$key" != unknown ] && [ "$(deb_flavour "$rel")" = "$key" ] || continue ;;

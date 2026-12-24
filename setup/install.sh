@@ -18,7 +18,7 @@
 # IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
 # USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-# sh setup/install.sh https://luftsch1.github.io/actions-bbrv3-linux-kernel PUBLIC_KEY_SHA256
+# sh setup/install.sh https://luftsch1.github.io/linux-kernel-bbrv3-server PUBLIC_KEY_SHA256
 # Require an effective root user before changing package sources. Use C collation for the ASCII
 # input checks and fail on unhandled errors.
 # https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#set
@@ -111,6 +111,10 @@ fi
 awk '$2=="/boot" && $1!~/^#/ { found=1 } END {exit !found}' /etc/fstab &&
     { grep -q ' /boot ' /proc/mounts || die 'Separate /boot is not mounted'; }
 rootfs=$(awk '$2=="/" {fs=$3} END {print fs}' /proc/mounts)
+# The tracker name also marks our uname release. Alpine adds its mkinitfs flavour at the end.
+# https://github.com/torvalds/linux/blob/v7.4/Makefile#L1450-L1457
+# https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L15-L25
+tracker=luft-linux-bbrv3-server
 running=$(uname -r)
 # Select tested distributions by os-release ID. The native RPM implementation also requires grubby
 # to report a usable default before installation.
@@ -142,7 +146,7 @@ case "$ID" in
             esac
         fi
         case "$running" in
-            *-virt|*-lts|*-luft-cloud-bbrv3-*-kvmnet) ;;
+            *-virt|*-lts|*-"$tracker"-*-kvmnet) ;;
             *) die 'Boot linux-virt or linux-lts first' ;;
         esac
         # Verify the original distribution flavour in the installed database and both boot files.
@@ -174,7 +178,7 @@ esac
 if [ "$family" != apk ]; then
     [ -s "/boot/vmlinuz-$running" ] || die 'No matching local boot image'
     case "$running" in
-        *-luft-cloud-bbrv3-*) [ -s /etc/kvmnet/family ] || die 'Unknown kernel origin' ;;
+        *-"$tracker"-*) [ -s /etc/kvmnet/family ] || die 'Unknown kernel origin' ;;
         *)
             if [ "$family" = deb ]; then
                 dpkg-query -S "/boot/vmlinuz-$running" | grep -q '^linux-image-' || die 'No distribution fallback'
@@ -219,9 +223,13 @@ if [ ! -s /etc/kvmnet/family ]; then
     printf '%s\n' "$running" > /etc/kvmnet/original
 fi
 [ "$(cat /etc/kvmnet/family)" = "$family" ] || die 'Distribution mismatch'
-set -- linux-luft-cloud-bbrv3
-if [ -n "$driver" ]; then set -- "$@" "linux-luft-cloud-bbrv3-nvidia-$driver"; fi
-if [ "$amdgpu" = yes ]; then set -- "$@" linux-luft-cloud-bbrv3-amdgpu; fi
+# Pass each tracker as a separate operand. Only DEB and RPM offer optional GPU trackers.
+# https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#set
+# https://www.debian.org/doc/debian-policy/ch-controlfields.html#package
+# https://rpm.org/docs/latest/manual/spec.html#name
+set -- "$tracker"
+if [ -n "$driver" ]; then set -- "$@" "$tracker-nvidia-$driver"; fi
+if [ "$amdgpu" = yes ]; then set -- "$@" "$tracker-amdgpu"; fi
 # Use a deb822 source scoped to the native architecture and to this readable ASCII key under the
 # operator-managed keyrings directory.
 # https://manpages.debian.org/trixie/apt/sources.list.5.en.html#THE_DEB_AND_DEB-SRC_TYPES:_OPTIONS
@@ -254,13 +262,13 @@ EOF
         install -m 644 "$tmp/key" /etc/pki/rpm-gpg/KVMNET
         cat > /etc/yum.repos.d/kvmnet.repo <<EOF
 [kvmnet]
-name=actions-bbrv3-linux-kernel
+name=linux-kernel-bbrv3-server
 baseurl=$base/rpm/\$basearch
 enabled=1
 gpgcheck=1
 repo_gpgcheck=1
 gpgkey=file:///etc/pki/rpm-gpg/KVMNET
-includepkgs=linux-luft-cloud-bbrv3,linux-luft-cloud-bbrv3-nvidia-*,linux-luft-cloud-bbrv3-amdgpu,kvmnet-image-*,kvmnet-drm-*,kvmnet-nvidia-*,kvmnet-amdgpu-*
+includepkgs=luft-linux-bbrv3-server,luft-linux-bbrv3-server-nvidia-*,luft-linux-bbrv3-server-amdgpu,kvmnet-image-*,kvmnet-drm-*,kvmnet-nvidia-*,kvmnet-amdgpu-*
 metadata_expire=1h
 EOF
         dnf -y --refresh install "$@" ;;
@@ -282,7 +290,7 @@ EOF
         # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-add.8.scd#L45-L48
         # Refresh after a key change. Unlike add, update fails on a stale index.
         apk --repositories-file "$repo" --force-refresh update
-        apk --no-cache-packages add --upgrade linux-luft-cloud-bbrv3@kvmnet ;;
+        apk --no-cache-packages add --upgrade "$tracker@kvmnet" ;;
 esac
 # Verify the requested tracking packages before switching. AMD firmware is device-specific and
 # must be supplied by the distribution.

@@ -24,7 +24,7 @@ from ci.models import (
     SourceManifest,
     Toolchain,
 )
-from ci.naming import BRAND, FORMATS, kernel_abi, native_arch, package_files
+from ci.naming import FORMATS, PACKAGE, kernel_abi, native_arch, package_files
 from ci.package import ALPINE, package
 from ci.source import algorithm, digest, linux_archive, source_hashes
 from ci.validation import (
@@ -215,7 +215,7 @@ def build(
         ARCH=karch,
         LLVM=f"{tools}/",
         PATH=f"{tools}:{os.environ['PATH']}",
-        KBUILD_BUILD_USER=BRAND,
+        KBUILD_BUILD_USER=PACKAGE,
         KBUILD_BUILD_HOST="github",
         KBUILD_BUILD_VERSION="1",
         KBUILD_BUILD_TIMESTAMP=formatdate(plan["serial"], usegmt=True),

@@ -6,7 +6,10 @@ set -eu
 # https://manpages.debian.org/trixie/gpg/gpg.1.en.html#GNUPGHOME
 # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idenvironment
 umask 077
-identity='actions-bbrv3-linux-kernel archive'
+# Renewal checks this exact production UID. Bind it to the package name so a repository move
+# cannot change the expected signer name.
+# https://www.gnupg.org/documentation/manuals/gnupg/OpenPGP-Key-Management.html#index-quick_002dgenerate_002dkey
+identity='luft-linux-bbrv3-server archive'
 expiry=2y
 previous=
 # Renew into a fresh directory. Keeping the previous export intact makes the new public

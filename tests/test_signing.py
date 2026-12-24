@@ -18,7 +18,7 @@ from fixtures import SOURCE, build_result, driver_fixture, kernel_fixture
 
 from ci import package, pages, repository
 from ci.models import PackagedBuild, ReleaseManifest, RepositoryManifest, SourceManifest
-from ci.naming import ARCHES, kernel_abi, package_files
+from ci.naming import ARCHES, PACKAGE, kernel_abi, package_files
 from ci.source import digest
 
 # Require explicit opt-in for the full repository round trip. The policy tests below use only
@@ -237,6 +237,14 @@ class SigningIntegration(unittest.TestCase):
                     (Path("old") / name).read_bytes(), (Path("next") / name).read_bytes()
                 )
             old, new = (Path(d, "gnupg/listing").read_text() for d in ("old", "next"))
+            # Renewal accepts one package-specific UID. Check field ten of the uid records so
+            # a repository rename cannot silently change that identity in the shell generator.
+            # https://github.com/gpg/gnupg/blob/a17cd7e9089bb4b89cb0edc5731778c4d1906a0f/doc/DETAILS#L149-L184
+            for listing in (old, new):
+                users: list[str] = [
+                    row.split(":")[9] for row in listing.splitlines() if row.startswith("uid:")
+                ]
+                self.assertEqual(users, [f"{PACKAGE} archive"])
             self.assertEqual(
                 old.split("fpr:")[1].splitlines()[0], new.split("fpr:")[1].splitlines()[0]
             )

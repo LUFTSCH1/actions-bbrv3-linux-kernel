@@ -35,12 +35,12 @@ for image in $images; do
             # from the untagged fetch used below for byte-for-byte package verification.
             # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/src/app_policy.c#L44-L57
             apk --arch "$arch" --keys-dir /public --repositories-file /tmp/tagged \
-                policy linux-luft-cloud-bbrv3 > policy
+                policy luft-linux-bbrv3-server > policy
             grep -F "@kvmnet /repo" policy
             apk --arch "$arch" --keys-dir /public --repositories-file /tmp/repositories \
                 --force-refresh update
             apk --arch "$arch" --keys-dir /public --repositories-file /tmp/repositories \
-                --no-cache-packages fetch linux-luft-cloud-bbrv3
+                --no-cache-packages fetch luft-linux-bbrv3-server
             cmp ./*.apk /repo/"$arch"/*.apk
             # Only final removal has a private script. Verify the exact set of script keys
             # so a second initramfs builder cannot slip into install or upgrade.
@@ -49,7 +49,7 @@ for image in $images; do
             # https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L12-L46
             apk verify --keys-dir /public ./*.apk
             apk adbdump --keys-dir /public ./*.apk > manifest
-            grep -Eq "^[[:space:]]+origin: linux-luft-cloud-bbrv3$" manifest
+            grep -Eq "^[[:space:]]+origin: luft-linux-bbrv3-server$" manifest
             grep -Eq "^[[:space:]]+license: GPL-2[.]0-only AND MIT$" manifest
             grep -Eq "^[[:space:]]+- mkinitfs$" manifest
             scripts=$(sed -n "/^scripts:/,/^[^ ]/s/^  \\([a-z-]*\\):.*/\\1/p" manifest)
@@ -72,7 +72,7 @@ for image in $images; do
             apk extract --keys-dir /public --destination root ./*.apk
             test -s root/boot/vmlinuz-kvmnet
             test -x root/lib/apk/commit_hooks.d/kvmnet
-            notices=root/usr/share/licenses/linux-luft-cloud-bbrv3
+            notices=root/usr/share/licenses/luft-linux-bbrv3-server
             cmp /project-license "$notices/MIT"
             for file in copyright GPL-2.0 Linux-syscall-note; do test -s "$notices/$file"; done
             printf "%s\n" "$ABI" > expected

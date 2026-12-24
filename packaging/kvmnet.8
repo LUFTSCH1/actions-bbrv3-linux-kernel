@@ -2,7 +2,7 @@
 .\" https://man7.org/linux/man-pages/man7/man-pages.7.html#DESCRIPTION
 .TH KVMNET 8 2026-12-24 kvmnet "System Administration"
 .SH NAME
-kvmnet \- manage the cloud kernel and a distribution fallback
+kvmnet \- manage the server kernel and a distribution fallback
 .SH SYNOPSIS
 .B kvmnet
 .RB [ status | select | restore ]
@@ -21,16 +21,16 @@ The selected entry records the last successful selection by
 and may differ from a boot loader changed by another tool.
 .TP
 .B select
-Check the installed kernel and fallback, then select the cloud kernel.
+Check the installed kernel and fallback, then select the server kernel.
 Package hooks will refresh the selection on upgrades.
 .TP
 .B restore
 Select the distribution fallback.
-Stop selecting the cloud kernel automatically on upgrades.
+Stop selecting the server kernel automatically on upgrades.
 On Debian and Ubuntu, the enabled kvmnet GRUB hook follows updates to
 the original distribution kernel flavour.
-The cloud kernel packages remain installed.
-Reboot and verify the running kernel before removing any cloud kernel packages.
+The server kernel packages remain installed.
+Reboot and verify the running kernel before removing any server kernel packages.
 .SH FILES
 .TP
 .I /etc/kvmnet/original

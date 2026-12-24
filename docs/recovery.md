@@ -27,16 +27,16 @@ kvmnet restore
 
 | 驱动 | 跟踪包 | DEB 模块 | RPM 模块 |
 | --- | --- | --- | --- |
-| [AMD](amdgpu.md) | `linux-luft-cloud-bbrv3-amdgpu` | `linux-amdgpu-<ABI>` | `kvmnet-amdgpu-<ABI>` |
-| [NVIDIA](nvidia.md) | `linux-luft-cloud-bbrv3-nvidia-<驱动版本>` | `linux-nvidia-<ABI>` | `kvmnet-nvidia-<ABI>` |
+| [AMD](amdgpu.md) | `luft-linux-bbrv3-server-amdgpu` | `linux-amdgpu-<ABI>` | `kvmnet-amdgpu-<ABI>` |
+| [NVIDIA](nvidia.md) | `luft-linux-bbrv3-server-nvidia-<驱动版本>` | `linux-nvidia-<ABI>` | `kvmnet-nvidia-<ABI>` |
 
 两种驱动共享 `linux-drm-<ABI>` 或 `kvmnet-drm-<ABI>`。仅在这个 ABI 的两个驱动包都已移除后删除共享包。
 
 ### Debian 与 Ubuntu
 
 ```sh
-dpkg-query -W 'linux-image-*-luft-cloud-bbrv3-*'
-apt-get purge linux-luft-cloud-bbrv3
+dpkg-query -W 'linux-image-*-luft-linux-bbrv3-server-*'
+apt-get purge luft-linux-bbrv3-server
 ```
 
 移除跟踪包后，GRUB 恢复系统默认规则，排在首位的镜像可能仍是项目内核。重启前用 `apt-get purge 完整包名` 删除上一步列出的项目镜像，检查最终菜单。[`remove` 保留配置](https://www.debian.org/doc/debian-policy/ch-files.html#behavior)，`purge` 清理项目状态和带管理标记的 `/etc/grub.d/09_kvmnet`。移除 `/etc/apt/sources.list.d/kvmnet.sources` 和 `/etc/apt/keyrings/kvmnet.asc` 后执行 `apt-get update`。
@@ -45,7 +45,7 @@ apt-get purge linux-luft-cloud-bbrv3
 
 ```sh
 rpm -qa 'kvmnet-image-*'
-dnf remove --noautoremove linux-luft-cloud-bbrv3
+dnf remove --noautoremove luft-linux-bbrv3-server
 ```
 
 用 `dnf remove --noautoremove 完整包名` 逐个卸载项目镜像。跟踪包卸载时仅在默认项仍指向记录的项目镜像时切回原厂内核。检查 `grubby --default-kernel`。移除 `/etc/yum.repos.d/kvmnet.repo` 与 `/etc/pki/rpm-gpg/KVMNET`。已导入 RPM 数据库的公钥需另行按指纹确认归属，只在没有其他软件源使用时删除。
@@ -53,7 +53,7 @@ dnf remove --noautoremove linux-luft-cloud-bbrv3
 ### Alpine Linux
 
 ```sh
-apk del linux-luft-cloud-bbrv3
+apk del luft-linux-bbrv3-server
 ```
 
 卸载时，Extlinux 的 `default=kvmnet` 会改回记录的原厂内核变体名，GRUB 的项目钩子随包清理。发行版的 `/boot` 触发器负责刷新菜单。如果禁用了触发器，重启前手动执行 `update-extlinux` 或 `update-grub`。核对菜单后移除 `/etc/apk/repositories.d/kvmnet.list` 和 `/etc/apk/keys/kvmnet.ec.pub`。

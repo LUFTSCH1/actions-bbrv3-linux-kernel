@@ -1244,7 +1244,7 @@ class SigningGate(unittest.TestCase):
                 self.assertEqual(len(files), 2 if fmt == "apk" else 14)
                 for path in files:
                     self.assertTrue(
-                        path.stem.endswith("-luft-cloud-bbrv3-" + PLAN["identity"][:12])
+                        path.stem.endswith("-luft-linux-bbrv3-server-" + PLAN["identity"][:12])
                     )
                     arch: str = path.read_bytes().decode()
                     expected_arch: str = (
