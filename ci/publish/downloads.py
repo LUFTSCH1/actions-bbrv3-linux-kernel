@@ -207,6 +207,12 @@ def package_table(plan: ReleaseManifest, base: str) -> str:
     return "\n".join(rows)
 
 
+# Publish one stable path in both the Release and Pages templates. Each caller pins
+# the link to the checkout that produced the packages, even if main reorganizes its docs.
+# https://docs.github.com/en/repositories/working-with-files/using-files/getting-permanent-links-to-files#press-y-to-permalink-to-a-file-in-a-specific-commit
+VERIFICATION_GUIDE: Final = "docs/install/verify.md#验证下载"
+
+
 # Link to the exact instructions used by this build, even in previews before the tag exists.
 # Strict substitution catches unknown fields. Keep both planner markers outside the template.
 # https://docs.github.com/en/repositories/working-with-files/using-files/getting-permanent-links-to-files#press-y-to-permalink-to-a-file-in-a-specific-commit
@@ -219,6 +225,7 @@ def release_notes(plan: ReleaseManifest) -> str:
         packages=package_table(plan, base),
         repo=homepage().removeprefix("https://github.com/"),
         commit=plan["commit"],
+        guide=VERIFICATION_GUIDE,
         **key_fields(plan),
     )
     return (

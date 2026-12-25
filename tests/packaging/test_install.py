@@ -72,7 +72,11 @@ STOCK = {"apt": "6.12.9-cloud-amd64", "dnf": "6.12.0-1.el10.x86_64", "apk": "6.1
 
 class Install(unittest.TestCase):
     def test_shell_examples_parse(self) -> None:
-        for path in [Path("README.md"), *Path("docs").glob("*.md")]:
+        # Exercise every directory under docs, including maintainer procedures. Parse each
+        # fenced example with its stated shell, without executing privileged commands.
+        # https://docs.python.org/3.11/library/pathlib.html#pathlib.Path.rglob
+        # https://manpages.debian.org/trixie/dash/dash.1.en.html#noexec
+        for path in [Path("README.md"), Path("CONTRIBUTING.md"), *Path("docs").rglob("*.md")]:
             for index, (shell, body) in enumerate(examples(path)):
                 with self.subTest(path=path, index=index):
                     subprocess.run([shell, "-n"], input=body, check=True, text=True)
@@ -134,9 +138,9 @@ class Install(unittest.TestCase):
             script = Path("setup/install.sh").read_text()
             args = ["install.sh", base, pin, *options]
         elif remove:
-            script = examples(Path("docs/recovery.md"))[-1][1]
+            script = examples(Path("docs/install/recovery.md"))[-1][1]
         else:
-            script = examples(Path(f"docs/{guide}.md"))[0][1]
+            script = examples(Path(f"docs/install/{guide}.md"))[0][1]
         script = script.replace("/usr/sbin/kvmnet", "kvmnet")
         for prefix in (
             "/etc/",

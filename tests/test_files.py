@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from ci.core.naming import PACKAGE, PROJECT_NAME, homepage
 from ci.jobs import job_parser
+from ci.publish.downloads import VERIFICATION_GUIDE
 from tests.project import project_files
 
 # Our review rule requires a reason and a nearby source. Match comment lines only so a URL
@@ -65,7 +66,7 @@ class Repository(unittest.TestCase):
         # https://manpages.debian.org/trixie/dash/dash.1.en.html#noexec
         for guide in ("apt", "dnf", "apk"):
             with self.subTest(guide=guide):
-                text: str = Path(f"docs/{guide}.md").read_text(encoding="utf8")
+                text: str = Path(f"docs/install/{guide}.md").read_text(encoding="utf8")
                 block: str = text.partition("```sh\n")[2].partition("\n```")[0]
                 subprocess.run(["sh", "-n"], input=block, text=True, check=True)
                 self.assertNotIn("REPLACE_WITH_", block)
@@ -102,10 +103,19 @@ class Repository(unittest.TestCase):
                     # section of the current file. A renamed heading leaves the file intact.
                     # https://docs.github.com/en/get-started/writing-on-github/getting-started-with-writing-and-formatting-on-github/basic-writing-and-formatting-syntax#relative-links
                     for link in re.findall(r"\]\(([^) ]+)\)", text):
-                        if "://" in link:
+                        # The release template uses fully qualified, revision-pinned links.
+                        # Resolve these against the local tree before ignoring external links.
+                        # https://docs.github.com/en/repositories/working-with-files/using-files/getting-permanent-links-to-files#press-y-to-permalink-to-a-file-in-a-specific-commit
+                        base: Path = path.parent
+                        if link.startswith("https://github.com/$repo/blob/$commit/"):
+                            base = Path(".")
+                            link = link.split("/$commit/", 1)[1].replace(
+                                "$guide", VERIFICATION_GUIDE
+                            )
+                        elif "://" in link:
                             continue
                         name, _, anchor = link.partition("#")
-                        target: Path = path.parent / name if name else path
+                        target: Path = base / name if name else path
                         self.assertTrue(target.is_file(), link)
                         if anchor and target.suffix == ".md":
                             if target not in sections:

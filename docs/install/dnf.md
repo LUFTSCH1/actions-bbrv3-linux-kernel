@@ -4,7 +4,7 @@
 
 适用于 x86_64 和 aarch64，使用 GRUB 2、BLS 和 grubby。首次安装前从发行版 `kernel-core` 启动，确认独立的 `/boot` 已挂载、Secure Boot 已关闭、控制台能选择备用内核。依赖第三方 kmod 或 DKMS 的系统请保留原厂内核。[检查驱动与空间](#系统要求)
 
-DNF 4 和 DNF 5 使用同一份配置。以 root 身份执行以下命令。提示输入 `archive.asc SHA-256` 时，粘贴[公钥页](https://luftsch1.github.io/linux-kernel-bbrv3-server/#signing-keys)上 `archive.asc` 的 **文件 SHA-256**（64 位十六进制）。DNF 可能两次提示导入公钥，分别用于元数据和软件包。每次都要核对完整指纹。[首次信任](signing.md#首次信任)
+DNF 4 和 DNF 5 使用同一份配置。以 root 身份执行以下命令。提示输入 `archive.asc SHA-256` 时，粘贴[公钥页](https://luftsch1.github.io/linux-kernel-bbrv3-server/#signing-keys)上 `archive.asc` 的 **文件 SHA-256**（64 位十六进制）。DNF 可能两次提示导入公钥，分别用于元数据和软件包。每次都要核对完整指纹。[首次信任](verify.md#首次信任)
 
 ```sh
 (
@@ -78,13 +78,13 @@ dnf upgrade --refresh --setopt=kvmnet.skip_if_unavailable=false
 
 ## 其他安装方式
 
-- 需要自动检查启动环境时，可用 [Release 安装器](signing.md#使用-release-安装器)。
+- 需要自动检查启动环境时，可用 [Release 安装器](verify.md#使用-release-安装器)。
 - 计算节点可选装 [NVIDIA](nvidia.md) 或 [AMD](amdgpu.md) 驱动。
-- 无法访问软件源时，从 [Release](https://github.com/LUFTSCH1/linux-kernel-bbrv3-server/releases/latest) 下载同一架构的 RPM 基础包并[验签](signing.md#验证下载)。
+- 无法访问软件源时，从 [Release](https://github.com/LUFTSCH1/linux-kernel-bbrv3-server/releases/latest) 下载同一架构的 RPM 基础包并[验签](verify.md#验证下载)。
 
 ## 系统要求
 
-支持 KVM 和[硬件匹配的独立服务器](kernel.md#独立服务器)，使用 kernel-install 和 dracut。保留 SELinux 与 Btrfs。rpm-ostree、UKI 和厂商托管引导不适用。核对[模块与驱动](drivers.md)，根分区至少留出 160 MiB，`/boot` 至少留出 64 MiB。另计 dracut 与 DNF 缓存。[测试的发行版](release.md#软件源测试范围)
+支持 KVM 和[硬件匹配的独立服务器](../reference/kernel.md#独立服务器)，使用 kernel-install 和 dracut。保留 SELinux 与 Btrfs。rpm-ostree、UKI 和厂商托管引导不适用。核对[模块与驱动](../reference/drivers.md)，根分区至少留出 160 MiB，`/boot` 至少留出 64 MiB。另计 dracut 与 DNF 缓存。[测试的发行版](../maintainers/release.md#软件源测试范围)
 
 [DNF 4](https://dnf.readthedocs.io/en/latest/conf_ref.html#repo-gpgcheck-label) 和 [DNF 5](https://dnf5.readthedocs.io/en/latest/dnf5.conf.5.html#repo-gpgcheck-options-label) 分别校验软件包与仓库元数据。保留命令中 `\$basearch` 的反斜杠，让 [DNF 按架构选源](https://dnf.readthedocs.io/en/latest/conf_ref.html#variable-basearch-label)。`includepkgs` 仅允许项目内核、可选 GPU 模块和各自的跟踪包。RPM 数据库中的公钥由整个系统信任。
 
@@ -122,4 +122,4 @@ grubby --info=ALL
 
 核实两套启动文件后，需要启用项目内核时执行 `kvmnet select` 并再次检查默认项。
 
-[网络设置](kernel.md) · [启动失败或卸载](recovery.md) · [维护自己的仓库](release.md) · [首页](../README.md)
+[网络设置](../reference/kernel.md) · [启动失败或卸载](recovery.md) · [维护自己的仓库](../maintainers/release.md) · [首页](../../README.md)

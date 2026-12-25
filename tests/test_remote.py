@@ -58,12 +58,12 @@ class RemoteTests(unittest.TestCase):
             guides: list[str] = [
                 "README.md",
                 "CONTRIBUTING.md",
-                "docs/apt.md",
-                "docs/dnf.md",
-                "docs/apk.md",
-                "docs/recovery.md",
+                "docs/install/apt.md",
+                "docs/install/dnf.md",
+                "docs/install/apk.md",
+                "docs/install/recovery.md",
             ]
-            (repo / "docs").mkdir(exist_ok=True)
+            (repo / "docs/install").mkdir(parents=True, exist_ok=True)
             for guide in guides:
                 (repo / guide).write_bytes(b"guide\n")
             (repo / "outside").write_bytes(b"private\n")

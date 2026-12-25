@@ -1,8 +1,8 @@
 适用于 x86_64 和 aarch64 的 KVM 虚拟机。DEB 和 RPM 也支持硬件兼容的独立服务器，最多 64 个逻辑 CPU。Alpine 轻量版最多 8 个逻辑 CPU，不含 GPU 驱动。
 
-**在线安装**　下载 [install.sh](https://github.com/$repo/releases/download/$tag/install.sh) 和 [verification.tar](https://github.com/$repo/releases/download/$tag/verification.tar)，[验签](https://github.com/$repo/blob/$commit/docs/signing.md#验证下载)后按发行版指南安装软件源中的最新版。后续更新由包管理器处理。
+**在线安装**　下载 [install.sh](https://github.com/$repo/releases/download/$tag/install.sh) 和 [verification.tar](https://github.com/$repo/releases/download/$tag/verification.tar)，[验签](https://github.com/$repo/blob/$commit/$guide)后按发行版指南安装软件源中的最新版。后续更新由包管理器处理。
 
-[Debian / Ubuntu](https://github.com/$repo/blob/$commit/docs/apt.md) · [Fedora / Rocky Linux](https://github.com/$repo/blob/$commit/docs/dnf.md) · [Alpine](https://github.com/$repo/blob/$commit/docs/apk.md) · [模块与驱动取舍](https://github.com/$repo/blob/$commit/docs/drivers.md)
+[Debian / Ubuntu](https://github.com/$repo/blob/$commit/docs/install/apt.md) · [Fedora / Rocky Linux](https://github.com/$repo/blob/$commit/docs/install/dnf.md) · [Alpine](https://github.com/$repo/blob/$commit/docs/install/apk.md) · [模块与驱动取舍](https://github.com/$repo/blob/$commit/docs/reference/drivers.md)
 
 **离线下载**　选择对应行，下载基础包一栏的全部文件。选装显卡驱动时，另取同一行的 DRM 和对应驱动栏的全部文件。用本版 `verification.tar` 验签。
 

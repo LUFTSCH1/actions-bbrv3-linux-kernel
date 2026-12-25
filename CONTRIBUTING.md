@@ -1,5 +1,24 @@
 # 开发与审查
 
+## 从哪里改起
+
+从仓库根目录运行 `python3 -m ci.jobs.<任务>`。入口解析参数并组装下列模块。任务之间通过[清单](ci/core/models.py)和[产物](ci/core/artifacts.py)交接，禁止导入其他任务的入口。
+
+| 要改的行为 | 实现目录 | 入口或检查 |
+| --- | --- | --- |
+| 清单、包名、架构、产物路径、传输 | `ci/core/` | [命名规则](ci/core/naming.py) |
+| 上游版本、签名来源、补丁、工具链 | `ci/upstream/` | `plan`、`source`、`llvm` |
+| Kconfig、Kbuild、模块和驱动 | `ci/kernel/`、`config/`、`patches/` | `build` |
+| 分包和包格式 | `ci/packaging/` | `build` |
+| 软件源、签名、下载和页面 | `ci/publish/` | `sign`、`pages`、`release` |
+| 构建机准备和密钥工具 | `ci/scripts/` | [构建](docs/maintainers/build.md) · [发布](docs/maintainers/release.md) |
+| 包内公共工具和发行版钩子 | `packaging/common/`、`packaging/{deb,rpm,apk}/` | `sh tests/packaging/boot-policy.sh` |
+| 独立安装器和验签工具 | `setup/` | [下载与验签](docs/install/verify.md) |
+
+按[Parnas 的模块划分准则](https://www.cs.lafayette.edu/~gexia/cs301/resources/parnas.html)把会一起变动的规则放在一起。格式细节留在各打包器中。公共约定只能依赖标准库和本包，依赖方向参见 [Martin Fowler 的分层实践](https://martinfowler.com/bliki/PresentationDomainDataLayering.html)。使用 [PEP 8 推荐的绝对导入](https://peps.python.org/pep-0008/#imports)，导入模块时不启动任务。
+
+测试按对应职责放入 `tests/` 下的同名包。例如，修改配置后先运行 `python3 -m unittest -v tests.kernel.test_config`。单独验证引导所需的文件放在 `tests/guest/`。文档按[读者要完成的任务](https://diataxis.fr/compass/)归入 `docs/install/`、`docs/maintainers/` 或 `docs/reference/`，并更新[索引](docs/README.md)。
+
 ## 在处理逻辑旁写明依据
 
 Shell、Python、Actions、打包模板、配置片段、补丁和测试须遵守该规则。每项处理都要在对应位置写明适用条件、为何这样做、依据中的具体要求，并附能直接定位条款或能定位到对应条款最近位置的 URL 链接。沿用所在文件的注释语言。
@@ -17,5 +36,5 @@ Shell、Python、Actions、打包模板、配置片段、补丁和测试须遵�
 
 1. 依次核对每个处理分支、引用的版本和原文。区分程序实际验证的内容与仍需实机验证的内容。
 2. 在 Linux 上运行 `sh tests/check.sh`。离线检查会发现缺失的引用和部分不稳定链接。条款能否支持结论仍需逐项审阅。
-3. 按改动范围复测失败路径。改动配置要比较六组最终配置，改动打包要检查实际归档、安装、升级与恢复，改动构建流程要核对[构建与发布](docs/release.md)中的验收项。
+3. 按改动范围复测失败路径。改动配置要比较六组最终配置，改动打包要检查实际归档、安装、升级与恢复，改动构建流程要核对[试构建与正式发布](docs/maintainers/release.md)中的验收项。
 4. 修复发现的问题后，重新审查差异和引用，重复相关验证。提交说明记录动机和行为边界，交接时列出未运行的测试。

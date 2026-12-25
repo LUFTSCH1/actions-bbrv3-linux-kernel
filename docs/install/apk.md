@@ -4,9 +4,9 @@
 
 适用于 Alpine 3.23 起的 x86_64 和 aarch64 磁盘安装，使用 apk-tools 3，引导器为 Extlinux 或 GRUB 2。最多 8 个逻辑 CPU，无显卡驱动。首次安装前从 `linux-virt` 或 `linux-lts` 启动，确认控制台能选择备用内核，已关闭 Secure Boot，且已启用 mkinitfs 触发器。[检查驱动与空间](#系统要求)
 
-[apk 的安装前脚本报错后仍可继续解包](https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/src/database.c#L2710-L2715)。下面的命令在 `apk add` 前检查 [DKMS 登记](drivers.md#如何核对自己的机器)、[备用内核](#系统要求)和 [mkinitfs 触发器](https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L3-L9)。
+[apk 的安装前脚本报错后仍可继续解包](https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/src/database.c#L2710-L2715)。下面的命令在 `apk add` 前检查 [DKMS 登记](../reference/drivers.md#如何核对自己的机器)、[备用内核](#系统要求)和 [mkinitfs 触发器](https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L3-L9)。
 
-以 root 身份执行以下命令。提示输入 `kvmnet.ec.pub SHA-256` 时，粘贴[公钥页](https://luftsch1.github.io/linux-kernel-bbrv3-server/#signing-keys)上 `kvmnet.ec.pub` 的 **文件 SHA-256**（64 位十六进制）。[首次信任](signing.md#首次信任)
+以 root 身份执行以下命令。提示输入 `kvmnet.ec.pub SHA-256` 时，粘贴[公钥页](https://luftsch1.github.io/linux-kernel-bbrv3-server/#signing-keys)上 `kvmnet.ec.pub` 的 **文件 SHA-256**（64 位十六进制）。[首次信任](verify.md#首次信任)
 
 ```sh
 (
@@ -90,8 +90,8 @@ apk upgrade
 
 ## 其他安装方式
 
-- 需要自动检查启动环境时，可用 [Release 安装器](signing.md#使用-release-安装器)。
-- 无法访问软件源时，从 [Release](https://github.com/LUFTSCH1/linux-kernel-bbrv3-server/releases/latest) 下载同一架构的 APK 基础包并[验签](signing.md#验证下载)。
+- 需要自动检查启动环境时，可用 [Release 安装器](verify.md#使用-release-安装器)。
+- 无法访问软件源时，从 [Release](https://github.com/LUFTSCH1/linux-kernel-bbrv3-server/releases/latest) 下载同一架构的 APK 基础包并[验签](verify.md#验证下载)。
 
 ## 系统要求
 
@@ -100,7 +100,7 @@ apk upgrade
 - 根分区至少留出 64 MiB，`/boot` 至少留出 32 MiB。另计现有 initramfs、缓存、临时文件和业务数据。尤其需要检查原始 ARM64 Image 大小。
 - 192 MiB 是 QEMU 测试的客户机内存。安装包解压、mkinitfs、守护进程与连接跟踪都会消耗额外内存。首次更新时保留控制台，暂停高耗内存任务，检查 `df -h`、`free -m` 与 `/tmp` 所在文件系统。
 
-模块用 gzip 压缩，保留[内核加密加速](kernel.md#网络与加密)。核对[模块与驱动](drivers.md)及[测试的发行版](release.md#软件源测试范围)。
+模块用 gzip 压缩，保留[内核加密加速](../reference/kernel.md#网络与加密)。核对[模块与驱动](../reference/drivers.md)及[测试的发行版](../maintainers/release.md#软件源测试范围)。
 
 **Alpine 轻量版不提供 NVIDIA 和 AMD 显卡驱动。** 两种架构都关闭 `CONFIG_DRM`，省去 NVIDIA、AMDGPU 和 KFD，保留通用帧缓冲和串口控制台。安装器拒绝 `--nvidia=版本号` 与 `--amdgpu`。GPU 节点可选 DEB 或 RPM，参见 [NVIDIA](nvidia.md) 和 [AMD](amdgpu.md)。
 
@@ -143,4 +143,4 @@ cat /sys/fs/cgroup/cgroup.controllers
 
 需要每次启动都挂载时，执行 `rc-update add cgroups default`。使用无特权容器还需为运行用户配置 `/etc/subuid` 和 `/etc/subgid`。内核安装脚本不会修改这些设置。
 
-[配置与网络](kernel.md) · [启动失败或卸载](recovery.md) · [维护自己的仓库](release.md) · [首页](../README.md)
+[配置与网络](../reference/kernel.md) · [启动失败或卸载](recovery.md) · [维护自己的仓库](../maintainers/release.md) · [首页](../../README.md)

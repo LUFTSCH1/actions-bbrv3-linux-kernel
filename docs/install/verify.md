@@ -10,11 +10,11 @@
 
 从[公钥页](https://luftsch1.github.io/linux-kernel-bbrv3-server/#signing-keys)复制**文件 SHA-256**。APT、DNF 选 `archive.asc`，APK 选 `kvmnet.ec.pub`。安装命令用 [`sha256sum -c`](https://manpages.debian.org/trixie/coreutils/sha256sum.1.en.html#DESCRIPTION) 校验下载的公钥。校验失败时，不会写入公钥和源配置。
 
-Release 和 Pages 由同一工作流发布。首次直接采用页面上的值，信任就建立在该 GitHub 项目及其发布流程上。需要独立验证发布者身份时，请与预先保存或通过独立可信渠道取得的指纹和摘要比对。已固定的值发生变化时，先查明[续期或换钥](release.md#续期与换钥)原因。
+Release 和 Pages 由同一工作流发布。首次直接采用页面上的值，信任就建立在该 GitHub 项目及其发布流程上。需要独立验证发布者身份时，请与预先保存或通过独立可信渠道取得的指纹和摘要比对。已固定的值发生变化时，先查明[续期或换钥](../maintainers/release.md#续期与换钥)原因。
 
 ## 验证下载
 
-在可信的工作站上准备 GnuPG、`gpgv`、`tar`、`sha256sum` 和支持 [ML-DSA 的 OpenSSL 3.5+](https://docs.openssl.org/3.5/man1/openssl-pkeyutl/)。从可信检出取得[验证脚本](../setup/verify-release.sh)。
+在可信的工作站上准备 GnuPG、`gpgv`、`tar`、`sha256sum` 和支持 [ML-DSA 的 OpenSSL 3.5+](https://docs.openssl.org/3.5/man1/openssl-pkeyutl/)。从可信检出取得[验证脚本](../../setup/verify-release.sh)。
 
 按[首次信任](#首次信任)核对目标版本 Release 正文中的签名公钥。将 `archive.asc` 的文件 SHA-256 填入 `ARCHIVE_PIN`，将 `kvmnet.mldsa.pub` 的文件 SHA-256 填入 `PQ_PIN`。[软件源首页](https://luftsch1.github.io/linux-kernel-bbrv3-server/#signing-keys)显示当前版本的公钥。验证旧版时使用旧版的摘要和归档。
 
@@ -77,19 +77,19 @@ sh "$VERIFY" "$ARCHIVE_PIN" "$PQ_PIN" install.sh manifest.json manifest.json.asc
 
 一键安装和系统自动更新使用原生签名，不调用上述双签名检查。无需在 192 MiB 的客户机上常驻额外服务。双签名适用于发布归档和显式验证过的文件，不能给随后重新下载的内容背书。
 
-| [客户端](release.md#软件源测试范围) | 原生验证 | 兼容范围 |
+| [客户端](../maintainers/release.md#软件源测试范围) | 原生验证 | 兼容范围 |
 | --- | --- | --- |
 | Debian、Ubuntu | OpenPGP Ed25519 验证 APT 发布文件，索引逐级校验包 | [APT 信任链](https://manpages.debian.org/stable/apt/apt-secure.8.en.html)和 [Ubuntu 公钥要求](https://discourse.ubuntu.com/t/ubuntu-24-04-lts-noble-numbat-release-notes/39890/1) |
 | Fedora、Rocky Linux | OpenPGP Ed25519 验证 RPM v4 和 `repomd.xml` | [RPM v4 签名算法](https://rpm.org/docs/6.0.x/man/rpmsign.1)。[RHEL 9.7 的后量子验证](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/security_hardening/verifying-rpm-packages-with-post-quantum-signatures_security-hardening)需要额外的 DNF 插件和密钥策略 |
-| Alpine 3.23 起 | ECDSA P-384 验证 APK v3 和 `Packages.adb` | 使用 [apk-tools 的 PEM 公钥](https://man.archlinux.org/man/extra/apk-tools/apk-keys.5.en)，通过[原生客户端](../tests/publish/apk-repository.sh)检查两个架构 |
+| Alpine 3.23 起 | ECDSA P-384 验证 APK v3 和 `Packages.adb` | 使用 [apk-tools 的 PEM 公钥](https://man.archlinux.org/man/extra/apk-tools/apk-keys.5.en)，通过[原生客户端](../../tests/publish/apk-repository.sh)检查两个架构 |
 
-三套私钥在同一个受保护的签名任务中使用。双签名无法防御签名环境整体失陷。生成、部署与轮换见[构建与发布](release.md)。发行版策略若禁止 Ed25519，例如部分 FIPS 环境，请保留发行版内核并检查策略。
+三套私钥在同一个受保护的签名任务中使用。双签名无法防御签名环境整体失陷。生成、部署与轮换见[构建与发布](../maintainers/release.md)。发行版策略若禁止 Ed25519，例如部分 FIPS 环境，请保留发行版内核并检查策略。
 
 ## 更新已有客户端的公钥
 
-[同一把 OpenPGP 密钥续期](release.md#续期与换钥)后，指纹保持不变。新的自签名写入了新的到期时间，`archive.asc` 的 SHA-256 随之改变。已安装的公钥副本仍记录旧期限。请在旧期限结束前完成更新。Alpine 的 APK 公钥不受这次续期影响。
+[同一把 OpenPGP 密钥续期](../maintainers/release.md#续期与换钥)后，指纹保持不变。新的自签名写入了新的到期时间，`archive.asc` 的 SHA-256 随之改变。已安装的公钥副本仍记录旧期限。请在旧期限结束前完成更新。Alpine 的 APK 公钥不受这次续期影响。
 
-确认维护者已[发布续期后签署的新索引](release.md#续期与换钥)，再从[软件源首页](https://luftsch1.github.io/linux-kernel-bbrv3-server/#signing-keys)下载新的 `archive.asc`。在文件所在目录核对新文件的 SHA-256、此前保存的完整指纹和新的到期时间。任何一项不符都应停止。确认后在同一终端、同一目录中执行对应发行版的命令。
+确认维护者已[发布续期后签署的新索引](../maintainers/release.md#续期与换钥)，再从[软件源首页](https://luftsch1.github.io/linux-kernel-bbrv3-server/#signing-keys)下载新的 `archive.asc`。在文件所在目录核对新文件的 SHA-256、此前保存的完整指纹和新的到期时间。任何一项不符都应停止。确认后在同一终端、同一目录中执行对应发行版的命令。
 
 ```sh
 PIN=REPLACE_WITH_NEW_ARCHIVE_ASC_SHA256

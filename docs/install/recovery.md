@@ -38,7 +38,7 @@ apt-get check
 
 ### 继续安装项目内核
 
-仅当所有[已登记的模块](drivers.md#如何核对自己的机器)在当前和备用内核上都不再需要时，才考虑移除它们。检查启动配置和按需加载的任务，单看 `lsmod` 无法判断后续需求。
+仅当所有[已登记的模块](../reference/drivers.md#如何核对自己的机器)在当前和备用内核上都不再需要时，才考虑移除它们。检查启动配置和按需加载的任务，单看 `lsmod` 无法判断后续需求。
 
 对由 APT 管理的模块，先用 `apt-get -s remove 模块包名` 核对计划。确认只移除目标模块包、保留原厂内核和 DKMS 工具，再用 `apt-get remove 模块包名` 执行。APT 可能在同一事务中继续配置跟踪包。
 
@@ -117,4 +117,4 @@ apk del luft-linux-bbrv3-server
 
 各平台卸载完成后，确认原厂镜像与 initramfs 成对存在，并核对下一次启动的默认项。
 
-[首页](../README.md) · [配置与验证](kernel.md)
+[首页](../../README.md) · [配置与验证](../reference/kernel.md)

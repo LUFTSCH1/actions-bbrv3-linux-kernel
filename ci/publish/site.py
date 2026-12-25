@@ -15,7 +15,14 @@ from ci.core.models import (
     SourceManifest,
 )
 from ci.core.naming import ARCHES, PROJECT_NAME, homepage, package_files
-from ci.publish.downloads import EVIDENCE, PUBLIC_KEYS, SITE_FILES, bundle, key_fields
+from ci.publish.downloads import (
+    EVIDENCE,
+    PUBLIC_KEYS,
+    SITE_FILES,
+    VERIFICATION_GUIDE,
+    bundle,
+    key_fields,
+)
 from ci.publish.keys import detached, sign_checksums
 from ci.publish.tools import run, save
 from ci.upstream.archives import NVIDIA_PATCH, NVIDIA_SOURCE, linux_archive
@@ -123,7 +130,7 @@ def index_page(plan: RepositoryManifest, identity: SigningIdentity) -> str:
     return template.substitute(
         project=escape(PROJECT_NAME),
         tag=escape(plan["tag"]),
-        guide=escape(f"{homepage()}/blob/{plan['commit']}/docs/signing.md"),
+        guide=escape(f"{homepage()}/blob/{plan['commit']}/{VERIFICATION_GUIDE}"),
         **key_fields(identity),
     )
 

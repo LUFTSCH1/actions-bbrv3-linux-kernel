@@ -14,7 +14,7 @@
 
 1. 先在备用节点用 `lspci -nnk` 核对设备和驱动，保留原厂内核与带外控制台。根分区至少留出 256 MiB，另计固件、运行库和模型文件。若还选装 NVIDIA 模块，再留 96 MiB。为 `/boot` 中可能包含固件的 initramfs 留出空间。
 2. 从发行版安装或更新固件。Debian 使用 [firmware-amd-graphics](https://packages.debian.org/trixie/firmware-amd-graphics)，需启用 `non-free-firmware`。Ubuntu 使用 `linux-firmware` 或 [linux-firmware-amd-graphics](https://packages.ubuntu.com/en/resolute/linux-firmware-amd-graphics)。Fedora 和 Rocky 可用 `dnf provides '*/amdgpu/*.bin*'` 查找对应的[固件包](https://packages.fedoraproject.org/pkgs/linux-firmware/amd-gpu-firmware/index.html)。
-3. 按 [APT](apt.md#仓库安装) 或 [DNF](dnf.md#仓库安装) 加源，在安装命令的 `luft-linux-bbrv3-server` 后追加 `luft-linux-bbrv3-server-amdgpu`。使用 [Release 安装器](signing.md#使用-release-安装器)时，给 `install.sh` 加上 `--amdgpu`。混合节点可同时使用 [NVIDIA 选项](nvidia.md)。
+3. 按 [APT](apt.md#仓库安装) 或 [DNF](dnf.md#仓库安装) 加源，在安装命令的 `luft-linux-bbrv3-server` 后追加 `luft-linux-bbrv3-server-amdgpu`。使用 [Release 安装器](verify.md#使用-release-安装器)时，给 `install.sh` 加上 `--amdgpu`。混合节点可同时使用 [NVIDIA 选项](nvidia.md)。
 
 ```sh
 abi=$(cat /usr/lib/kvmnet/abi) &&

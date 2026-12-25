@@ -15,7 +15,7 @@
 
 1. 先在备用节点确认 `lspci -nnk` 能看到 GPU，留好带外控制台和原厂内核。根分区至少留出 256 MiB，另计 CUDA、固件和驱动库。核对本次签名清单中相应架构的 `builds[].nvidia.version`。
 2. 按 [NVIDIA 的安装说明](https://download.nvidia.com/XFree86/Linux-x86_64/620.85.02/README/kernel_open.html)准备相同版本的用户态驱动和固件。使用官方 `.run` 文件时指定 `--no-kernel-modules`。已有发行版驱动的节点先核实包归属，避免混用安装方式或让其他模块包接管同一个 ABI。安装脚本不下载厂商二进制文件，不更改原厂内核的驱动。
-3. 按 [APT](apt.md#仓库安装) 或 [DNF](dnf.md#仓库安装) 加源，在安装命令的 `luft-linux-bbrv3-server` 后追加 `luft-linux-bbrv3-server-nvidia-620.85.02`。使用 [Release 安装器](signing.md#使用-release-安装器)时，给 `install.sh` 加上 `--nvidia=620.85.02`。
+3. 按 [APT](apt.md#仓库安装) 或 [DNF](dnf.md#仓库安装) 加源，在安装命令的 `luft-linux-bbrv3-server` 后追加 `luft-linux-bbrv3-server-nvidia-620.85.02`。使用 [Release 安装器](verify.md#使用-release-安装器)时，给 `install.sh` 加上 `--nvidia=620.85.02`。
 
 重启前核对目标 ABI、依赖和固件目录。`modinfo -F firmware` 列出多款芯片的固件，只需匹配实际设备。
 

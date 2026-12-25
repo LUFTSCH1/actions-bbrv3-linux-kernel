@@ -174,7 +174,7 @@ def last_release(repo: str) -> PreviousRelease | None:
         expiry: re.Match[str] | None = re.search(r"<!-- kvmnet-gpg-expires:([0-9]{1,12}) -->", body)
         if expiry and int(expiry[1]) <= time.time() + 90 * 86400:
             print(
-                "::warning::OpenPGP key expires within 90 days or has expired. See docs/release.md"
+                "::warning::OpenPGP key expires within 90 days or has expired. See docs/maintainers/release.md"
             )
     return tag[1], int(tag[2]), match[1]
 

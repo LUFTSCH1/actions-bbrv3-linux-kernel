@@ -2,7 +2,7 @@
 
 Copyright (c) 2026 LUFTSCH1
 
-本项目自行编写的构建和打包脚本、安装工具、配置、测试与文档按 [MIT](../LICENSE) 授权。复制或分发这些文件及其实质部分时，请保留版权和许可声明。单独分发的安装与验签脚本已内嵌全文。
+本项目自行编写的构建和打包脚本、安装工具、配置、测试与文档按 [MIT](../../LICENSE) 授权。复制或分发这些文件及其实质部分时，请保留版权和许可声明。单独分发的安装与验签脚本已内嵌全文。
 
 ## 上游组件
 
@@ -29,7 +29,7 @@ Copyright (c) 2026 LUFTSCH1
 
 先用 `kvmnet status` 确定要核对的版本。软件源首页的 **Corresponding source** 提供与当前软件源对应的文件。旧版请查找相同 ABI 的 GitHub Release。标签为 `v<ABI>`，Alpine 先去掉 ABI 末尾的 `-kvmnet`。
 
-下载同一版的 `source.tar` 和 `verification.tar`，按[验签说明](signing.md#验证下载)校验 `source.tar`。归档中的 `source/` 目录包含以下文件。
+下载同一版的 `source.tar` 和 `verification.tar`，按[验签说明](../install/verify.md#验证下载)校验 `source.tar`。归档中的 `source/` 目录包含以下文件。
 
 - Linux 原始压缩包与分离签名、实际应用的 `bbr.patch`、六组最终配置和模块清单。
 - NVIDIA 原始压缩包及本版本的 UVM 兼容补丁。

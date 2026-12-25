@@ -87,7 +87,11 @@ class GitFormats(unittest.TestCase):
             fixture(project, "sha256", "main")
             with chdir(project):
                 previous: str = recipe()
-                for name in ("README.md", "docs/release.md", "tests/upstream/test_plan.py"):
+                for name in (
+                    "README.md",
+                    "docs/maintainers/release.md",
+                    "tests/upstream/test_plan.py",
+                ):
                     path: Path = Path(name)
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_text("fixture")
@@ -336,9 +340,15 @@ class GitFormats(unittest.TestCase):
             self.assertIn("2030-01-01 00:00:00 UTC", body)
             for name, pin in pins.items():
                 self.assertIn(f"| `{name}` | `{pin}` |", body)
-            for guide in ("apt", "dnf", "apk", "drivers"):
+            for guide in (
+                "install/apt.md",
+                "install/dnf.md",
+                "install/apk.md",
+                "reference/drivers.md",
+                "install/verify.md#验证下载",
+            ):
                 self.assertIn(
-                    f"(https://github.com/owner/repo/blob/{project['commit']}/docs/{guide}.md)",
+                    f"(https://github.com/owner/repo/blob/{project['commit']}/docs/{guide})",
                     body,
                 )
             # Check the actual gh upload operands, not the much larger signing directory.

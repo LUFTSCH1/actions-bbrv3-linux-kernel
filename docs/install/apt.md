@@ -4,9 +4,9 @@
 
 适用于 amd64 和 arm64，使用 GRUB 2 和 initramfs-tools。首次安装前从发行版内核启动，确认独立的 `/boot` 已挂载、Secure Boot 已关闭、控制台能选择备用内核。[检查驱动与空间](#系统要求)
 
-首次安装要求 [DKMS 登记为空](drivers.md#如何核对自己的机器)。如果已经遇到 `DKMS detected`，先[检查安装状态](recovery.md#首次安装时提示-dkms-detected)。
+首次安装要求 [DKMS 登记为空](../reference/drivers.md#如何核对自己的机器)。如果已经遇到 `DKMS detected`，先[检查安装状态](recovery.md#首次安装时提示-dkms-detected)。
 
-以 root 身份执行以下命令。提示输入 `archive.asc SHA-256` 时，粘贴[公钥页](https://luftsch1.github.io/linux-kernel-bbrv3-server/#signing-keys)上 `archive.asc` 的 **文件 SHA-256**（64 位十六进制）。[首次信任](signing.md#首次信任)
+以 root 身份执行以下命令。提示输入 `archive.asc SHA-256` 时，粘贴[公钥页](https://luftsch1.github.io/linux-kernel-bbrv3-server/#signing-keys)上 `archive.asc` 的 **文件 SHA-256**（64 位十六进制）。[首次信任](verify.md#首次信任)
 
 ```sh
 (
@@ -77,13 +77,13 @@ apt-get upgrade --with-new-pkgs
 
 ## 其他安装方式
 
-- 需要自动检查启动环境时，可用 [Release 安装器](signing.md#使用-release-安装器)。
+- 需要自动检查启动环境时，可用 [Release 安装器](verify.md#使用-release-安装器)。
 - 计算节点可选装 [NVIDIA](nvidia.md) 或 [AMD](amdgpu.md) 驱动。
-- 无法访问软件源时，从 [Release](https://github.com/LUFTSCH1/linux-kernel-bbrv3-server/releases/latest) 下载同一架构的 DEB 基础包并[验签](signing.md#验证下载)。
+- 无法访问软件源时，从 [Release](https://github.com/LUFTSCH1/linux-kernel-bbrv3-server/releases/latest) 下载同一架构的 DEB 基础包并[验签](verify.md#验证下载)。
 
 ## 系统要求
 
-支持 KVM 和[硬件匹配的独立服务器](kernel.md#独立服务器)，根文件系统可用 ext4、XFS 或 Btrfs。核对[模块与驱动](drivers.md)，根分区至少留出 160 MiB，`/boot` 至少留出 64 MiB。按现有 initramfs 大小增加余量。[测试的发行版](release.md#软件源测试范围)
+支持 KVM 和[硬件匹配的独立服务器](../reference/kernel.md#独立服务器)，根文件系统可用 ext4、XFS 或 Btrfs。核对[模块与驱动](../reference/drivers.md)，根分区至少留出 160 MiB，`/boot` 至少留出 64 MiB。按现有 initramfs 大小增加余量。[测试的发行版](../maintainers/release.md#软件源测试范围)
 
 Debian 和 Ubuntu 都使用本项目的 `stable/main`。[deb822](https://manpages.debian.org/trixie/apt/sources.list.5.en.html#DEB822-STYLE_FORMAT) 中的 [`Signed-By`](https://manpages.debian.org/trixie/apt/apt-secure.8.en.html#USER_CONFIGURATION) 将公钥限定在这个源。运行 `apt-cache policy luft-linux-bbrv3-server` 可核对候选版本与来源。[`--error-on=any` 和 `--no-remove`](https://manpages.debian.org/trixie/apt/apt-get.8.en.html#OPTIONS) 分别在索引更新失败和安装需要移除其他包时中止操作。
 
@@ -105,4 +105,4 @@ Debian 和 Ubuntu 都使用本项目的 `stable/main`。[deb822](https://manpage
 
 跟踪包的 `/etc/kernel/postinst.d/kvmnet` 由 dpkg 作为配置文件管理。本地改过此文件的系统升级时可能需要确认差异。镜像、驱动和跟踪包的来源与变更记录位于各自的 `/usr/share/doc/包名/` 目录。
 
-[网络设置](kernel.md) · [启动失败或卸载](recovery.md) · [维护自己的仓库](release.md) · [首页](../README.md)
+[网络设置](../reference/kernel.md) · [启动失败或卸载](recovery.md) · [维护自己的仓库](../maintainers/release.md) · [首页](../../README.md)

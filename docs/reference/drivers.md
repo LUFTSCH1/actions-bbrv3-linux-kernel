@@ -6,9 +6,9 @@
 
 | 使用场景 | 适用范围 |
 | --- | --- |
-| 小内存 Alpine KVM | [APK](apk.md)，最多 8 个逻辑 CPU。保留 VirtIO、容器和网络转发功能，压缩模块，精简物理网卡驱动，省去硬件 RAID、RDMA 和显卡计算栈 |
-| Debian、Ubuntu、Fedora、Rocky Linux 的 KVM 或无头独服 | [DEB](apt.md) 和 [RPM](dnf.md)，最多 64 个逻辑 CPU。额外覆盖常见服务器网卡、存储控制器、NUMA 和崩溃转储 |
-| GPU 计算节点 | DEB 或 RPM 另装 [NVIDIA](nvidia.md) 或 [AMD](amdgpu.md) 模块。虚拟机需要设备透传，实卡还需匹配的固件与用户态运行库 |
+| 小内存 Alpine KVM | [APK](../install/apk.md)，最多 8 个逻辑 CPU。保留 VirtIO、容器和网络转发功能，压缩模块，精简物理网卡驱动，省去硬件 RAID、RDMA 和显卡计算栈 |
+| Debian、Ubuntu、Fedora、Rocky Linux 的 KVM 或无头独服 | [DEB](../install/apt.md) 和 [RPM](../install/dnf.md)，最多 64 个逻辑 CPU。额外覆盖常见服务器网卡、存储控制器、NUMA 和崩溃转储 |
+| GPU 计算节点 | DEB 或 RPM 另装 [NVIDIA](../install/nvidia.md) 或 [AMD](../install/amdgpu.md) 模块。虚拟机需要设备透传，实卡还需匹配的固件与用户态运行库 |
 
 **内置**对应 `CONFIG_…=y`，启动时即可使用。**模块**对应 `=m`，文件随基础包安装，由系统按需加载。**选装**需安装同一内核版本的额外包。**—** 表示该配置不提供。
 
@@ -86,7 +86,7 @@ GPU 模块不随普通安装下载。KFD 编入 `amdgpu.ko`。仅安装 NVIDIA �
 
 项目不提供[外部模块构建目录](https://docs.kernel.org/kbuild/modules.html#how-to-build-external-modules)。首次安装要求 [`dkms status`](https://manpages.debian.org/trixie/dkms/dkms.8.en.html#ACTIONS) 没有输出，且 `/var/lib/dkms` 中没有 `dkms.conf`。仅安装 DKMS 工具且没有登记模块时，可以继续。
 
-- `DKMS detected` 表示发现登记记录。即使模块尚未加载或只为原厂内核编译，也要先确认其用途。仍需这些模块时保留发行版内核。[处理 APT 首次安装中断](recovery.md#首次安装时提示-dkms-detected)
+- `DKMS detected` 表示发现登记记录。即使模块尚未加载或只为原厂内核编译，也要先确认其用途。仍需这些模块时保留发行版内核。[处理 APT 首次安装中断](../install/recovery.md#首次安装时提示-dkms-detected)
 - `Cannot inspect DKMS` 表示查询失败。检查 `dkms status` 的报错和 `/var/lib/dkms` 的访问权限。
 
 **安装后、重启前**，读取目标内核的 ABI。`uname -r` 此时仍指向正在运行的内核。以下示例核对磁盘、网卡和加密支持。
@@ -119,6 +119,6 @@ modprobe -S "$abi" --show-depends dm_crypt
 | RPM | `lsinitrd "/boot/initramfs-$abi.img"` |
 | APK，默认 gzip 压缩 | `gzip -dc /boot/initramfs-kvmnet \| cpio -it` |
 
-Alpine 若更改过 `mkinitfs` 压缩方式，请使用相应的解压命令。缺少启动必需项时，重启前[恢复原厂默认启动项](recovery.md)。
+Alpine 若更改过 `mkinitfs` 压缩方式，请使用相应的解压命令。缺少启动必需项时，重启前[恢复原厂默认启动项](../install/recovery.md)。
 
-[配置依据与实测范围](kernel.md) · [恢复与卸载](recovery.md) · [首页](../README.md)
+[配置依据与实测范围](kernel.md) · [恢复与卸载](../install/recovery.md) · [首页](../../README.md)
