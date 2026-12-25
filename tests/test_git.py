@@ -13,7 +13,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 
 from ci import release
-from ci.downloads import PAYLOADS, PUBLIC_KEYS, SIGNATURES, VERIFICATION
+from ci.downloads import PAYLOADS, PUBLIC_KEYS, SIGNATURES, VERIFICATION, upload_paths
 from ci.models import Checkout, Plan
 from ci.naming import ARCHES, FORMATS, package_files
 from ci.plan import PreviousRelease, checkout, google_refs, last_release, plan, recipe
@@ -200,6 +200,52 @@ class GitFormats(unittest.TestCase):
                 read.return_value = ref
                 with self.assertRaisesRegex(ValueError, "branch moved"):
                     release.check_deployment()
+
+    # A missing report input must stop both uploads. Check the actual sibling paths
+    # and output delimiters independently of the code that builds the file sets.
+    # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#multiline-strings
+    def test_exact_artifact_paths(self) -> None:
+        inputs = plan("7.3.10", {"v3": "e" * 40}, "recipe", None, 100)
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            shared = {*VERIFICATION, "LICENSE", "install.sh"}
+            trial = (
+                shared
+                | {"project-source.tar.gz"}
+                | {
+                    f"{fmt}-{arch}-{name}"
+                    for fmt in FORMATS
+                    for arch in ARCHES
+                    for name in ("kernel.config", "modules.txt")
+                }
+            )
+            publisher = (
+                shared
+                | {"source.tar"}
+                | {
+                    name
+                    for fmt in FORMATS
+                    for arch in ARCHES
+                    for name in package_files(inputs, fmt, arch).values()
+                }
+            )
+            assets = Path("assets")
+            assets.mkdir()
+            output = Path("step-output")
+            for name in (trial | publisher) - {"project-source.tar.gz"}:
+                (assets / name).touch()
+            with self.assertRaisesRegex(ValueError, "project-source"):
+                upload_paths(inputs, output)
+            self.assertFalse(output.exists())
+            (assets / "project-source.tar.gz").touch()
+            (assets / "unrelated.log").touch()
+            upload_paths(inputs, output)
+            paths = output.read_text().splitlines()
+            for key, expected_files in (("trial", trial), ("publisher", publisher)):
+                self.assertEqual(paths.pop(0), f"{key}<<END_PATHS")
+                end = paths.index("END_PATHS")
+                self.assertCountEqual(paths[:end], [f"assets/{name}" for name in expected_files])
+                paths = paths[end + 1 :]
+            self.assertFalse(paths)
 
     # Check that release creation targets the complete project ID and that the saved release
     # marker can be read back.

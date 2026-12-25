@@ -11,13 +11,17 @@ from urllib.error import HTTPError
 from urllib.parse import quote
 
 from ci.downloads import (
+    EVIDENCE,
     PAYLOADS,
     PUBLIC_KEYS,
+    PUBLISHER_FILES,
     SIGNATURES,
     VERIFICATION,
     bundle,
     key_fields,
+    package_downloads,
     signed_names,
+    upload_paths,
 )
 from ci.metadata import read_json
 from ci.models import BuildPlan, Checkout, ReleaseManifest
@@ -27,7 +31,6 @@ from ci.naming import (
     download_name,
     homepage,
     package_arch,
-    package_files,
     package_names,
 )
 from ci.plan import PreviousRelease, checkout, last_release, version_key
@@ -44,19 +47,11 @@ def release_assets(directory: Path, output: Path, plan: ReleaseManifest) -> list
     # and inventory. Require both even though they travel inside the source download.
     # https://docs.kernel.org/kbuild/kbuild.html#modules-builtin
     # https://github.com/torvalds/linux/blob/v7.4/LICENSES/preferred/GPL-2.0#L153-L189
-    for fmt in FORMATS:
-        for arch in ARCHES:
-            prefix: str = f"{fmt}-{arch}"
-            if not {f"{prefix}-modules.txt", f"{prefix}-kernel.config"} <= names:
-                raise ValueError(f"Missing release attachments for {prefix}")
-    packages: list[str] = [
-        name
-        for fmt in FORMATS
-        for arch in ARCHES
-        for name in package_files(plan, fmt, arch).values()
-    ]
-    payloads: list[str] = [*PAYLOADS, *packages]
-    required: set[str] = {*payloads, *VERIFICATION, "LICENSE"}
+    if missing := set(EVIDENCE) - names:
+        raise ValueError(f"Missing release attachments: {sorted(missing)}")
+    packages = package_downloads(plan)
+    payloads = [*PAYLOADS, *packages]
+    required = {*PUBLISHER_FILES, *packages}
     paths: list[Path] = list(directory.iterdir())
     complete: set[str] = names.union(SIGNATURES)
     # Full offline verification follows every signed package name. Reject even a signed
@@ -197,7 +192,7 @@ def check_deployment() -> None:
 # branch can advance while the build runs.
 # https://git-scm.com/docs/git-rev-parse.html#SPECIFYING_REVISIONS
 # https://cli.github.com/manual/gh_release_create#options
-def main(*, preview: bool = False) -> None:
+def main(*, preview: bool = False, output: Path | None = None) -> None:
     files: Path = Path("assets")
     plan: ReleaseManifest = json.loads((files / "manifest.json").read_text())
     project: Checkout = checkout()
@@ -214,6 +209,10 @@ def main(*, preview: bool = False) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         paths: list[Path] = release_assets(files, Path(tmp), plan)
         if preview:
+            # Emit the exact upload inputs only after verifying the signed file set.
+            # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#setting-an-output-parameter
+            if output is not None:
+                upload_paths(plan, output)
             print("**发布预览**\n")
             print(notes, end="")
             return
@@ -250,4 +249,5 @@ if __name__ == "__main__":
     if args.check_deployment:
         check_deployment()
     else:
-        main(preview=args.preview)
+        output = os.environ.get("GITHUB_OUTPUT") if args.preview else None
+        main(preview=args.preview, output=Path(output) if output else None)

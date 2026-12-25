@@ -8,6 +8,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from ci.downloads import SITE_FILES
 from ci.models import ReleaseManifest
 from ci.source import digest
 
@@ -32,15 +33,7 @@ def published_files(assets: Path) -> dict[str, str]:
     expected: dict[str, str] = dict(plan["repository_sha256"])
     for name, pin in plan["keys"].items():
         expected[f"keys/{name}"] = pin
-    for name in (
-        "manifest.json",
-        "manifest.json.asc",
-        "LICENSE",
-        "install.sh",
-        "SHA256SUMS",
-        "SHA256SUMS.asc",
-        "SHA256SUMS.mldsa",
-    ):
+    for name in SITE_FILES:
         expected[name] = digest(assets / name)
     for build in plan["builds"]:
         for path, name in build["packages"].items():

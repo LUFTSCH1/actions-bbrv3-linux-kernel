@@ -14,7 +14,7 @@ from pathlib import Path
 from string import Template
 from typing import Final
 
-from ci.downloads import PUBLIC_KEYS, bundle, key_fields
+from ci.downloads import EVIDENCE, PUBLIC_KEYS, SITE_FILES, bundle, key_fields
 from ci.licenses import PROJECT
 from ci.models import (
     Arch,
@@ -31,7 +31,6 @@ from ci.models import (
 )
 from ci.naming import (
     ARCHES,
-    FORMATS,
     NVIDIA_VERSION,
     PROJECT_NAME,
     homepage,
@@ -210,12 +209,7 @@ def source_files(plan: SourceManifest) -> list[Path]:
         ASSETS / "bbr.patch",
         ASSETS / NVIDIA_SOURCE,
         ASSETS / NVIDIA_PATCH.name,
-        *(
-            ASSETS / f"{fmt}-{arch}-{part}"
-            for fmt in FORMATS
-            for arch in ARCHES
-            for part in ("kernel.config", "modules.txt")
-        ),
+        *(ASSETS / name for name in EVIDENCE),
     ]
 
 
@@ -646,15 +640,7 @@ def publish_files(plan: RepositoryManifest, identity: SigningIdentity, pq: Path)
     sources["source/LICENSE"] = ASSETS / "LICENSE"
     bundle(ASSETS / "source.tar", sources, plan["serial"])
     sign_checksums(ASSETS, key, pq)
-    for name in (
-        "manifest.json",
-        "manifest.json.asc",
-        "install.sh",
-        "LICENSE",
-        "SHA256SUMS",
-        "SHA256SUMS.asc",
-        "SHA256SUMS.mldsa",
-    ):
+    for name in SITE_FILES:
         shutil.copyfile(ASSETS / name, SITE / name)
     # Leave space below the Pages limit for publishing overhead. The 950 MB threshold includes
     # source downloads.

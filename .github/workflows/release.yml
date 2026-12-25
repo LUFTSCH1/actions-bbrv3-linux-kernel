@@ -271,7 +271,12 @@ jobs:
       # Preview the same Markdown on trial and production runs. A missing field must stop
       # publication before uploading a Pages artifact.
       # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#adding-a-job-summary
+      # Use exact paths checked by the signer for both uploads. The upload action
+      # only diagnoses an empty result, so a glob cannot enforce the full inventory.
+      # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#setting-an-output-parameter
+      # https://github.com/actions/upload-artifact/blob/cf430e030ddbb5b0abf93d22962f4752f3646cd9/README.md#L213-L226
       - name: Preview the release notes
+        id: preview
         run: python3 -m ci.release --preview >> "$GITHUB_STEP_SUMMARY"
       # Require native clients to accept the signed indexes before staging anything for Pages.
       # https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages#linking-separate-build-and-deploy-jobs
@@ -285,17 +290,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: trial-report
-          path: |
-            assets/LICENSE
-            assets/install.sh
-            assets/*-modules.txt
-            assets/*-kernel.config
-            assets/project-source.tar.gz
-            assets/manifest.json*
-            assets/SHA256SUMS*
-            assets/archive.asc
-            assets/kvmnet.ec.pub
-            assets/kvmnet.mldsa.pub
+          path: ${{ steps.preview.outputs.trial }}
           if-no-files-found: error
           retention-days: 1
       # Only a manual trial may opt into the full test repository. Publishing uses a distinct
@@ -323,21 +318,7 @@ jobs:
         if: needs.plan.outputs.publish == 'true'
         with:
           name: release-assets
-          path: |
-            assets/install.sh
-            assets/*.deb
-            assets/*.rpm
-            assets/*.apk
-            assets/source.tar
-            assets/LICENSE
-            assets/manifest.json
-            assets/manifest.json.asc
-            assets/archive.asc
-            assets/kvmnet.ec.pub
-            assets/kvmnet.mldsa.pub
-            assets/SHA256SUMS
-            assets/SHA256SUMS.asc
-            assets/SHA256SUMS.mldsa
+          path: ${{ steps.preview.outputs.publisher }}
           compression-level: 0
           retention-days: 1
           if-no-files-found: error
