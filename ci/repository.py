@@ -20,7 +20,6 @@ from ci.models import (
     Arch,
     BuildResult,
     Checkout,
-    NetworkSizes,
     PackagedBuild,
     PackageFormat,
     ReleaseManifest,
@@ -31,7 +30,6 @@ from ci.models import (
 )
 from ci.naming import (
     ARCHES,
-    NVIDIA_VERSION,
     PROJECT_NAME,
     homepage,
     kernel_abi,
@@ -41,7 +39,6 @@ from ci.naming import (
 from ci.package import ALPINE
 from ci.plan import checkout
 from ci.source import (
-    NVIDIA_COMMIT,
     NVIDIA_PATCH,
     NVIDIA_SOURCE,
     SIGNERS,
@@ -50,7 +47,7 @@ from ci.source import (
     nvidia_archive,
     source_hashes,
 )
-from ci.validation import boot_samples, check_config, check_kernel_sizes, network_text_delta
+from ci.validation import boot_samples, check_build_result, check_config
 
 SITE: Final[Path] = Path("site")
 ASSETS: Final[Path] = Path("assets")
@@ -87,13 +84,82 @@ def package_folders(arch: Arch) -> dict[PackageFormat, str]:
     return {"deb": f"apt/pool/{ARCHES[arch]}", "rpm": f"rpm/{arch}", "apk": f"apk/{arch}"}
 
 
+# json.loads otherwise keeps only the last occurrence of a name. Inspect every object, including
+# nested measurements, while all supplied fields are still visible.
+# https://docs.python.org/3.11/library/json.html#repeated-names-within-an-object
+# https://docs.python.org/3.11/library/json.html#json.load
+def evidence_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate field in signing evidence")
+    return result
+
+
+# Each matrix cell has an independently derived ABI, archive set and target directory. Verify
+# against the plan and the original boot logs before staging that cell.
+# https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idstrategymatrix
+def collect_build(
+    plan: SourceManifest, arch: Arch, fmt: PackageFormat, folder: str
+) -> PackagedBuild:
+    label: str = f"{fmt}-{arch}"
+    src: Path = Path("out") / label
+    result: BuildResult = json.loads(
+        (src / "result.json").read_text(), object_pairs_hook=evidence_object
+    )
+    files: dict[str, str] = package_files(plan, fmt, arch)
+    abi = kernel_abi(plan, fmt)
+    samples: dict[str, dict[str, int]] = boot_samples(src, arch, fmt, abi, plan["bbr"]["name"])
+    config: Path = src / "kernel.config"
+    toolchain: Toolchain = check_config(
+        config.read_text(),
+        arch,
+        fmt,
+        plan["bbr"],
+        plan["llvm"],
+        sources=result["toolchain"].get("network_cflags"),
+    )
+    if (
+        {p.name for p in src.glob(f"*.{fmt}")} != set(files)
+        or not (src / "modules.txt").is_file()
+        or result["modules_sha256"] != digest(src / "modules.txt")
+        or result["unsigned_sha256"] != {name: digest(src / name) for name in files}
+        or result["identity"] != plan["identity"]
+        or result.get("source_sha256") != plan["source_sha256"]
+        or result["arch"] != arch
+        or result["format"] != fmt
+        or result["abi"] != abi
+        or result.get("toolchain") != toolchain
+        or result.get("boot_memory_kib") != samples["max"]
+        or result.get("qemu64_memory_kib") != samples.get("qemu64")
+    ):
+        raise ValueError(f"Incomplete or inconsistent artifact: {label}")
+    check_build_result(result)
+    # Copy only plan-derived package and evidence paths. An unrelated file in a downloaded
+    # artifact has no place in the signed repository.
+    # https://docs.python.org/3.11/library/pathlib.html#pathlib.Path.is_file
+    dest: Path = SITE / folder
+    dest.mkdir(parents=True)
+    for name in files:
+        shutil.copyfile(src / name, dest / name)
+    packages: dict[str, str] = {f"{folder}/{name}": asset for name, asset in files.items()}
+    # Boot checks above consume the original logs. Only CI needs those diagnostics.
+    # https://docs.github.com/en/actions/concepts/workflows-and-actions/workflow-artifacts
+    for name in ("kernel.config", "modules.txt"):
+        shutil.copyfile(src / name, ASSETS / f"{label}-{name}")
+    return {**result, "packages": packages}
+
+
 # Treat downloaded artifacts as inputs. Bind their claims to the planner output and independently
 # recheck source identities before any key import.
 # https://github.com/actions/download-artifact/blob/9000827ccba6bdab643e8b6fd33ac0654aef8333/README.md#L73-L78
 # https://docs.github.com/en/actions/reference/security/secure-use#using-third-party-actions
 def collect() -> RepositoryManifest:
     source: Path = Path("out/source")
-    plan: SourceManifest = json.loads((source / "manifest.json").read_text())
+    plan: SourceManifest = json.loads(
+        (source / "manifest.json").read_text(), object_pairs_hook=evidence_object
+    )
+    if plan.keys() != SourceManifest.__annotations__.keys():
+        raise ValueError("Unexpected source manifest fields")
     if "EXPECTED_PLAN" in os.environ:
         expected: dict[str, object] = json.loads(os.environ["EXPECTED_PLAN"])
         if any(plan.get(key) != value for key, value in expected.items()):
@@ -120,80 +186,11 @@ def collect() -> RepositoryManifest:
     # the logs and config, including the CPU fallback where required.
     # https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/run-job-variations#handling-failures
     # https://docs.python.org/3.11/library/json.html#json.loads
-    results: list[PackagedBuild] = []
-    for arch in ARCHES:
-        for fmt, folder in package_folders(arch).items():
-            label: str = f"{fmt}-{arch}"
-            src: Path = Path("out") / label
-            result: BuildResult = json.loads((src / "result.json").read_text())
-            check_kernel_sizes(result)
-            files: dict[str, str] = package_files(plan, fmt, arch)
-            abi = kernel_abi(plan, fmt)
-            samples: dict[str, dict[str, int]] = boot_samples(
-                src, arch, fmt, abi, plan["bbr"]["name"]
-            )
-            config: Path = src / "kernel.config"
-            toolchain: Toolchain = check_config(
-                config.read_text(),
-                arch,
-                fmt,
-                plan["bbr"],
-                plan["llvm"],
-                sources=result["toolchain"].get("network_cflags"),
-            )
-            if (
-                {p.name for p in src.glob(f"*.{fmt}")} != set(files)
-                or not (src / "modules.txt").is_file()
-                or result["modules_sha256"] != digest(src / "modules.txt")
-                or result["unsigned_sha256"] != {name: digest(src / name) for name in files}
-                or result["identity"] != plan["identity"]
-                or result.get("source_sha256") != plan["source_sha256"]
-                or result["arch"] != arch
-                or result["format"] != fmt
-                or result["abi"] != abi
-                or result.get("toolchain") != toolchain
-                or result.get("boot_memory_kib") != samples["max"]
-                or result.get("qemu64_memory_kib") != samples.get("qemu64")
-                or result["ram_mib"] != (192 if fmt == "apk" else 512)
-            ):
-                raise ValueError(f"Incomplete or inconsistent artifact: {label}")
-            # The Alpine size comparison depends on a different optimization flag. Keep that
-            # evidence separate from driver checks on regular builds.
-            # https://docs.kernel.org/kbuild/kbuild.html#kcflags
-            if fmt == "apk":
-                if "nvidia" in result or "amdgpu" in result:
-                    raise ValueError("Unexpected GPU driver in Alpine build")
-                sizes: NetworkSizes | None = result.get("network_text_bytes")
-                if sizes is None or sizes["delta"] != network_text_delta(
-                    sizes["-Os"], sizes["-O2"], toolchain["network_cflags"]
-                ):
-                    raise ValueError("Inconsistent network code size comparison")
-            elif (
-                "nvidia" not in result
-                or result["nvidia"]["version"] != NVIDIA_VERSION
-                or result["nvidia"]["commit"] != NVIDIA_COMMIT
-                or result["nvidia"]["payload_bytes"] <= 0
-            ):
-                raise ValueError(f"Missing or inconsistent NVIDIA build: {label}")
-            elif (
-                "amdgpu" not in result
-                or result["amdgpu"]["module_count"] < 2
-                or not 0 < result["amdgpu"]["shared_drm_bytes"] < result["amdgpu"]["payload_bytes"]
-            ):
-                raise ValueError(f"Missing or inconsistent AMDGPU build: {label}")
-            # Copy only plan-derived package and evidence paths. An unrelated file in a downloaded
-            # artifact has no place in the signed repository.
-            # https://docs.python.org/3.11/library/pathlib.html#pathlib.Path.is_file
-            dest: Path = SITE / folder
-            dest.mkdir(parents=True)
-            for name in files:
-                shutil.copyfile(src / name, dest / name)
-            packages: dict[str, str] = {f"{folder}/{name}": asset for name, asset in files.items()}
-            # Boot checks above consume the original logs. Only CI needs those diagnostics.
-            # https://docs.github.com/en/actions/concepts/workflows-and-actions/workflow-artifacts
-            for name in ("kernel.config", "modules.txt"):
-                shutil.copyfile(src / name, ASSETS / f"{label}-{name}")
-            results.append({**result, "packages": packages})
+    results = [
+        collect_build(plan, arch, fmt, folder)
+        for arch in ARCHES
+        for fmt, folder in package_folders(arch).items()
+    ]
     return {**plan, "builds": results}
 
 

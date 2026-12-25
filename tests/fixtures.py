@@ -10,7 +10,7 @@ from ci.models import BBR, LLVM, Arch, BuildPlan, BuildResult, PackageFormat, So
 from ci.naming import NVIDIA_VERSION, PROJECT_NAME, build_user, kernel_abi
 from ci.plan import plan
 from ci.source import NVIDIA_COMMIT, SIGNERS
-from ci.validation import check_config
+from ci.validation import BOOT_RAM_MIB, check_config
 
 # Keep a synthetic release plan and source evidence with the expected normalized Linux
 # registration. No fixture should query a live release endpoint.
@@ -152,7 +152,7 @@ def build_result(arch: Arch, fmt: PackageFormat) -> BuildResult:
         "modules_sha256": hashlib.sha256(b"image\tkernel/test.ko\n").hexdigest(),
         "toolchain": check_config(config, arch, fmt, BBR3, LLVM_PIN),
         "boot_memory_kib": MEMORY,
-        "ram_mib": 192 if fmt == "apk" else 512,
+        "ram_mib": BOOT_RAM_MIB[fmt],
         "sections_bytes": {".text": 128, ".rodata": 16, ".BTF": 64, ".data": 32, ".bss": 8},
         "payload_bytes": 512,
         "image_bytes": 256,

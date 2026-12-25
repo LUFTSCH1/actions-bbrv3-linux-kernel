@@ -183,6 +183,80 @@ class SigningGate(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Invalid kernel sizes"):
                     repository.collect()
 
+    # A report copied from a larger guest can agree with the log and still exceed QEMU -m.
+    # https://www.qemu.org/docs/master/system/invocation.html#hxtool-0
+    # https://man7.org/linux/man-pages/man5/proc_meminfo.5.html#DESCRIPTION
+    def test_signer_limits_usable_memory_on_both_cpu_models(self) -> None:
+        for label, filename, field, limit in (
+            ("apk-aarch64", "boot.log", "boot_memory_kib", 192),
+            ("deb-x86_64", "boot-qemu64.log", "qemu64_memory_kib", 512),
+        ):
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+                self.create_fixture()
+                root = Path("out") / label
+                path = root / "result.json"
+                data = json.loads(path.read_text())
+                total = limit * 1024 + 1
+                data[field]["MemTotal"] = total
+                path.write_text(json.dumps(data))
+                log = root / filename
+                log.write_text(log.read_text().replace(str(MEMORY["MemTotal"]), str(total)))
+                with self.assertRaisesRegex(ValueError, "guest RAM"):
+                    repository.collect()
+
+    # Python equality treats True and 1, or 2.0 and 2, as interchangeable. Artifact dimensions
+    # and optional fields must match the native format and CPU, including absent fields.
+    # https://docs.python.org/3.11/library/stdtypes.html#numeric-types-int-float-complex
+    # https://docs.python.org/3.11/library/typing.html#typing.NotRequired
+    def test_signer_rejects_inconsistent_report_fields(self) -> None:
+        for field, subfield, value in (
+            ("ram_mib", None, 512.0),
+            ("qemu64_memory_kib", None, None),
+            ("network_text_bytes", None, {}),
+            ("nvidia", "payload_bytes", True),
+            ("amdgpu", "unknown", 42),
+            ("amdgpu", "module_count", 2.5),
+            ("amdgpu", "shared_drm_bytes", True),
+            ("boot_memory_kib", "Slab", float(MEMORY["Slab"])),
+            ("packages", None, {}),
+        ):
+            with (
+                self.subTest(field=field, key=subfield),
+                tempfile.TemporaryDirectory() as tmp,
+                chdir(tmp),
+            ):
+                self.create_fixture()
+                path = Path("out/deb-aarch64/result.json")
+                data = json.loads(path.read_text())
+                if subfield is None:
+                    data[field] = value
+                else:
+                    data[field][subfield] = value
+                path.write_text(json.dumps(data))
+                with self.assertRaises(ValueError):
+                    repository.collect()
+
+    # A builder is not a publisher. Do not propagate fields that belong to a later stage.
+    # https://docs.python.org/3.11/library/typing.html#typing.TypedDict
+    def test_source_cannot_supply_release_fields(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            self.create_fixture()
+            path = Path("out/source/manifest.json")
+            path.write_text(json.dumps({**SOURCE, "builds": []}))
+            with self.assertRaisesRegex(ValueError, "manifest fields"):
+                repository.collect()
+
+    # Reject duplicate keys before a parser silently picks a winner, even in nested objects.
+    # https://docs.python.org/3.11/library/json.html#repeated-names-within-an-object
+    def test_reject_duplicate_evidence(self) -> None:
+        for name, key in (("source/manifest.json", "version"), ("deb-x86_64/result.json", "Slab")):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+                self.create_fixture()
+                path = Path("out") / name
+                path.write_text(path.read_text().replace(f'"{key}":', f'"{key}": 0, "{key}":', 1))
+                with self.assertRaisesRegex(ValueError, "Duplicate"):
+                    repository.collect()
+
     # Validate identities against the planned job as well as the full success path across both
     # architectures.
     # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idoutputs

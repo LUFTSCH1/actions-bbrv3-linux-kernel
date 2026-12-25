@@ -30,10 +30,11 @@ from ci.naming import FORMATS, PROJECT_NAME, build_user, kernel_abi, native_arch
 from ci.package import ALPINE, package
 from ci.source import algorithm, digest, linux_archive, source_hashes
 from ci.validation import (
+    BOOT_RAM_MIB,
     KERNEL_SECTIONS,
     boot_samples,
+    check_build_result,
     check_config,
-    check_kernel_sizes,
     network_cflags,
     network_text_delta,
 )
@@ -471,10 +472,9 @@ def main() -> None:
         if (tree / ".config").is_file():
             shutil.copyfile(tree / ".config", dest / "kernel.config")
     abi: str = kernel_abi(plan, fmt)
-    # 192 MiB for Alpine and 512 MiB for DEB/RPM are our boot-test budgets. Require guest evidence
-    # before packaging.
+    # Require evidence for the same fixed guest memory budget we report before packaging.
     # https://www.qemu.org/docs/master/system/invocation.html#hxtool-0
-    ram: int = 192 if fmt == "apk" else 512
+    ram: int = BOOT_RAM_MIB[fmt]
     subprocess.run(
         [
             "sh",
@@ -526,7 +526,6 @@ def main() -> None:
         "payload_bytes": size,
         "image_bytes": image.stat().st_size,
     }
-    check_kernel_sizes(result)
     if comparison:
         result["network_text_bytes"] = comparison
     if driver:
@@ -535,6 +534,7 @@ def main() -> None:
         result["amdgpu"] = amd
     if "qemu64" in samples:
         result["qemu64_memory_kib"] = samples["qemu64"]
+    check_build_result(result)
     (dest / "result.json").write_text(json.dumps(result, indent=2) + "\n")
     print(result)
 

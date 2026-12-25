@@ -8,8 +8,25 @@ from typing import Final
 from ci.kconfig import config_values, feature_problems
 from ci.llvm import matches_revision
 from ci.llvm import validate as validate_llvm
-from ci.models import BBR, LLVM, Arch, BuildResult, PackageFormat, Toolchain
-from ci.naming import PROJECT_NAME, build_user
+from ci.models import (
+    BBR,
+    LLVM,
+    AmdgpuModules,
+    Arch,
+    BuildResult,
+    NetworkSizes,
+    NvidiaModules,
+    PackageFormat,
+    Toolchain,
+)
+from ci.naming import NVIDIA_VERSION, PROJECT_NAME, build_user
+from ci.source import NVIDIA_COMMIT
+
+# QEMU -m sets the initial MiB with no hotplug. Keep the project's boot budgets in one place
+# for the command, the report and the independent check of the serial console.
+# https://www.qemu.org/docs/master/system/invocation.html#hxtool-0
+BOOT_RAM_MIB: Final[dict[PackageFormat, int]] = {"apk": 192, "deb": 512, "rpm": 512}
+
 
 # This project targets a short list of networking translation units to bound text growth. No
 # per-file override may change Kbuild's ISA choice.
@@ -71,6 +88,12 @@ def network_cflags(
     return flags
 
 
+# Only literal integers represent byte and module counts. JSON true compares equal to 1.
+# https://docs.python.org/3.11/library/stdtypes.html#numeric-types-int-float-complex
+def positive_counts(*values: int) -> bool:
+    return all(type(n) is int and n > 0 for n in values)
+
+
 # Require identical source coverage and positive native text sizes. Store signed byte deltas so
 # shrinkage stays visible.
 # https://llvm.org/docs/CommandGuide/llvm-size.html#options
@@ -78,9 +101,7 @@ def network_text_delta(
     baseline: Mapping[str, int], optimized: Mapping[str, int], sources: Mapping[str, str]
 ) -> int:
     for level, sizes in (("-Os", baseline), ("-O2", optimized)):
-        if sizes.keys() != sources.keys() or any(
-            type(n) is not int or n <= 0 for n in sizes.values()
-        ):
+        if sizes.keys() != sources.keys() or not positive_counts(*sizes.values()):
             raise ValueError(f"Invalid {level} network object sizes")
     return sum(optimized.values()) - sum(baseline.values())
 
@@ -144,10 +165,79 @@ def check_kernel_sizes(result: BuildResult) -> None:
     image, payload = result["image_bytes"], result["payload_bytes"]
     if (
         sections.keys() != KERNEL_SECTIONS
-        or any(type(n) is not int or n <= 0 for n in (*sections.values(), image, payload))
+        or not positive_counts(*sections.values(), image, payload)
         or image >= payload
     ):
         raise ValueError(f"Invalid kernel sizes for {result['format']}-{result['arch']}")
+
+
+# A build job produces the same typed measurements that the signer will accept. Compare the
+# optional records to the target here, before any repository or signing fields are added.
+# https://docs.python.org/3.11/library/typing.html#typing.NotRequired
+# https://docs.python.org/3.11/library/typing.html#typing.TypedDict
+def check_build_result(result: BuildResult) -> None:
+    check_kernel_sizes(result)
+    fmt = result["format"]
+    label = f"{fmt}-{result['arch']}"
+    fallback = result.get("qemu64_memory_kib")
+    if (
+        result.keys() - BuildResult.__annotations__.keys()
+        or type(result["ram_mib"]) is not int
+        or result["ram_mib"] != BOOT_RAM_MIB[fmt]
+        or ("qemu64_memory_kib" in result) != (result["arch"] == "x86_64")
+        or ("qemu64_memory_kib" in result and fallback is None)
+        or any(type(n) is not int for n in result["boot_memory_kib"].values())
+        or (fallback is not None and any(type(n) is not int for n in fallback.values()))
+    ):
+        raise ValueError(f"Incomplete or inconsistent artifact: {label}")
+
+    if fmt == "apk":
+        check_alpine_sizes(result)
+    else:
+        check_driver_sizes(result, label)
+
+
+# Alpine records both compiler variants and excludes compute drivers. Recompute the signed
+# difference even when both sets of object sizes are individually valid.
+# https://docs.kernel.org/kbuild/kbuild.html#kcflags
+def check_alpine_sizes(result: BuildResult) -> None:
+    if "nvidia" in result or "amdgpu" in result:
+        raise ValueError("Unexpected GPU driver in Alpine build")
+    sizes = result.get("network_text_bytes")
+    flags = result["toolchain"]["network_cflags"]
+    if (
+        not sizes
+        or sizes.keys() != NetworkSizes.__annotations__.keys()
+        or type(sizes["delta"]) is not int
+        or sizes["delta"] != network_text_delta(sizes["-Os"], sizes["-O2"], flags)
+    ):
+        raise ValueError("Inconsistent network code size comparison")
+
+
+# Both server drivers are optional packages. Count the shared DRM core inside the AMD payload.
+# https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/README.md#L16-L21
+# https://github.com/torvalds/linux/blob/v7.4/drivers/gpu/drm/amd/amdgpu/Kconfig#L3-L37
+def check_driver_sizes(result: BuildResult, label: str) -> None:
+    if "network_text_bytes" in result:
+        raise ValueError(f"Unexpected Alpine size comparison: {label}")
+    nv = result.get("nvidia")
+    if (
+        not nv
+        or nv.keys() != NvidiaModules.__annotations__.keys()
+        or nv["version"] != NVIDIA_VERSION
+        or nv["commit"] != NVIDIA_COMMIT
+        or not positive_counts(nv["payload_bytes"])
+    ):
+        raise ValueError(f"Missing or inconsistent NVIDIA build: {label}")
+    amd = result.get("amdgpu")
+    if (
+        not amd
+        or amd.keys() != AmdgpuModules.__annotations__.keys()
+        or not positive_counts(amd["module_count"], amd["shared_drm_bytes"], amd["payload_bytes"])
+        or amd["module_count"] < 2
+        or amd["shared_drm_bytes"] >= amd["payload_bytes"]
+    ):
+        raise ValueError(f"Missing or inconsistent AMDGPU build: {label}")
 
 
 # Each serial log covers one boot. Reject conflicting or concatenated success records,
@@ -221,6 +311,11 @@ def boot_samples(
         filename: str = "boot.log" if model == "max" else "boot-qemu64.log"
         log = console_log(directory / filename)
         samples[model] = check_boot(log, abi, name)
+        # Linux reports usable memory after reservations. It can fall below the configured
+        # amount, but cannot exceed it on these fixed-memory guests.
+        # https://man7.org/linux/man-pages/man5/proc_meminfo.5.html#DESCRIPTION
+        if samples[model]["MemTotal"] > BOOT_RAM_MIB[fmt] * 1024:
+            raise ValueError(f"{filename} exceeds the {fmt} guest RAM budget")
         if model == "qemu64":
             check_fallback_cpu(log)
     # The separate guest proves KFD initialization for the server kernel. Physical GPU execution
