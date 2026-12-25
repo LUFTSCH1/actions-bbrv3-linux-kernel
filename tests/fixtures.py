@@ -152,9 +152,9 @@ def build_result(arch: Arch, fmt: PackageFormat) -> BuildResult:
         "toolchain": check_config(config, arch, fmt, BBR3, LLVM_PIN),
         "boot_memory_kib": MEMORY,
         "ram_mib": 192 if fmt == "apk" else 512,
-        "sections_bytes": {},
-        "payload_bytes": 0,
-        "image_bytes": 0,
+        "sections_bytes": {".text": 128, ".rodata": 16, ".BTF": 64, ".data": 32, ".bss": 8},
+        "payload_bytes": 512,
+        "image_bytes": 256,
     }
     if fmt != "apk":
         result["nvidia"] = {"version": NVIDIA_VERSION, "commit": NVIDIA_COMMIT, "payload_bytes": 14}

@@ -75,9 +75,13 @@ SPLIT: Final[BBRInfo] = {"name": "bbr3", "file": "tcp_bbr3.c"}
 # https://github.com/torvalds/linux/blob/v7.4/init/version.c#L36-L39
 # https://docs.kernel.org/admin-guide/serial-console.html#linux-serial-console
 # https://man7.org/linux/man-pages/man5/proc_meminfo.5.html#DESCRIPTION
+def guest_version(abi: str) -> str:
+    return f"KVMNET-VERSION Linux version {abi} ({build_user()}@{PROJECT_NAME}) (Clang, LLD) #1\r\n"
+
+
 def boot_log(abi: str) -> str:
     return (
-        f"KVMNET-VERSION Linux version {abi} ({build_user()}@{PROJECT_NAME}) (Clang, LLD) #1\r\n"
+        guest_version(abi)
         + "".join(f"{key}:    {value} kB\r\n" for key, value in MEMORY.items())
         + f"KVMNET-OK {abi} bbr\r\n"
     )
@@ -496,6 +500,12 @@ class ConfigTests(unittest.TestCase):
         log: str = boot_log("kernel")
         self.assertEqual(check_boot(log, "kernel", "bbr"), MEMORY)
         for bad in (
+            log + log,
+            guest_version("old") + log,
+            "KVMNET-KFD old\n" + log,
+            log + "Slab: 123 kB\n",
+            log.replace(str(MEMORY["MemTotal"]), "0"),
+            log.replace(str(MEMORY["MemAvailable"]), "999999"),
             log.replace("MemAvailable", "Other"),
             log.replace("kernel bbr", "kernel bbr3"),
             log.replace(f"({build_user()}@{PROJECT_NAME})", "(runner@build-vm)"),
@@ -1144,7 +1154,9 @@ class SigningGate(unittest.TestCase):
                 config: str = generated_config(arch, fmt)
                 (root / "boot.log").write_bytes(boot_log(abi).encode())
                 if fmt != "apk":
-                    (root / "boot-amdgpu.log").write_text(f"KVMNET-KFD {abi}\n")
+                    (root / "boot-amdgpu.log").write_text(
+                        guest_version(abi) + f"KVMNET-KFD {abi}\n"
+                    )
                 (root / "kernel.config").write_text(config)
                 (root / "modules.txt").write_bytes(b"image\tkernel/test.ko\n")
                 result: BuildResult = build_result(arch, fmt)
@@ -1236,6 +1248,40 @@ class SigningGate(unittest.TestCase):
                     path.write_text(log)
                     with self.assertRaisesRegex(ValueError, "Guest boot"):
                         repository.collect()
+
+    # A matching KFD marker by itself cannot identify the guest that produced it.
+    # https://docs.kernel.org/kbuild/reproducible-builds.html#user-host
+    def test_signer_checks_kfd_build_identity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            self.create_fixture()
+            path = Path("out/deb-aarch64/boot-amdgpu.log")
+            path.write_text(guest_version("old") + f"KVMNET-KFD {PLAN['abi']}\n")
+            with self.assertRaisesRegex(ValueError, "kernel build identity"):
+                repository.collect()
+
+    # Exercise the JSON boundary. True compares equal to 1 in Python but cannot be a
+    # measured byte count. Retained BTF must also appear in the section report.
+    # https://docs.python.org/3.11/library/stdtypes.html#boolean-type-bool
+    # https://docs.kernel.org/bpf/btf.html#introduction
+    def test_signer_rejects_incomplete_kernel_sizes(self) -> None:
+        for field, value in (
+            ("sections_bytes", {".text": 42}),
+            ("image_bytes", True),
+            ("image_bytes", 0),
+            ("payload_bytes", 256),
+        ):
+            with (
+                self.subTest(field=field, value=value),
+                tempfile.TemporaryDirectory() as tmp,
+                chdir(tmp),
+            ):
+                self.create_fixture()
+                path = Path("out/deb-x86_64/result.json")
+                data = json.loads(path.read_text())
+                data[field] = value
+                path.write_text(json.dumps(data))
+                with self.assertRaisesRegex(ValueError, "Invalid kernel sizes"):
+                    repository.collect()
 
     # Validate identities against the planned job as well as the full success path across both
     # architectures.

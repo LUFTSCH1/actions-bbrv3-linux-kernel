@@ -29,8 +29,10 @@ from ci.naming import FORMATS, PROJECT_NAME, build_user, kernel_abi, native_arch
 from ci.package import ALPINE, package
 from ci.source import algorithm, digest, linux_archive, source_hashes
 from ci.validation import (
+    KERNEL_SECTIONS,
     boot_samples,
     check_config,
+    check_kernel_sizes,
     config_inputs,
     network_cflags,
     network_text_delta,
@@ -416,7 +418,7 @@ def elf_sections(binary: Path, tools: Path) -> dict[str, int]:
 # https://docs.kernel.org/bpf/btf.html#introduction
 def section_sizes(tree: Path, tools: Path) -> dict[str, int]:
     sections: dict[str, int] = elf_sections(tree / "vmlinux", tools)
-    return {k: v for k, v in sections.items() if k in (".text", ".rodata", ".data", ".bss", ".BTF")}
+    return {k: v for k, v in sections.items() if k in KERNEL_SECTIONS}
 
 
 # Kbuild lists the built-in modules separately. Inventory loadable files after the package
@@ -519,6 +521,7 @@ def main() -> None:
         "payload_bytes": size,
         "image_bytes": image.stat().st_size,
     }
+    check_kernel_sizes(result)
     if comparison:
         result["network_text_bytes"] = comparison
     if driver:

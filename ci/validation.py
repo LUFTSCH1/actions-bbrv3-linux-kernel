@@ -8,7 +8,7 @@ from typing import Final
 
 from ci.llvm import matches_revision
 from ci.llvm import validate as validate_llvm
-from ci.models import BBR, LLVM, Arch, PackageFormat, Toolchain
+from ci.models import BBR, LLVM, Arch, BuildResult, PackageFormat, Toolchain
 from ci.naming import PROJECT_NAME, build_user
 
 # Our boot contract requires built-in root, console and networking support even in a minimal
@@ -348,34 +348,60 @@ def check_config(
     }
 
 
-# Require an entire guest success line and fail on kernel diagnostics even if userspace reached
-# its final marker.
-# https://docs.kernel.org/admin-guide/serial-console.html#linux-serial-console
-def check_guest(log: str, marker: str) -> None:
-    if marker not in log.splitlines() or re.search(
-        r"KVMNET-FAIL|Kernel panic|BUG:|Out of memory:|Oops:", log
+# Both architectures retain BTF. Measure the five reported sections on the linked kernel
+# before the architecture-specific image rules strip or compress it.
+# https://llvm.org/docs/CommandGuide/llvm-size.html#options
+# https://docs.kernel.org/bpf/btf.html#introduction
+KERNEL_SECTIONS: Final = frozenset({".text", ".rodata", ".data", ".bss", ".BTF"})
+
+
+# The base payload includes the image plus the config and installed modules.
+# Recheck positive byte counts before signing. JSON booleans are integers in Python.
+# https://docs.kernel.org/kbuild/modules.html#module-installation
+# https://docs.python.org/3.11/library/stdtypes.html#boolean-type-bool
+def check_kernel_sizes(result: BuildResult) -> None:
+    sections = result["sections_bytes"]
+    image, payload = result["image_bytes"], result["payload_bytes"]
+    if (
+        sections.keys() != KERNEL_SECTIONS
+        or any(type(n) is not int or n <= 0 for n in (*sections.values(), image, payload))
+        or image >= payload
     ):
+        raise ValueError(f"Invalid kernel sizes for {result['format']}-{result['arch']}")
+
+
+# Each serial log covers one boot. Reject conflicting or concatenated success records,
+# including in the separate KFD guest. A kernel diagnostic invalidates a success line.
+# https://docs.kernel.org/admin-guide/serial-console.html#linux-serial-console
+def check_guest(log: str, abi: str, marker: str) -> None:
+    lines = log.splitlines()
+    results = [line for line in lines if line.startswith(("KVMNET-OK ", "KVMNET-KFD "))]
+    if results != [marker] or re.search(r"KVMNET-FAIL|Kernel panic|BUG:|Out of memory:|Oops:", log):
         raise ValueError("Guest boot did not complete cleanly")
-
-
-# Read guest memory fields from the boot sample. MemAvailable estimates memory available for new
-# work and is distinct from MemFree.
-# https://man7.org/linux/man-pages/man5/proc_meminfo.5.html#DESCRIPTION
-def check_boot(log: str, abi: str, name: str) -> dict[str, int]:
-    check_guest(log, f"KVMNET-OK {abi} {name}")
     # Require the guest's /proc/version prefix. Keep the actual compiler and linker strings
     # emitted by Linux for diagnosis. The kernel config records the toolchain separately.
     # https://github.com/torvalds/linux/blob/v7.4/init/version.c#L36-L39
     # https://docs.kernel.org/kbuild/reproducible-builds.html#user-host
     prefix: str = f"KVMNET-VERSION Linux version {abi} ({build_user()}@{PROJECT_NAME}) ("
-    if not any(line.startswith(prefix) for line in log.splitlines()):
+    versions = [line for line in lines if line.startswith("KVMNET-VERSION ")]
+    if len(versions) != 1 or not versions[0].startswith(prefix):
         raise ValueError("Unexpected kernel build identity")
-    # /proc/meminfo reports KiB. Keep the sample separate from image and package sizes.
-    sample: dict[str, int] = {
-        k: int(v) for k, v in re.findall(r"^(\w+):[ \t]+(\d+) kB\r?$", log, re.M)
-    }
+
+
+# Read one /proc/meminfo sample in KiB. Never merge duplicate readings into a single
+# measurement. MemAvailable estimates memory for new work and is distinct from MemFree.
+# https://man7.org/linux/man-pages/man5/proc_meminfo.5.html#DESCRIPTION
+def check_boot(log: str, abi: str, name: str) -> dict[str, int]:
+    check_guest(log, abi, f"KVMNET-OK {abi} {name}")
+    sample: dict[str, int] = {}
+    for key, value in re.findall(r"^(\w+):[ \t]+(\d+) kB\r?$", log, re.M):
+        if key in sample:
+            raise ValueError(f"Duplicate guest memory field: {key}")
+        sample[key] = int(value)
     if not {"MemTotal", "MemAvailable", "Slab", "KernelStack"} <= sample.keys():
         raise ValueError("Missing guest memory sample")
+    if sample["MemTotal"] == 0 or sample["MemAvailable"] > sample["MemTotal"]:
+        raise ValueError("Invalid guest memory sample")
     return sample
 
 
@@ -400,6 +426,11 @@ def check_fallback_cpu(log: str) -> None:
 # https://www.qemu.org/docs/master/system/invocation.html#hxtool-3
 # https://invisible-island.net/xterm/ctlseqs/ctlseqs.html#h2-Controls-beginning-with-ESC
 # https://invisible-island.net/xterm/ctlseqs/ctlseqs.html#h2-Functions-using-CSI-_-ordered-by-the-final-character_s_
+def console_log(path: Path) -> str:
+    log = path.read_text(errors="replace")
+    return re.sub(r"\x1b(?:c|\[[0-?]*[ -/]*[@-~])", "", log)
+
+
 def boot_samples(
     directory: Path, arch: Arch, fmt: PackageFormat, abi: str, name: str
 ) -> dict[str, dict[str, int]]:
@@ -408,8 +439,7 @@ def boot_samples(
     models: tuple[str, ...] = ("max", "qemu64") if arch == "x86_64" else ("max",)
     for model in models:
         filename: str = "boot.log" if model == "max" else "boot-qemu64.log"
-        log: str = (directory / filename).read_text(errors="replace")
-        log = re.sub(r"\x1b(?:c|\[[0-?]*[ -/]*[@-~])", "", log)
+        log = console_log(directory / filename)
         samples[model] = check_boot(log, abi, name)
         if model == "qemu64":
             check_fallback_cpu(log)
@@ -417,6 +447,6 @@ def boot_samples(
     # still needs a hardware test.
     # https://github.com/torvalds/linux/blob/v7.4/drivers/gpu/drm/amd/amdkfd/kfd_module.c#L48-L55
     if fmt != "apk":
-        log = (directory / "boot-amdgpu.log").read_text(errors="replace")
-        check_guest(log, f"KVMNET-KFD {abi}")
+        log = console_log(directory / "boot-amdgpu.log")
+        check_guest(log, abi, f"KVMNET-KFD {abi}")
     return samples

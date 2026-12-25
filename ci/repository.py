@@ -51,7 +51,7 @@ from ci.source import (
     nvidia_archive,
     source_hashes,
 )
-from ci.validation import boot_samples, check_config, network_text_delta
+from ci.validation import boot_samples, check_config, check_kernel_sizes, network_text_delta
 
 SITE: Final[Path] = Path("site")
 ASSETS: Final[Path] = Path("assets")
@@ -127,6 +127,7 @@ def collect() -> RepositoryManifest:
             label: str = f"{fmt}-{arch}"
             src: Path = Path("out") / label
             result: BuildResult = json.loads((src / "result.json").read_text())
+            check_kernel_sizes(result)
             files: dict[str, str] = package_files(plan, fmt, arch)
             abi = kernel_abi(plan, fmt)
             samples: dict[str, dict[str, int]] = boot_samples(

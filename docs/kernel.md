@@ -57,7 +57,7 @@ CPU 指令集基线不随构建机变化。ARM64 采用 4 KiB 页。内核保留
 发布清单的 `llvm.ubuntu`、`llvm.version` 和 `llvm.commit` 分别记录 Ubuntu 版本、LLVM 正式版本和标签对应的源码提交。使用 kernel.org 归档时，`llvm.sha256` 记录两个架构的归档摘要。使用 APT 时，`llvm.package` 记录共同的软件包修订号。`builds[]` 记录各组构建数据。
 
 - `toolchain` 中的版本、全局优化和 LTO 模式取自最终 Kconfig。`network_cflags` 列出逐文件覆盖项。
-- `sections_bytes` 记录 `vmlinux` 的主要 ELF 节。`image_bytes` 是启动镜像大小，`payload_bytes` 是打包前的文件总量。这些值不能直接换算成运行时内存。
+- `sections_bytes` 记录 `vmlinux` 的 `.text`、`.rodata`、`.data`、`.bss` 和 `.BTF` 五个节的字节数。`image_bytes` 是启动镜像大小，`payload_bytes` 是拆出可选驱动后、打包前的基础文件总量。这些值不能直接换算成运行时内存。
 - 两种架构的 Alpine `network_text_bytes` 对比同一份源码和配置下各优化目标的 `.text` 与 `.text.*` 节，`delta` 是 `-O2` 总字节数减去 `-Os` 总字节数。ThinLTO 此时生成的是 LLVM 位码，常规包只比较最终镜像。
 - `boot_memory_kib` 取自双 vCPU 来宾完成网络检查后的 `/proc/meminfo`，包含可用内存、Slab、内核栈、页表和每 CPU 分配量。amd64 的 `qemu64_memory_kib` 另记单 vCPU 兼容性测试。测试用 initramfs 仍驻留在内存中，加入 `runc` 等工具会改变基线。比较时保持测试镜像、架构、配置、来宾内存和采样时机一致。
 
