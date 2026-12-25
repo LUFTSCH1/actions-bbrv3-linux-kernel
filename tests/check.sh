@@ -4,7 +4,7 @@ set -eu
 # an installer during syntax checks.
 # https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#set
 for file in ci/*.sh setup/kvmnet setup/*.sh setup/lib/*.sh tests/*.sh \
-    packaging/check-dkms packaging/deb/* packaging/apk/* packaging/rpm/refresh; do
+    packaging/preflight packaging/deb/* packaging/apk/* packaging/rpm/refresh; do
     sh -n "$file"
 done
 # Discover the Python tests from their actual import root, then run the independent boot policy

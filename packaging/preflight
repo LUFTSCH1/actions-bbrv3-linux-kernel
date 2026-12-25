@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-check_dkms() {
+check_host() {
     # Match the live-boot scope of kvmnet configure. Preserve a failed uname's
     # status and allow the rest of a concatenated Debian preinst to run offline.
     # https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#tag_19_09_01_03
@@ -9,6 +9,18 @@ check_dkms() {
     running=$(uname -r)
     test -n "$running"
     [ -s "/boot/vmlinuz-$running" ] || return 0
+
+    # The SecureBoot byte follows four attribute bytes. Only a successful
+    # read of zero permits an unsigned image to become the default.
+    # https://uefi.org/specs/UEFI/2.10/03_Boot_Manager.html#globally-defined-variables
+    # https://docs.kernel.org/filesystems/efivarfs.html#efivarfs-a-u-efi-variable-filesystem
+    # https://manpages.debian.org/trixie/dash/dash.1.en.html#Simple_Commands
+    if [ -d /sys/firmware/efi ]; then
+        secure=/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c
+        byte=$(od -An -t u1 -j4 -N1 "$secure") &&
+            printf '%s\n' "$byte" | grep -Eq '^[[:blank:]]*0$' ||
+            { echo 'kvmnet: Check that Secure Boot is disabled' >&2; exit 1; }
+    fi
 
     # Neither script can use the incoming package's helpers. Probe the optional DKMS tool
     # only when present. A registered source alone is sufficient: this kernel ships no
@@ -47,7 +59,23 @@ check_dkms() {
 # https://kernel-team.pages.debian.net/kernel-handbook/ch-update-hooks.html#s-kernel-hooks-loader
 # https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#SCRIPTS
 # https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#Package_scripts
-if { [ "$1" = install ] || [ "$1" = 1 ]; } && [ ! -e /etc/kvmnet/family ] &&
-    [ ! -e /.dockerenv ] && [ ! -d /proc/vz ]; then
-    check_dkms
+# The old preinst can also run to unwind an interrupted upgrade. Its recovery
+# steps must remain reachable even if the mount check stopped the new one.
+# https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-unpackphase
+if [ "$1" != abort-upgrade ] && [ ! -e /.dockerenv ] && [ ! -d /proc/vz ]; then
+    # A missing image can mean an unmounted /boot. Check the second fstab field
+    # before treating the host as an offline tree. Only grep status 1 means no match.
+    # https://man7.org/linux/man-pages/man5/fstab.5.html#DESCRIPTION
+    # https://man7.org/linux/man-pages/man5/proc_pid_mounts.5.html#DESCRIPTION
+    # https://man7.org/linux/man-pages/man1/grep.1.html#EXIT_STATUS
+    if [ -f /etc/fstab ] && [ -r /proc/mounts ]; then
+        if grep -E '^[[:blank:]]*[^#[:space:]]+[[:blank:]]+/boot/*[[:space:]]' /etc/fstab >/dev/null; then
+            grep ' /boot ' /proc/mounts >/dev/null || { echo 'kvmnet: Separate /boot is not mounted' >&2; exit 1; }
+        else
+            [ "$?" -eq 1 ] || exit 1
+        fi
+    fi
+    if { [ "$1" = install ] || [ "$1" = 1 ]; } && [ ! -e /etc/kvmnet/family ]; then
+        check_host
+    fi
 fi

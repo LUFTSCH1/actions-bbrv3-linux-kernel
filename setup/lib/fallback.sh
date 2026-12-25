@@ -57,14 +57,19 @@ kernels() {
 # https://kernel-team.pages.debian.net/kernel-handbook/ch-packaging.html#s-arch-dep
 # https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/linux-lts/APKBUILD#L1-L20
 vendor_versions() {
-    key=$(deb_flavour "$original")
+    # Read the architecture once. A failing uname can still print an architecture.
+    # https://man7.org/linux/man-pages/man1/uname.1.html#EXIT_STATUS
+    case "$family" in
+        deb) key=$(deb_flavour "$original") || return 1 ;;
+        rpm) machine=$(uname -m) && [ -n "$machine" ] || return 1 ;;
+    esac
     while read -r rel; do
         case "$rel" in *-luft-linux-bbrv3-server-*|*rc[0-9]*|*[!a-zA-Z0-9.+_-]*|'') continue ;; esac
         case "$family" in
             deb)
                 [ "$key" != unknown ] && [ "$(deb_flavour "$rel")" = "$key" ] || continue ;;
             rpm)
-                case "$rel" in [0-9]*."$(uname -m)") ;; *) continue ;; esac ;;
+                case "$rel" in [0-9]*."$machine") ;; *) continue ;; esac ;;
             apk)
                 case "$rel:$original" in
                     virt:*-virt|lts:*-lts) ;;
@@ -86,9 +91,18 @@ newest() {
         if [ -z "$best" ]; then
             best=$rel
         elif [ "$family" = deb ]; then
-            if dpkg --compare-versions "$rel" gt "$best"; then best=$rel; fi
+            # Only status 1 means the comparison was false. Never pick a
+            # fallback after a failed comparison or a partial version sort.
+            # https://manpages.debian.org/trixie/dpkg/dpkg.1.en.html#EXIT_STATUS
+            # https://manpages.debian.org/trixie/dash/dash.1.en.html#Pipelines
+            if dpkg --compare-versions "$rel" gt "$best"; then
+                best=$rel
+            else
+                [ "$?" -eq 1 ] || return 1
+            fi
         else
-            best=$(printf '%s\n%s\n' "$rel" "$best" | sort -V | tail -n 1)
+            ordered=$(printf '%s\n%s\n' "$rel" "$best" | sort -V) || return 1
+            best=$(printf '%s\n' "$ordered" | tail -n 1) || return 1
         fi
     done
     [ -n "$best" ] || return 1

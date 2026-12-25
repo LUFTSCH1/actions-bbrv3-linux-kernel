@@ -178,6 +178,13 @@ EOF
     grub_select "$abi" "$backup"
     [ "$(wc -l < grub-runs)" -eq 5 ]
     grep -Fq "set default='gnulinux-advanced-disk>next-id'" grubdir/grub.cfg
+    # The override must stay inside the one-shot guard. Seeing both lines in
+    # unrelated blocks is insufficient to preserve a grub-reboot request.
+    # https://github.com/rhboot/grub2/blob/grub-2.12/util/grub.d/00_header.in#L54-L72
+    sed '/boot_once/a\
+fi
+' grubdir/grub.cfg > split-guard
+    if grub_default 'gnulinux-advanced-disk>next-id' split-guard; then die 'Accepted split guard'; fi
     cp hooks/09_kvmnet saved-hook
     cp grubdir/grub.cfg saved-menu
     touch fail
@@ -665,6 +672,19 @@ uname() { echo x86_64; }
 vendor=$(printf '%s\n' 6.12.0-12.el10.x86_64 6.12.0-9.el10.x86_64 6.13.0-1.el10.aarch64 |
     vendor_versions | newest)
 [ "$vendor" = 6.12.0-12.el10.x86_64 ]
+# A partial sort, a failed architecture query or a fatal dpkg comparison must
+# not promote whichever release happened to be seen first.
+# https://manpages.debian.org/trixie/dpkg/dpkg.1.en.html#EXIT_STATUS
+# https://manpages.debian.org/trixie/dash/dash.1.en.html#Pipelines
+(
+    uname() { echo x86_64; return 1; }
+    if echo "$vendor" | vendor_versions; then die 'Ignored failed uname'; fi
+    sort() { cat; return 2; }
+    if printf '%s\n' "$vendor" "$original" | newest; then die 'Ignored failed sort'; fi
+    family=deb
+    dpkg() { return 2; }
+    if printf '%s\n' 6.12.1-amd64 6.12.2-amd64 | newest; then die 'Ignored failed dpkg'; fi
+)
 # Keep Alpine on the recorded flavour when more than one distribution kernel is installed.
 # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-info.8.scd#L42-L46
 # https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/linux-lts/APKBUILD#L1-L20
@@ -694,12 +714,13 @@ cp "$tmp/kvmnet" "$tmp/preflight"
 # dpkg uses install/upgrade. RPM passes the instance count after installation.
 # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-unpackphase
 # https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#SCRIPTS
-cp "$tmp/kvmnet" "$tmp/check-dkms"
-sed 's|/etc/kvmnet/|./|g; s|/boot/|./boot/|g; s|/proc/vz|./vz|g
+cp "$tmp/kvmnet" "$tmp/package-preflight"
+sed 's|/etc/kvmnet/|./|g; s|/boot/vmlinuz-|./boot/vmlinuz-|g; s|/proc/vz|./vz|g
+    s|/etc/fstab|./fstab|g; s|/sys/firmware/|./firmware/|g; s|/proc/mounts|./mounts|g
     s|/var/lib/dkms|./dkms-db|g; s|/\.dockerenv|./.dockerenv|g' \
-    packaging/check-dkms >> "$tmp/check-dkms"
+    packaging/preflight >> "$tmp/package-preflight"
 sed 's|^lib=/usr/lib/kvmnet$|lib=.|; s|^state=/etc/kvmnet$|state=.|; s|/etc/grub.d/|./|g
-    s|/usr/share/kvmnet/|./|g; s|/boot/|./boot/|g
+    s|/usr/share/kvmnet/|./|g; s|/boot/vmlinuz-|./boot/vmlinuz-|g
     s|/etc/fstab|./fstab|g; s|/sys/firmware/|./firmware/|g; s|/proc/mounts|./mounts|g; s|/proc/vz|./vz|g
     s|/var/lib/dkms|./dkms-db|g; s|/\.dockerenv|./.dockerenv|g
     s|/usr/share/kernel/kvmnet/kernel.release|./abi|g' setup/kvmnet >> "$tmp/kvmnet"
@@ -709,7 +730,7 @@ cp setup/lib/fallback.sh "$tmp"
 # Stop preflight before networking. Check the fallback and native trigger before any install.
 # https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L1-L10
 sed 's|/etc/kvmnet/|./|g; s|/usr/share/kvmnet/|./|g
-    s|/boot|./boot|g; s|/etc/|./|g; s|/proc/|./|g; s|/sys/|./|g
+    s|/boot/[^*]|.&|g; s| /boot ]| ./boot ]|g; s|/etc/|./|g; s|/proc/|./|g; s|/sys/|./|g
     s|/var/lib/dkms|./dkms-db|g; s|/\.dockerenv|./.dockerenv|g' setup/install.sh >> "$tmp/preflight"
 sed 's|/boot/|./boot/|g; s|/lib/modules/|./modules/|g' setup/lib/boot.sh > "$tmp/apk-boot.sh"
 (
@@ -758,6 +779,35 @@ EOF
     mkdir dkms-db
     echo image > boot/vmlinuz-6.18.2-0-lts
     mv dkms dkms-ok
+    # Check a separate /boot before using a missing image to skip preflight.
+    # Repeat with an existing policy to cover new ABI installs during upgrades.
+    # https://man7.org/linux/man-pages/man5/fstab.5.html#DESCRIPTION
+    echo 'disk /boot/ ext4 defaults 0 2' > fstab
+    mv boot/vmlinuz-6.18.2-0-lts saved-image
+    for arg in install 1 upgrade 2; do
+        if sh package-preflight "$arg" 2>/dev/null; then die "Ignored missing boot mount on $arg"; fi
+    done
+    sh package-preflight abort-upgrade
+    if preflight 2>/dev/null; then die 'Installer ignored missing boot mount'; fi
+    mv saved-image boot/vmlinuz-6.18.2-0-lts
+    echo 'disk /boot ext4 rw 0 0' >> mounts
+    sh package-preflight install
+    echo '# /boot ext4 defaults 0 2' > fstab
+    echo 'disk / ext4 rw 0 0' > mounts
+    # Match the real efivarfs layout including truncated variables.
+    # https://docs.kernel.org/filesystems/efivarfs.html#efivarfs-a-u-efi-variable-filesystem
+    mkdir -p firmware/efi/efivars
+    variable=firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c
+    for value in '' '\001' '\002'; do
+        printf 'attr%b' "$value" > "$variable"
+        if sh package-preflight 1 2>/dev/null; then die 'Accepted unsigned image on EFI'; fi
+        if preflight 2>/dev/null; then die 'Installer ignored EFI state'; fi
+    done
+    printf 'attr\000' > "$variable"
+    sh package-preflight 1
+    preflight
+    rm "$variable"
+    rmdir firmware/efi/efivars firmware/efi
     for probe in dkms find; do
         printf '%s\n' '#!/bin/sh' 'exit 2' > "$probe"
         chmod +x "$probe"
@@ -766,7 +816,7 @@ EOF
         fi
         grep -Fq 'Cannot inspect DKMS' error || die "Installer continued after failed $probe"
         for arg in install 1; do
-            if sh check-dkms "$arg" 2>error; then die "First install ignored failed $probe"; fi
+            if sh package-preflight "$arg" 2>error; then die "First install ignored failed $probe"; fi
             grep -Fq 'Cannot inspect DKMS' error || die "First install continued after failed $probe"
         done
         if sh kvmnet configure apk 2>error; then die "Boot policy ignored failed $probe"; fi
@@ -779,34 +829,34 @@ EOF
     # the registry. The presence of the DKMS executable alone must not block install.
     # https://manpages.debian.org/trixie/dkms/dkms.8.en.html#ACTIONS
     for arg in install 1; do
-        sh check-dkms "$arg"
+        sh package-preflight "$arg"
         touch dkms-db/dkms.conf
-        if sh check-dkms "$arg" 2>error; then die 'Missed a DKMS config'; fi
+        if sh package-preflight "$arg" 2>error; then die 'Missed a DKMS config'; fi
         grep -Fq dkms-db/dkms.conf error || die 'Missing DKMS configuration path'
         rm dkms-db/dkms.conf
     done
     printf '%s\n' '#!/bin/sh' 'echo "example/1: added"' > dkms
     for arg in install 1; do
-        if sh check-dkms "$arg" 2>error; then die 'Missed a registered source'; fi
+        if sh package-preflight "$arg" 2>error; then die 'Missed a registered source'; fi
         grep -Fq 'example/1: added' error || die 'Missing DKMS module status'
     done
     # A new image package can be an install on a host with a recorded selection or
     # an intentional restore. Both must retain the existing upgrade behaviour.
     # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#summary-of-ways-maintainer-scripts-are-called
     # https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#SCRIPTS
-    sh check-dkms upgrade 1 2
-    sh check-dkms 2
+    sh package-preflight upgrade 1 2
+    sh package-preflight 2
     for arg in install 1; do
         echo policy > family
-        sh check-dkms "$arg"
+        sh package-preflight "$arg"
         rm family
         touch .dockerenv
-        sh check-dkms "$arg"
+        sh package-preflight "$arg"
         rm .dockerenv
     done
     rm boot/vmlinuz-6.18.2-0-lts
-    sh check-dkms install
-    sh check-dkms 1
+    sh package-preflight install
+    sh package-preflight 1
     printf '%s\n' '#!/bin/sh' 'exit 0' > dkms
     rmdir dkms-db
     preflight
@@ -930,6 +980,7 @@ case "$4:$5" in
     intree:amdgpu) cat intree ;;
     *) exit 1 ;;
 esac
+test ! -e "failed-$5"
 EOF
     chmod +x dpkg-query rpm apt-get dnf modprobe modinfo
     # A failing loader must keep the old recorded selection. Subsequent transactions must
@@ -947,7 +998,9 @@ EOF
         [ ! -e family ] && [ ! -e menu-target ] || die 'Selected in a container'
         rm .dockerenv
         echo 'disk2 /boot ext4 defaults 0 2' > fstab
+        rm "boot/vmlinuz-$stock"
         if sh kvmnet configure "$format" 2>/dev/null; then die 'Ignored missing boot mount'; fi
+        echo image > "boot/vmlinuz-$stock"
         : > fstab
         mkdir -p firmware/efi
         if sh kvmnet configure "$format" 2>/dev/null; then die 'Ignored unknown Secure Boot state'; fi
@@ -1006,6 +1059,16 @@ EOF
         touch missing-dep
         if sh kvmnet select 2>/dev/null; then die 'Selected an incomplete AMDGPU stack'; fi
         rm missing-dep
+        # modinfo may write a usable field and still fail. Test each query
+        # independently while keeping the previously selected ABI on disk.
+        # https://manpages.debian.org/trixie/kmod/modinfo.8.en.html#OPTIONS
+        echo previous > selected
+        for module in amdgpu nvidia nvidia_uvm; do
+            touch "failed-$module"
+            if sh kvmnet select 2>/dev/null; then die "Missed failed modinfo for $module"; fi
+            grep -qx previous selected || die 'Advanced despite a failed driver query'
+            rm "failed-$module"
+        done
         sh kvmnet configure "$format"
         rm nvidia-version
         sh kvmnet configure "$format"

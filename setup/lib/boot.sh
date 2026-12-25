@@ -83,8 +83,15 @@ grub_choice() {
 # Verify the one-shot guard as well as the menu path before reusing or publishing a menu.
 # https://github.com/rhboot/grub2/blob/grub-2.12/util/grub.d/00_header.in#L54-L72
 grub_default() {
-    grep -Fxq 'if [ -z "${boot_once}" ]; then' "$2" &&
-        grep -Fxq "    set default='$1'" "$2"
+    # Match the three consecutive lines emitted below. An unrelated guard
+    # elsewhere in grub.cfg cannot protect an unconditional set default.
+    # https://www.gnu.org/software/grub/manual/grub/grub.html#next_005fentry
+    awk -v guard='if [ -z "${boot_once}" ]; then' -v target="    set default='$1'" '
+        previous == guard && $0 == target { close_at=NR + 1 }
+        NR == close_at && $0 == "fi" { found=1 }
+        { previous=$0 }
+        END { exit !found }
+    ' "$2"
 }
 
 # Keep one override for both distributions. grub-set-default requires GRUB_DEFAULT=saved.
@@ -148,7 +155,8 @@ EOF
     # https://man7.org/linux/man-pages/man2/rename.2.html#DESCRIPTION
     if grub-mkconfig -o "$scratch/final" &&
         grub_default "$choice" "$scratch/final" &&
-        [ "$(grub_choice "$1" "$2" "$scratch/final")" = "$choice" ] &&
+        final_choice=$(grub_choice "$1" "$2" "$scratch/final") &&
+        [ "$final_choice" = "$choice" ] &&
         mv -f "$scratch/final" "$dir/grub.cfg"; then
         exit 0
     fi

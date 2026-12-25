@@ -183,7 +183,7 @@ def debian(root: Path, meta: Path, dest: Path, plan: Plan, arch: str) -> None:
         (root / "usr/lib/modules" / abi / f"modules.{index}").unlink(missing_ok=True)
     # Preinst must be self-contained: the new tracker and its helpers are not available yet.
     # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#summary-of-ways-maintainer-scripts-are-called
-    guard: str = Path("packaging/check-dkms").read_text()
+    guard: str = Path("packaging/preflight").read_text()
     for path, name, depends, description in (
         # linux-base supplies linux-update-symlinks for configuration and removal.
         # https://manpages.debian.org/trixie/linux-base/linux-update-symlinks.1.en.html#DESCRIPTION
@@ -305,7 +305,7 @@ def rpm(root: Path, meta: Path, dest: Path, plan: Plan, arch: Arch) -> None:
         # Spec expansion precedes scriptlet execution. Quote literal percentages so the
         # installed pre script receives the same printf formats as the Debian preinst.
         # https://rpm.org/docs/6.1.x/man/rpm-macros.7#EXPANSION
-        CHECK_DKMS=Path("packaging/check-dkms").read_text().replace("%", "%%"),
+        PREFLIGHT=Path("packaging/preflight").read_text().replace("%", "%%"),
     )
     # Request format 4 for Rocky 9 consumers. Build binary packages only under an isolated topdir
     # and copy the resulting RPM files.

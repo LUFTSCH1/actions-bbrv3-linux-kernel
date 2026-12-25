@@ -26,11 +26,11 @@ Summary: Linux with Google TCP BBR v3 for servers
 Requires: kvmnet-image-%{abi} = %{version}-%{release}
 Requires: grubby, rpm
 Requires(preun): grubby, rpm
-# Each pre script needs uname and, when a registry exists, find. Require the binaries
-# for that phase. DKMS itself remains optional.
+# The preflight uses grep for mounts, od for EFI, uname for the local
+# image and find for DKMS registrations. DKMS itself remains optional.
 # https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#DESCRIPTION
 # https://rpm.org/docs/latest/manual/spec.html#requires
-Requires(pre): /usr/bin/uname, /usr/bin/find
+Requires(pre): /usr/bin/uname, /usr/bin/find, /usr/bin/grep, /usr/bin/od
 AutoReqProv: no
 
 %description
@@ -48,7 +48,7 @@ Summary: Server kernel image and modules
 Requires: kmod, dracut, grub2-common, grubby, /usr/bin/kernel-install
 Requires(posttrans): kmod, dracut, grub2-common, grubby, /usr/bin/kernel-install, /usr/bin/grub2-editenv
 Requires(preun): kmod, dracut, grub2-common, grubby, /usr/bin/kernel-install, /usr/bin/uname
-Requires(pre): /usr/bin/uname, /usr/bin/find
+Requires(pre): /usr/bin/uname, /usr/bin/find, /usr/bin/grep, /usr/bin/od
 AutoReqProv: no
 
 %description -n kvmnet-image-%{abi}
@@ -64,7 +64,7 @@ Summary: Shared DRM core for %{abi}
 Requires: kvmnet-image-%{abi} = %{version}-%{release}
 Requires(post): kmod
 Requires(postun): kmod
-Requires(pre): /usr/bin/uname, /usr/bin/find
+Requires(pre): /usr/bin/uname, /usr/bin/find, /usr/bin/grep, /usr/bin/od
 AutoReqProv: no
 
 %description -n kvmnet-drm-%{abi}
@@ -77,7 +77,7 @@ Requires: kvmnet-drm-%{abi} = %{version}-%{release}
 Requires: kvmnet-image-%{abi} = %{version}-%{release}
 Requires(post): kmod
 Requires(postun): kmod
-Requires(pre): /usr/bin/uname, /usr/bin/find
+Requires(pre): /usr/bin/uname, /usr/bin/find, /usr/bin/grep, /usr/bin/od
 AutoReqProv: no
 
 %description -n kvmnet-nvidia-%{abi}
@@ -91,7 +91,7 @@ Signed open NVIDIA kernel modules for compute and unified memory.
 Summary: Track server kernels with NVIDIA @NVIDIA_VERSION@
 Requires: @PACKAGE@ = %{version}-%{release}
 Requires: kvmnet-nvidia-%{abi} = %{version}-%{release}
-Requires(pre): /usr/bin/uname, /usr/bin/find
+Requires(pre): /usr/bin/uname, /usr/bin/find, /usr/bin/grep, /usr/bin/od
 AutoReqProv: no
 
 %description -n @NVIDIA_PACKAGE@
@@ -104,7 +104,7 @@ Requires: kvmnet-drm-%{abi} = %{version}-%{release}
 Requires: kvmnet-image-%{abi} = %{version}-%{release}
 Requires(post): kmod
 Requires(postun): kmod
-Requires(pre): /usr/bin/uname, /usr/bin/find
+Requires(pre): /usr/bin/uname, /usr/bin/find, /usr/bin/grep, /usr/bin/od
 AutoReqProv: no
 
 %description -n kvmnet-amdgpu-%{abi}
@@ -114,7 +114,7 @@ Signed in-tree AMDGPU, KFD and DRM support for compute nodes.
 Summary: Track server kernels with AMD GPU compute support
 Requires: @PACKAGE@ = %{version}-%{release}
 Requires: kvmnet-amdgpu-%{abi} = %{version}-%{release}
-Requires(pre): /usr/bin/uname, /usr/bin/find
+Requires(pre): /usr/bin/uname, /usr/bin/find, /usr/bin/grep, /usr/bin/od
 AutoReqProv: no
 
 %description -n @AMDGPU_PACKAGE@
@@ -152,25 +152,25 @@ done > depmod.list
 # https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#Package_scripts
 # https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#EXIT_STATUS
 %pre
-@CHECK_DKMS@
+@PREFLIGHT@
 
 %pre -n kvmnet-image-%{abi}
-@CHECK_DKMS@
+@PREFLIGHT@
 
 %pre -n kvmnet-drm-%{abi}
-@CHECK_DKMS@
+@PREFLIGHT@
 
 %pre -n kvmnet-nvidia-%{abi}
-@CHECK_DKMS@
+@PREFLIGHT@
 
 %pre -n @NVIDIA_PACKAGE@
-@CHECK_DKMS@
+@PREFLIGHT@
 
 %pre -n kvmnet-amdgpu-%{abi}
-@CHECK_DKMS@
+@PREFLIGHT@
 
 %pre -n @AMDGPU_PACKAGE@
-@CHECK_DKMS@
+@PREFLIGHT@
 
 # Like kernel-core (rpm -qp --scripts, postinstall), mark the ABI pending in rpm-state.
 # RPM runs later scriptlets even on failure. Keep our marker until registration succeeds

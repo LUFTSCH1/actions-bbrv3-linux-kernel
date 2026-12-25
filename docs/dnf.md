@@ -2,7 +2,7 @@
 
 ## 仓库安装
 
-适用于 x86_64 和 aarch64，使用 GRUB 2、BLS 和 grubby。首次安装前从发行版 `kernel-core` 启动，确认控制台能选择备用内核，已关闭 Secure Boot，且不依赖第三方 kmod 或 DKMS。[检查驱动与空间](#系统要求)
+适用于 x86_64 和 aarch64，使用 GRUB 2、BLS 和 grubby。首次安装前从发行版 `kernel-core` 启动，确认独立的 `/boot` 已挂载、Secure Boot 已关闭、控制台能选择备用内核。依赖第三方 kmod 或 DKMS 的系统请保留原厂内核。[检查驱动与空间](#系统要求)
 
 DNF 4 和 DNF 5 使用同一份配置。以 root 身份执行以下命令。提示输入 `archive.asc SHA-256` 时，粘贴[公钥页](https://luftsch1.github.io/linux-kernel-bbrv3-server/#signing-keys)上 `archive.asc` 的 **文件 SHA-256**（64 位十六进制）。DNF 可能两次提示导入公钥，分别用于元数据和软件包。每次都要核对完整指纹。[首次信任](signing.md#首次信任)
 

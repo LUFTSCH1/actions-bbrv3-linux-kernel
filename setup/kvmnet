@@ -29,21 +29,16 @@ check_host() {
         echo 'kvmnet: No local distribution boot detected. Skipping boot selection.' >&2
         exit 0
     fi
-    # Compare the configured boot mount with the active mount table. A directory under the root
-    # mount cannot substitute for an unmounted boot partition.
-    # https://man7.org/linux/man-pages/man5/fstab.5.html#DESCRIPTION
-    # https://man7.org/linux/man-pages/man5/proc_pid_mounts.5.html#DESCRIPTION
-    if [ -f /etc/fstab ] && awk '$2=="/boot" && $1!~/^#/ {found=1} END {exit !found}' /etc/fstab; then
-        grep -q ' /boot ' /proc/mounts || die 'Separate /boot is not mounted'
-    fi
-    # SecureBoot is one byte following the four efivarfs attribute bytes. This project has no
-    # firmware trust enrollment, so require a readable disabled state on EFI.
+    # The SecureBoot byte follows four attribute bytes. Only a successful
+    # read of zero permits an unsigned image to become the default.
     # https://uefi.org/specs/UEFI/2.10/03_Boot_Manager.html#globally-defined-variables
     # https://docs.kernel.org/filesystems/efivarfs.html#efivarfs-a-u-efi-variable-filesystem
+    # https://manpages.debian.org/trixie/dash/dash.1.en.html#Simple_Commands
     if [ -d /sys/firmware/efi ]; then
         secure=/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c
-        [ -r "$secure" ] && [ "$(od -An -t u1 -j4 -N1 "$secure" | tr -d ' ')" = 0 ] ||
-            die 'Check that Secure Boot is disabled'
+        byte=$(od -An -t u1 -j4 -N1 "$secure") &&
+            printf '%s\n' "$byte" | grep -Eq '^[[:blank:]]*0$' ||
+            { echo 'kvmnet: Check that Secure Boot is disabled' >&2; exit 1; }
     fi
     # Reject source registrations as well as built DKMS modules. The image packages do not include
     # a prepared external-module build tree.
@@ -78,8 +73,23 @@ check_host() {
 # https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#Transaction_scripts
 # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk.8.scd#L448-L461
 running=$(uname -r)
+[ -n "$running" ] || die 'Unknown running release'
 action=${1:-status}
 fresh=no
+if [ "$action" != status ] && [ ! -e /.dockerenv ] && [ ! -d /proc/vz ]; then
+    # A missing image can mean an unmounted /boot. Check the second fstab field
+    # before treating the host as an offline tree. Only grep status 1 means no match.
+    # https://man7.org/linux/man-pages/man5/fstab.5.html#DESCRIPTION
+    # https://man7.org/linux/man-pages/man5/proc_pid_mounts.5.html#DESCRIPTION
+    # https://man7.org/linux/man-pages/man1/grep.1.html#EXIT_STATUS
+    if [ -f /etc/fstab ] && [ -r /proc/mounts ]; then
+        if grep -E '^[[:blank:]]*[^#[:space:]]+[[:blank:]]+/boot/*[[:space:]]' /etc/fstab >/dev/null; then
+            grep ' /boot ' /proc/mounts >/dev/null || { echo 'kvmnet: Separate /boot is not mounted' >&2; exit 1; }
+        else
+            [ "$?" -eq 1 ] || exit 1
+        fi
+    fi
+fi
 if [ "$action" = configure ] && [ ! -e "$state/family" ]; then
     [ ! -e "$state/original" ] || die 'Incomplete boot policy'
     family=$2
@@ -117,7 +127,11 @@ else
     active=$abi
 fi
 installed=$(kernels)
-fallback=$(printf '%s\n' "$installed" | vendor_versions | newest) || die 'No compatible distribution kernel found'
+# Keep discovery and ordering separate. A successful sort cannot certify
+# that the inventory filter read the architecture successfully.
+# https://manpages.debian.org/trixie/dash/dash.1.en.html#Pipelines
+candidates=$(printf '%s\n' "$installed" | vendor_versions)
+fallback=$(printf '%s\n' "$candidates" | newest) || die 'No compatible distribution kernel found'
 
 # Treat installed trackers as subscriptions. Restore must still be available when a driver marker
 # is damaged.
@@ -137,15 +151,21 @@ fi
 # https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/README.md#L16-L21
 check_driver() {
     if [ "$amdgpu" = yes ]; then
-        [ "$(cat /usr/share/kvmnet/amdgpu-abi)" = "$1" ] ||
+        # Compare only successful queries, even when the tool printed the expected
+        # value before it failed. A test around a substitution hides that status.
+        # https://manpages.debian.org/trixie/dash/dash.1.en.html#Simple_Commands
+        amd_abi=$(cat /usr/share/kvmnet/amdgpu-abi)
+        [ "$amd_abi" = "$1" ] ||
             die "Expected AMDGPU tracking package for $1"
-        [ "$(modinfo -k "$1" -F intree amdgpu)" = Y ] ||
+        intree=$(modinfo -k "$1" -F intree amdgpu)
+        [ "$intree" = Y ] ||
             die "Expected in-tree AMDGPU for $1"
         modprobe -S "$1" --show-depends amdgpu >/dev/null
     fi
     [ -n "$driver" ] || return 0
     for module in nvidia nvidia_uvm; do
-        [ "$(modinfo -k "$1" -F version "$module")" = "$driver" ] ||
+        version=$(modinfo -k "$1" -F version "$module")
+        [ "$version" = "$driver" ] ||
             die "Expected $module $driver for $1"
     done
     modprobe -S "$1" --show-depends nvidia_uvm >/dev/null
@@ -189,7 +209,7 @@ check_apk_refresh() {
 select_project() {
     check_driver "$abi"
     if [ "$fresh" = yes ]; then
-        printf '%s\n' "$installed" | vendor_versions | grep -Fxq "$local_image" ||
+        printf '%s\n' "$candidates" | grep -Fxq "$local_image" ||
             die 'Boot a distribution kernel before installing'
         mkdir -p "$state"
     elif [ "$family" = apk ] && [ -s "$state/selected" ]; then
@@ -210,8 +230,14 @@ case "$action" in
     status)
         printf 'running=%s\ninstalled=%s\nfallback=%s\n' "$running" "$abi" "$fallback"
         if [ -n "$driver" ]; then printf 'nvidia=%s\n' "$driver"; fi
-        if [ "$amdgpu" = yes ]; then printf 'amdgpu=%s\n' "$(cat /usr/share/kvmnet/amdgpu-abi)"; fi
-        if [ -s "$state/selected" ]; then printf 'selected=%s\n' "$(cat "$state/selected")"; fi ;;
+        if [ "$amdgpu" = yes ]; then
+            amd_abi=$(cat /usr/share/kvmnet/amdgpu-abi)
+            printf 'amdgpu=%s\n' "$amd_abi"
+        fi
+        if [ -s "$state/selected" ]; then
+            selected=$(cat "$state/selected")
+            printf 'selected=%s\n' "$selected"
+        fi ;;
     # Keep the debconf channels free even when a package invokes the public selection command
     # directly.
     # https://kernel-team.pages.debian.net/kernel-handbook/ch-update-hooks.html#s-kernel-hooks

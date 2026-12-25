@@ -2,7 +2,7 @@
 
 ## 仓库安装
 
-适用于 amd64 和 arm64，使用 GRUB 2 和 initramfs-tools。首次安装前从发行版内核启动，确认 Secure Boot 已关闭且控制台能选择备用内核。[检查驱动与空间](#系统要求)
+适用于 amd64 和 arm64，使用 GRUB 2 和 initramfs-tools。首次安装前从发行版内核启动，确认独立的 `/boot` 已挂载、Secure Boot 已关闭、控制台能选择备用内核。[检查驱动与空间](#系统要求)
 
 首次安装要求 [DKMS 登记为空](drivers.md#如何核对自己的机器)。如果已经遇到 `DKMS detected`，先[检查安装状态](recovery.md#首次安装时提示-dkms-detected)。
 

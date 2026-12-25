@@ -76,14 +76,16 @@ case "$pin" in *[!a-fA-F0-9]*) die 'Invalid SHA-256' ;; esac
 # Limit the installer to the machine names used by the two tested release builds.
 # https://man7.org/linux/man-pages/man1/uname.1.html#DESCRIPTION
 case "$(uname -m)" in x86_64|aarch64) ;; *) die 'Unsupported CPU' ;; esac
-# Read the SecureBoot byte after the four attribute bytes. The installer cannot enroll firmware
-# keys or establish trust when the variable is unreadable.
+# The SecureBoot byte follows four attribute bytes. Only a successful
+# read of zero permits an unsigned image to become the default.
 # https://uefi.org/specs/UEFI/2.10/03_Boot_Manager.html#globally-defined-variables
 # https://docs.kernel.org/filesystems/efivarfs.html#efivarfs-a-u-efi-variable-filesystem
+# https://manpages.debian.org/trixie/dash/dash.1.en.html#Simple_Commands
 if [ -d /sys/firmware/efi ]; then
     secure=/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c
-    [ -r "$secure" ] || die 'Cannot establish Secure Boot state'
-    [ "$(od -An -t u1 -j4 -N1 "$secure" | tr -d ' ')" = 0 ] || die 'Secure Boot is enabled'
+    byte=$(od -An -t u1 -j4 -N1 "$secure") &&
+        printf '%s\n' "$byte" | grep -Eq '^[[:blank:]]*0$' ||
+        { echo 'kvmnet: Check that Secure Boot is disabled' >&2; exit 1; }
 fi
 # Skip shared-kernel guests and hosts requiring external module rebuilds. The project ships
 # bootable images without a DKMS build tree.
@@ -108,8 +110,18 @@ fi
 # https://man7.org/linux/man-pages/man5/fstab.5.html#DESCRIPTION
 # https://man7.org/linux/man-pages/man5/proc_pid_mounts.5.html#DESCRIPTION
 [ -d /boot ] && [ -w /boot ] || die 'Mount /boot first'
-awk '$2=="/boot" && $1!~/^#/ { found=1 } END {exit !found}' /etc/fstab &&
-    { grep -q ' /boot ' /proc/mounts || die 'Separate /boot is not mounted'; }
+# A missing image can mean an unmounted /boot. Check the second fstab field
+# before treating the host as an offline tree. Only grep status 1 means no match.
+# https://man7.org/linux/man-pages/man5/fstab.5.html#DESCRIPTION
+# https://man7.org/linux/man-pages/man5/proc_pid_mounts.5.html#DESCRIPTION
+# https://man7.org/linux/man-pages/man1/grep.1.html#EXIT_STATUS
+if [ -f /etc/fstab ] && [ -r /proc/mounts ]; then
+    if grep -E '^[[:blank:]]*[^#[:space:]]+[[:blank:]]+/boot/*[[:space:]]' /etc/fstab >/dev/null; then
+        grep ' /boot ' /proc/mounts >/dev/null || { echo 'kvmnet: Separate /boot is not mounted' >&2; exit 1; }
+    else
+        [ "$?" -eq 1 ] || exit 1
+    fi
+fi
 rootfs=$(awk '$2=="/" {fs=$3} END {print fs}' /proc/mounts)
 # The tracker name also marks our uname release. Alpine adds its mkinitfs flavour at the end.
 # https://github.com/torvalds/linux/blob/v7.4/Makefile#L1450-L1457

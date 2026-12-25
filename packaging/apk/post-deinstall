@@ -16,7 +16,10 @@ set -eu
 # https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/syslinux/update-extlinux#L182-L214
 file=/etc/update-extlinux.conf
 if [ ! -L "$file" ] && [ -f "$file" ] && grep -qxF 'default=kvmnet' "$file"; then
-    case "$(cat /etc/kvmnet/original)" in
+    # Use only a complete origin read when changing the administrator's file.
+    # https://manpages.debian.org/trixie/dash/dash.1.en.html#Simple_Commands
+    original=$(cat /etc/kvmnet/original)
+    case "$original" in
         *-virt) fallback=virt ;;
         *-lts) fallback=lts ;;
         *) echo 'kvmnet: Unknown distribution kernel' >&2; exit 1 ;;
