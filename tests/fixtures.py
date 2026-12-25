@@ -6,7 +6,7 @@ from typing import Final
 
 from ci import licenses
 from ci.models import BBR, LLVM, Arch, BuildPlan, BuildResult, PackageFormat, SourceManifest
-from ci.naming import NVIDIA_VERSION, kernel_abi
+from ci.naming import NVIDIA_VERSION, PROJECT_NAME, build_user, kernel_abi
 from ci.plan import plan
 from ci.source import NVIDIA_COMMIT, SIGNERS
 from ci.validation import check_config, config_inputs
@@ -160,3 +160,19 @@ def build_result(arch: Arch, fmt: PackageFormat) -> BuildResult:
         result["nvidia"] = {"version": NVIDIA_VERSION, "commit": NVIDIA_COMMIT, "payload_bytes": 14}
         result["amdgpu"] = {"module_count": 2, "payload_bytes": 14, "shared_drm_bytes": 7}
     return result
+
+
+# Model the CRLF serial stream, /proc/version and memory sample that reach the signer.
+# https://github.com/torvalds/linux/blob/v7.4/init/version.c#L36-L39
+# https://docs.kernel.org/admin-guide/serial-console.html#linux-serial-console
+# https://man7.org/linux/man-pages/man5/proc_meminfo.5.html#DESCRIPTION
+def guest_version(abi: str) -> str:
+    return f"KVMNET-VERSION Linux version {abi} ({build_user()}@{PROJECT_NAME}) (Clang, LLD) #1\r\n"
+
+
+def boot_log(abi: str) -> str:
+    return (
+        guest_version(abi)
+        + "".join(f"{key}:    {value} kB\r\n" for key, value in MEMORY.items())
+        + f"KVMNET-OK {abi} bbr\r\n"
+    )

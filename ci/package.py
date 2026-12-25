@@ -2,6 +2,7 @@
 
 import gzip
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -55,10 +56,17 @@ DEPMOD_INDEXES: Final[tuple[str, ...]] = (
 # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#introduction-to-package-maintainer-scripts
 # https://rpm.org/docs/latest/manual/spec.html#macros
 def template(source: str, dest: Path, **values: str | Path | int) -> None:
-    text: str = Path(source).read_text().replace("@DEPMOD_INDEXES@", " ".join(DEPMOD_INDEXES))
-    for name, value in values.items():
-        text = text.replace(f"@{name}@", str(value))
-    dest.write_text(text, newline="\n")
+    # Match the template once per substitution, never rescan inserted paths or hook
+    # bodies. Reject a misspelled or obsolete input before writing an executable.
+    # https://docs.python.org/3.11/library/re.html#re.sub
+    text = Path(source).read_text()
+    markers = re.compile(r"@([A-Za-z_][A-Za-z_0-9]*)@")
+    fields = set(markers.findall(text))
+    if "DEPMOD_INDEXES" in fields:
+        values["DEPMOD_INDEXES"] = " ".join(DEPMOD_INDEXES)
+    if fields != values.keys():
+        raise ValueError(f"Template inputs differ in {source}: {sorted(fields ^ values.keys())}")
+    dest.write_text(markers.sub(lambda match: str(values[match[1]]), text), newline="\n")
     dest.chmod(0o755)
 
 
@@ -259,8 +267,10 @@ def debian(root: Path, meta: Path, dest: Path, plan: Plan, arch: str) -> None:
         preinst.write_text(guard + body, newline="\n")
         preinst.chmod(0o755)
         # Set archive ownership without root and choose xz level 6 for supported dpkg readers. All
-        # payload files here are root-owned.
+        # payload files here are root-owned. Scope the timestamp to each package tool.
         # https://manpages.debian.org/trixie/dpkg/dpkg-deb.1.en.html#OPTIONS
+        # https://manpages.debian.org/trixie/dpkg/dpkg-deb.1.en.html#ENVIRONMENT
+        # https://docs.python.org/3.11/library/subprocess.html#subprocess.run
         subprocess.run(
             [
                 "dpkg-deb",
@@ -271,6 +281,7 @@ def debian(root: Path, meta: Path, dest: Path, plan: Plan, arch: str) -> None:
                 path,
                 dest / f"{name}_{version}_{arch}.deb",
             ],
+            env=dict(os.environ, SOURCE_DATE_EPOCH=str(plan["serial"])),
             check=True,
         )
 
@@ -400,7 +411,6 @@ def alpine(root: Path, dest: Path, plan: Plan, arch: Arch) -> None:
 # https://reproducible-builds.org/docs/source-date-epoch/
 # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-mkpkg.8.scd#L21-L32
 def package(root: Path, dest: Path, plan: Plan, arch: Arch, fmt: PackageFormat) -> None:
-    os.environ["SOURCE_DATE_EPOCH"] = str(plan["serial"])
     if fmt == "apk":
         tools(root, fmt, kernel_abi(plan, fmt))
         # mkpkg records numeric owners. Supply a root-owned staging tree.

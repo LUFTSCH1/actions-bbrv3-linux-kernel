@@ -73,7 +73,11 @@ Description: {synopsis}
                 "-O",
             ],
             cwd=work,
-            env=dict(os.environ, DEB_HOST_ARCH=arch),
+            # Keep generated control metadata on the planned release clock even when
+            # packaging is invoked directly or another build set a different epoch.
+            # https://reproducible-builds.org/docs/source-date-epoch/
+            # https://docs.python.org/3.11/library/subprocess.html#subprocess.check_output
+            env=dict(os.environ, DEB_HOST_ARCH=arch, SOURCE_DATE_EPOCH=str(plan["serial"])),
         )
     # Add control metadata only after calculating payload size. DEBIAN is the builder's control
     # tree and must never count as installed data.
