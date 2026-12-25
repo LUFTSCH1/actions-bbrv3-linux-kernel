@@ -217,3 +217,14 @@ class Repository(unittest.TestCase):
             self.assertTrue(actions)
             for name in actions:
                 self.assertRegex(name, r"^actions/[\w-]+@v[1-9][0-9]*$")
+
+    # Polls and manual runs share a publisher. Require one workflow-level queue, no job-level
+    # queue keys and no cancellation. Check the exact syntax missing from actionlint 1.7.9.
+    # https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency#example-queueing-multiple-pending-runs
+    # https://github.com/rhysd/actionlint/blob/v1.7.9/parse.go#L678-L695
+    def test_release_queue(self) -> None:
+        workflow: str = Path(".github/workflows/release.yml").read_text()
+        settings: list[str] = re.findall(
+            r"(?m)^ *(?:concurrency|group|queue|cancel-in-progress):.*$", workflow
+        )
+        self.assertEqual(settings, ["concurrency:", "  group: kvmnet-release", "  queue: max"])

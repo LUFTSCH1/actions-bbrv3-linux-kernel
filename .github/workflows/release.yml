@@ -32,12 +32,12 @@ on:
 permissions:
   contents: read
 
-# Serialize changes to the shared repositories. Do not interrupt an active publication. A newer
-# poll can replace a pending run.
-# https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#concurrency
+# A build can span two polls. The default single pending slot lets a poll cancel a queued manual
+# run even with cancel-in-progress disabled. Keep one writer and queue up to 100 waiting runs.
+# https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency#example-queueing-multiple-pending-runs
 concurrency:
   group: kvmnet-release
-  cancel-in-progress: false
+  queue: max
 
 jobs:
   # A tag can share a branch name. Require the default branch and a separate opt-in for the
@@ -258,6 +258,10 @@ jobs:
       - name: Verify both release signatures and all assets
         id: verify
         working-directory: assets
+        # Explicit Bash adds pipefail. A failed digest process must not leave an output pin
+        # just because cut successfully copied a partial record.
+        # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idstepsshell
+        shell: bash
         run: |
           archive=$(sha256sum archive.asc | cut -d' ' -f1)
           mldsa=$(sha256sum kvmnet.mldsa.pub | cut -d' ' -f1)

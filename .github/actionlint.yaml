@@ -1,0 +1,10 @@
+# GitHub accepts queue: max, but actionlint 1.7.9 recognizes only group and cancel-in-progress.
+# Filter just its unknown-key diagnostic for this workflow. tests/test_files.py checks the block
+# until the parser supports queue. Remove this exception when updating to a supporting release.
+# https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#concurrency
+# https://github.com/rhysd/actionlint/blob/v1.7.9/parse.go#L678-L695
+# https://github.com/rhysd/actionlint/blob/v1.7.9/docs/config.md#L27-L40
+paths:
+  .github/workflows/release.yml:
+    ignore:
+      - '^unexpected key "queue" for "concurrency" section\. expected one of "cancel-in-progress", "group"$'
