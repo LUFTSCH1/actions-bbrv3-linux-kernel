@@ -4,7 +4,7 @@ import subprocess
 from pathlib import Path
 
 from ci.core.models import Arch, PackageFormat, Plan
-from ci.core.naming import ARCHES, kernel_abi
+from ci.core.naming import ARCHES, FORMATS, kernel_abi
 from ci.packaging import alpine, debian, rpm
 from ci.packaging.payload import tools
 
@@ -14,6 +14,11 @@ from ci.packaging.payload import tools
 # https://reproducible-builds.org/docs/source-date-epoch/
 # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-mkpkg.8.scd#L21-L32
 def package(root: Path, dest: Path, plan: Plan, arch: Arch, fmt: PackageFormat) -> None:
+    # Direct callers can bypass argparse. Validate both axes before moving files or
+    # changing ownership. Literal annotations only constrain the static type checker.
+    # https://docs.python.org/3.11/library/typing.html#typing.Literal
+    if fmt not in FORMATS or arch not in ARCHES:
+        raise ValueError(f"Unsupported package target: {fmt}-{arch}")
     if fmt == "apk":
         tools(root, fmt, kernel_abi(plan, fmt))
         # mkpkg records numeric owners. Supply a root-owned staging tree.

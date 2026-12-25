@@ -9,9 +9,11 @@ import tempfile
 import unittest
 from contextlib import chdir
 from pathlib import Path
+from typing import cast
 from unittest.mock import patch
 
 from ci.core import artifacts
+from ci.core.models import Arch, PackageFormat
 from ci.core.naming import (
     AMDGPU_PACKAGE,
     ARCHES,
@@ -71,6 +73,24 @@ class PackageTemplates(unittest.TestCase):
                 self.assertFalse(out.exists())
             payload.template(str(src), out, PATH="/@VALUE@/lib", VALUE="test")
             self.assertEqual(out.read_text(), "/@VALUE@/lib test /@VALUE@/lib")
+
+    # Invalid external values can still reach a typed function at runtime. Reject the
+    # target before moving lib or handing the tree to chown.
+    # https://docs.python.org/3.11/library/typing.html#typing.Literal
+    def test_unknown_target_preserves_staging(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(native, "tools") as tools,
+            patch("ci.packaging.native.subprocess.run") as run,
+        ):
+            root = Path(tmp)
+            (root / "lib").mkdir()
+            for arch, fmt in (("x86_64", "unknown"), ("unknown", "apk")):
+                with self.assertRaisesRegex(ValueError, "Unsupported package target"):
+                    native.package(root, root, PLAN, cast(Arch, arch), cast(PackageFormat, fmt))
+                self.assertEqual(list(root.iterdir()), [root / "lib"])
+            run.assert_not_called()
+            tools.assert_not_called()
 
     # No package target may change the release clock of the next invocation.
     # https://docs.python.org/3.11/library/subprocess.html#subprocess.run

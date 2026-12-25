@@ -5,23 +5,65 @@ import os
 from pathlib import Path
 
 from ci.core.artifacts import ALPINE, SITE
-from ci.core.naming import ARCHES, PROJECT_NAME
+from ci.core.models import Arch, RepositoryManifest
+from ci.core.naming import ARCHES, PROJECT_NAME, native_filename, package_names, package_version
 from ci.publish.keys import detached
 from ci.publish.tools import output, run, save
 
 
-# Build one Packages index per Debian architecture. Count actual Package fields, ignoring words in
-# continuation lines and descriptions.
-# https://manpages.debian.org/trixie/apt-utils/apt-ftparchive.1.en.html#DESCRIPTION
+# Policy §5.1 uses empty lines between stanzas, case-insensitive field names and
+# indented continuations. Inspect the scalar fields of apt-ftparchive output only.
+# A repeated package can hide a missing one in a count. Match each planned name once
+# and bind the index to the original DEB bytes before signing the Release file.
 # https://www.debian.org/doc/debian-policy/ch-controlfields.html#syntax-of-control-files
-def apt(key: str) -> None:
+# https://wiki.debian.org/DebianRepository/Format#Filename
+# https://wiki.debian.org/DebianRepository/Format#Size.2C_MD5sum.2C_SHA1.2C_SHA256.2C_SHA512
+# https://manpages.debian.org/trixie/apt/apt-secure.8.en.html#SIGNED_REPOSITORIES
+def check_apt_index(plan: RepositoryManifest, arch: Arch, data: bytes) -> None:
+    machine = ARCHES[arch]
+    (build,) = (b for b in plan["builds"] if b["format"] == "deb" and b["arch"] == arch)
+    pending = set(package_names(plan["abi"], "deb").values())
+    scalars = {"package", "architecture", "version", "filename", "size", "sha256"}
+    for stanza in data.decode("utf-8").rstrip("\n").split("\n\n"):
+        fields: dict[str, str] = {}
+        field = ""
+        for line in stanza.split("\n"):
+            if line.startswith((" ", "\t")):
+                if not field or field in scalars:
+                    raise ValueError(f"Invalid APT continuation for {machine}: {field}")
+                continue
+            field, sep, value = line.partition(":")
+            field = field.lower()
+            if not sep or not field or field in fields:
+                raise ValueError(f"Invalid APT field for {machine}: {field}")
+            fields[field] = value.strip(" \t")
+        name = fields.get("package", "")
+        if name not in pending:
+            raise ValueError(f"Unexpected or repeated APT package for {machine}: {name}")
+        pending.remove(name)
+        filename = native_filename(plan, "deb", arch, name)
+        relative = f"pool/{machine}/{filename}"
+        if (
+            fields.get("architecture") != machine
+            or fields.get("version") != package_version(plan, "deb")
+            or fields.get("filename") != relative
+            or fields.get("size") != str((SITE / "apt" / relative).stat().st_size)
+            or fields.get("sha256") != build["unsigned_sha256"][filename]
+        ):
+            raise ValueError(f"APT index differs from build for {machine}: {name}")
+    if pending:
+        raise ValueError(f"Missing APT packages for {machine}: {sorted(pending)}")
+
+
+# Write one index per native Debian architecture, using the same map for Release.
+# https://manpages.debian.org/trixie/apt-utils/apt-ftparchive.1.en.html#DESCRIPTION
+def apt(plan: RepositoryManifest, key: str) -> None:
     repo: Path = SITE / "apt"
     dist: Path = repo / "dists/stable"
-    for arch in ARCHES.values():
+    for native, arch in ARCHES.items():
         idx: Path = dist / f"main/binary-{arch}/Packages"
         data: bytes = output("apt-ftparchive", "-a", arch, "packages", f"pool/{arch}", cwd=repo)
-        if sum(line.startswith(b"Package: ") for line in data.splitlines()) != 7:
-            raise ValueError(f"APT package count for {arch}")
+        check_apt_index(plan, native, data)
         save(idx, data)
         save(idx.with_suffix(".gz"), gzip.compress(data, mtime=0))
     # Generate Release after writing every index so the signed hashes cover both compressed and
@@ -34,7 +76,7 @@ def apt(key: str) -> None:
         "Label": "kvmnet",
         "Suite": "stable",
         "Codename": "stable",
-        "Architectures": "amd64 arm64",
+        "Architectures": " ".join(ARCHES.values()),
         "Components": "main",
     }.items():
         args.extend(["-o", f"APT::FTPArchive::Release::{field}={value}"])
@@ -131,7 +173,7 @@ def apk(ec: Path) -> None:
         "sh",
         "-ec",
         """
-        for dir in /repo/x86_64 /repo/aarch64; do
+        for dir do
             cd "$dir"
             echo "Signing APK in $dir"
             apk adbsign --allow-untrusted --reset-signatures --sign-key /key ./*.apk
@@ -141,4 +183,10 @@ def apk(ec: Path) -> None:
             apk mkndx --keys-dir /public --sign-key /key -o Packages.adb ./*.apk
         done
         """,
+        # With sh -c the first operand is $0. Pass architectures separately as "$@"
+        # so the loop sees the same targets as the build and collection phases.
+        # https://pubs.opengroup.org/onlinepubs/9799919799/utilities/sh.html#tag_20_110_05
+        # https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#tag_19_09_04_03
+        "sign-apk",
+        *(f"/repo/{arch}" for arch in ARCHES),
     )

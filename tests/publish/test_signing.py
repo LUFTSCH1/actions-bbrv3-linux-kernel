@@ -25,7 +25,7 @@ from ci.core.models import (
     SigningIdentity,
     SourceManifest,
 )
-from ci.core.naming import ARCHES, PACKAGE, kernel_abi, package_files
+from ci.core.naming import ARCHES, PACKAGE, kernel_abi, package_files, package_version
 from ci.jobs import pages
 from ci.packaging import alpine, debian, payload, rpm
 from ci.publish import indexes, keys, site
@@ -118,32 +118,98 @@ class SignaturePolicy(unittest.TestCase):
                     )
                 else:
                     self.assertIsNone(secrets)
-        with patch.dict(os.environ, {}, clear=True), self.assertRaises(KeyError):
-            keys.take_signing_keys(True)
+        # A missing secret can be absent or empty. Neither representation may leave
+        # other production secrets in a long-lived caller's environment.
+        # https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets#using-secrets-in-a-workflow
+        for name in variables:
+            for value in (None, ""):
+                with self.subTest(name=name, value=value), patch.dict(os.environ, variables):
+                    if value is None:
+                        del os.environ[name]
+                    else:
+                        os.environ[name] = value
+                    with self.assertRaisesRegex(KeyError, name):
+                        keys.take_signing_keys(True)
+                    self.assertTrue(variables.keys().isdisjoint(os.environ))
 
-    # Debian control fields start in column one. The same text inside a continuation
-    # cannot compensate for a missing package or turn a valid index into an oversized one.
+    # A failure inside the generator resumes it at yield. Restore prior settings
+    # whether the parent had a local GnuPG home or no environment at all.
+    # https://docs.python.org/3.11/library/contextlib.html#contextlib.contextmanager
+    def test_signing_home_cleanup(self) -> None:
+        for old in ({}, {"GNUPGHOME": "/existing", "LC_ALL": "C.UTF-8"}):
+            with (
+                patch.dict(os.environ, old, clear=True),
+                patch("ci.publish.keys.subprocess.run") as stop,
+            ):
+                with self.assertRaisesRegex(ValueError, "interrupted"), keys.signing_home() as home:
+                    self.assertEqual(os.environ["LC_ALL"], "C")
+                    self.assertEqual(os.environ["GNUPGHOME"], str(home))
+                    self.assertTrue(home.is_dir())
+                    raise ValueError("interrupted")
+                self.assertFalse(home.exists())
+                self.assertEqual(dict(os.environ), old)
+                stop.assert_called_once_with(
+                    ["gpgconf", "--homedir", str(home), "--kill", "gpg-agent"], check=True
+                )
+
+    # Build a complete two-architecture Packages fixture, then alter only one field.
+    # Description continuations cannot add records. Corruption must stop signing even
+    # when the new index has exactly as many Package fields as the original.
     # https://www.debian.org/doc/debian-policy/ch-controlfields.html#syntax-of-control-files
-    def test_apt_counts_only_package_fields(self) -> None:
-        def index(count: int) -> bytes:
-            packages = [f"Package: sample-{i}\nDescription: example\n" for i in range(count)]
-            packages[0] += " Package: prose\n"
-            return "\n".join(packages).encode()
-
+    # https://wiki.debian.org/DebianRepository/Format#Filename
+    def test_apt_matches_each_planned_binary_before_signing(self) -> None:
+        builds: list[PackagedBuild] = []
+        rows: dict[str, list[str]] = {}
+        for arch, machine in ARCHES.items():
+            files = package_files(SOURCE, "deb", arch)
+            hashes = {name: hashlib.sha256(name.encode()).hexdigest() for name in files}
+            builds.append(
+                {**build_result(arch, "deb"), "unsigned_sha256": hashes, "packages": files}
+            )
+            rows[machine] = [
+                f"Package: {name.split('_')[0]}\nVersion: {package_version(SOURCE, 'deb')}\n"
+                f"Architecture: {machine}\nFilename: pool/{machine}/{name}\nSize: {len(name)}\nSHA256: {pin}\n"
+                "Description: example\n Package: prose\n"
+                for name, pin in hashes.items()
+            ]
+        plan: RepositoryManifest = {**SOURCE, "builds": builds}
+        amd = rows["amd64"]
+        valid = "\n".join(amd)
         with (
             tempfile.TemporaryDirectory() as tmp,
             chdir(tmp),
-            patch.object(indexes, "output", return_value=index(7)) as output,
+            patch.object(
+                indexes,
+                "output",
+                side_effect=[valid.encode(), "\n".join(rows["arm64"]).encode(), b"Release"],
+            ) as output,
             patch.object(indexes, "run"),
             patch.object(indexes, "detached") as sign,
         ):
-            indexes.apt("trial")
+            for build in builds:
+                pool = artifacts.SITE / artifacts.package_folders(build["arch"])["deb"]
+                pool.mkdir(parents=True)
+                for filename in build["unsigned_sha256"]:
+                    (pool / filename).write_bytes(filename.encode())
+            indexes.apt(plan, "trial")
             sign.assert_called_once()
             sign.reset_mock()
-            output.return_value = index(6)
-            with self.assertRaisesRegex(ValueError, "APT package count"):
-                indexes.apt("trial")
-            sign.assert_not_called()
+            output.side_effect = None
+            for invalid in (
+                "\n".join(amd[1:]),
+                "\n".join([amd[1], *amd[1:]]),
+                valid.replace("Architecture: amd64", "Architecture: arm64", 1),
+                valid.replace("Version: ", "Version: 0", 1),
+                valid.replace("Filename: pool/", "Filename: other/", 1),
+                valid.replace("Size: ", "Size: 1", 1),
+                valid.replace("SHA256: ", "SHA256: 0", 1),
+                valid.replace("\nDescription:", "\n extra\nDescription:", 1),
+                valid.replace("SHA256: ", "sha256: duplicate\nSHA256: ", 1),
+            ):
+                output.return_value = invalid.encode()
+                with self.assertRaisesRegex(ValueError, "APT"):
+                    indexes.apt(plan, "trial")
+                sign.assert_not_called()
 
     # Confirm that both RPM macro generations resolve to the same full signing fingerprint.
     # https://rpm.org/docs/4.20.x/man/rpmsign.8.html#configuring-signing-keys
@@ -272,6 +338,7 @@ def tiny_packages(metadata: SourceManifest) -> RepositoryManifest:
             builds.append(
                 {
                     **build_result(arch, fmt),
+                    "unsigned_sha256": {name: digest(dest / name) for name in files},
                     "packages": {f"{folder}/{path}": name for path, name in files.items()},
                 }
             )
@@ -336,7 +403,6 @@ class SigningIntegration(unittest.TestCase):
         for directory in ("setup", "packaging", "tests"):
             shutil.copytree(directory, Path(root) / directory)
         self.enterContext(chdir(root))
-        self.enterContext(patch.dict(os.environ, LC_ALL="C"))
         Path("work").mkdir()
         artifacts.SITE.mkdir()
         artifacts.ASSETS.mkdir()
@@ -350,58 +416,53 @@ class SigningIntegration(unittest.TestCase):
         for asset in site.source_files(metadata):
             asset.write_text(asset.name)
             shutil.copyfile(asset, sources / asset.name)
-        with tempfile.TemporaryDirectory() as tmp:
-            home: Path = Path(tmp)
-            os.environ["GNUPGHOME"] = tmp
-            try:
-                identity, ec, pq = keys.prepare_keys(home, None)
-                key: str = identity["fingerprint"]
-                indexes.apt(key)
-                indexes.rpm(home, key)
-                indexes.apk(ec)
-                # The Pages artifact publishes the entire directory. No additional key
-                # material may be staged even when the release bundle would filter it out.
-                # https://github.com/actions/upload-pages-artifact#artifact-validation
-                extra: Path = artifacts.SITE / "keys/unexpected"
-                extra.touch()
-                with self.assertRaisesRegex(ValueError, "Unexpected public key files"):
-                    site.publish_files(metadata, identity, pq)
-                extra.unlink()
-                certificate: Path = artifacts.SITE / "keys/archive.asc"
-                exported: bytes = certificate.read_bytes()
-                certificate.write_bytes(exported + b"\n")
-                with self.assertRaisesRegex(ValueError, "Invalid public key file"):
-                    site.publish_files(metadata, identity, pq)
-                certificate.write_bytes(exported)
-                manifest: ReleaseManifest = site.publish_files(metadata, identity, pq)
-                self.assertGreater(manifest["gpg_expires"], time.time())
-                # Match the visible values to the actual exports and keep historical notes
-                # independent of the current signing environment and Pages deployment.
-                # https://manpages.debian.org/trixie/apt/apt-secure.8.en.html#REPOSITORY_CONFIGURATION
-                html: str = (artifacts.SITE / "index.html").read_text(encoding="utf-8")
-                with patch.dict(os.environ, GPG_FINGERPRINT="different"):
-                    notes: str = release_notes(manifest)
-                for value in (key, key_fields(manifest)["gpg_expiry"]):
-                    self.assertIn(value, html)
-                    self.assertIn(value, notes)
-                for name in PUBLIC_KEYS:
-                    pin: str = digest(artifacts.SITE / "keys" / name)
-                    self.assertIn(f'href="keys/{name}"', html)
-                    self.assertIn(f"<code>{pin}</code>", html)
-                    self.assertIn(f"| `{name}` | `{pin}` |", notes)
-                # Ensure Pages verification covers every published package and transitive index.
-                # https://manpages.debian.org/trixie/apt/apt-secure.8.en.html#SIGNED_REPOSITORIES
-                checks: dict[str, str] = pages.published_files(artifacts.ASSETS)
-                self.assertEqual(
-                    checks,
-                    {
-                        p.relative_to(artifacts.SITE).as_posix(): digest(p)
-                        for p in artifacts.SITE.rglob("*")
-                        if p.is_file()
-                    },
-                )
-            finally:
-                subprocess.run(["gpgconf", "--kill", "gpg-agent"])
+        with keys.signing_home() as home:
+            identity, ec, pq = keys.prepare_keys(home, None)
+            key: str = identity["fingerprint"]
+            indexes.apt(metadata, key)
+            indexes.rpm(home, key)
+            indexes.apk(ec)
+            # The Pages artifact publishes the entire directory. No additional key
+            # material may be staged even when the release bundle would filter it out.
+            # https://github.com/actions/upload-pages-artifact#artifact-validation
+            extra: Path = artifacts.SITE / "keys/unexpected"
+            extra.touch()
+            with self.assertRaisesRegex(ValueError, "Unexpected public key files"):
+                site.publish_files(metadata, identity, pq)
+            extra.unlink()
+            certificate: Path = artifacts.SITE / "keys/archive.asc"
+            exported: bytes = certificate.read_bytes()
+            certificate.write_bytes(exported + b"\n")
+            with self.assertRaisesRegex(ValueError, "Invalid public key file"):
+                site.publish_files(metadata, identity, pq)
+            certificate.write_bytes(exported)
+            manifest: ReleaseManifest = site.publish_files(metadata, identity, pq)
+            self.assertGreater(manifest["gpg_expires"], time.time())
+            # Match the visible values to the actual exports and keep historical notes
+            # independent of the current signing environment and Pages deployment.
+            # https://manpages.debian.org/trixie/apt/apt-secure.8.en.html#REPOSITORY_CONFIGURATION
+            html: str = (artifacts.SITE / "index.html").read_text(encoding="utf-8")
+            with patch.dict(os.environ, GPG_FINGERPRINT="different"):
+                notes: str = release_notes(manifest)
+            for value in (key, key_fields(manifest)["gpg_expiry"]):
+                self.assertIn(value, html)
+                self.assertIn(value, notes)
+            for name in PUBLIC_KEYS:
+                pin: str = digest(artifacts.SITE / "keys" / name)
+                self.assertIn(f'href="keys/{name}"', html)
+                self.assertIn(f"<code>{pin}</code>", html)
+                self.assertIn(f"| `{name}` | `{pin}` |", notes)
+            # Ensure Pages verification covers every published package and transitive index.
+            # https://manpages.debian.org/trixie/apt/apt-secure.8.en.html#SIGNED_REPOSITORIES
+            checks: dict[str, str] = pages.published_files(artifacts.ASSETS)
+            self.assertEqual(
+                checks,
+                {
+                    p.relative_to(artifacts.SITE).as_posix(): digest(p)
+                    for p in artifacts.SITE.rglob("*")
+                    if p.is_file()
+                },
+            )
             # Re-import the same disposable keys through the production path.
             private: Path = home / "private"
             pins: dict[str, str] = manifest["keys"]
@@ -422,22 +483,19 @@ class SigningIntegration(unittest.TestCase):
             for mismatch in (None, "GPG_FINGERPRINT", "APK_PUBLIC_SHA256", "MLDSA_PUBLIC_SHA256"):
                 with (
                     self.subTest(mismatch=mismatch),
-                    tempfile.TemporaryDirectory() as fresh,
-                    patch.dict(os.environ, env, GNUPGHOME=fresh),
-                    patch.object(keys, "SITE", Path(fresh) / "site") as trial_site,
+                    patch.dict(os.environ, env),
+                    keys.signing_home() as fresh,
+                    patch.object(keys, "SITE", fresh / "site") as trial_site,
                 ):
                     trial_site.mkdir()
-                    try:
-                        secrets = keys.take_signing_keys(True)
-                        if mismatch is not None:
-                            os.environ[mismatch] = "wrong"
-                            with self.assertRaisesRegex(ValueError, "pinned identities"):
-                                keys.prepare_keys(Path(fresh), secrets)
-                        else:
-                            imported, _, _ = keys.prepare_keys(Path(fresh), secrets)
-                            self.assertEqual(imported, identity)
-                    finally:
-                        subprocess.run(["gpgconf", "--kill", "gpg-agent"])
+                    secrets = keys.take_signing_keys(True)
+                    if mismatch is not None:
+                        os.environ[mismatch] = "wrong"
+                        with self.assertRaisesRegex(ValueError, "pinned identities"):
+                            keys.prepare_keys(fresh, secrets)
+                    else:
+                        imported, _, _ = keys.prepare_keys(fresh, secrets)
+                        self.assertEqual(imported, identity)
 
         for arch in ARCHES:
             repo: Path = artifacts.SITE / "rpm" / arch

@@ -5,7 +5,7 @@ from pathlib import Path
 
 from ci.core.artifacts import ALPINE
 from ci.core.models import Arch, Plan
-from ci.core.naming import PACKAGE, homepage, package_version
+from ci.core.naming import PACKAGE, homepage, native_filename, package_version
 
 
 # Use apk's native v3 metadata writer offline with a read-only payload. Depend on mkinitfs and
@@ -58,7 +58,7 @@ def build(root: Path, dest: Path, plan: Plan, arch: Arch) -> None:
             "-I",
             "depends:mkinitfs",
             "-o",
-            f"/out/{PACKAGE}-{version}.apk",
+            f"/out/{native_filename(plan, 'apk', arch, PACKAGE)}",
         ],
         check=True,
     )

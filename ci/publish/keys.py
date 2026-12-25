@@ -2,13 +2,41 @@
 
 import base64
 import os
+import subprocess
+import tempfile
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from ci.core.artifacts import ROOT, SITE, digest
 from ci.core.models import SigningIdentity
 from ci.publish.downloads import PUBLIC_KEYS
 from ci.publish.tools import output, run, save
+
+
+# Keep key imports, gpg-agent and rpmsign in one private home. Only this single-threaded
+# job changes the process environment. Restore the two settings on every exit and target
+# the temporary agent explicitly, even when the caller already uses its own GNUPGHOME.
+# https://manpages.debian.org/trixie/gpg/gpg.1.en.html#Ephemeral_home_directories
+# https://manpages.debian.org/trixie/gpgconf/gpgconf.1.en.html#homedir
+# https://manpages.debian.org/trixie/gpgconf/gpgconf.1.en.html#kill
+# https://docs.python.org/3.11/library/contextlib.html#contextlib.contextmanager
+# https://docs.python.org/3.11/library/tempfile.html#tempfile.TemporaryDirectory
+@contextmanager
+def signing_home() -> Iterator[Path]:
+    with tempfile.TemporaryDirectory() as tmp:
+        settings = {"GNUPGHOME": tmp, "LC_ALL": "C"}
+        previous = {name: os.environ.get(name) for name in settings}
+        try:
+            os.environ.update(settings)
+            yield Path(tmp)
+        finally:
+            for name, old in previous.items():
+                if old is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = old
+            subprocess.run(["gpgconf", "--homedir", tmp, "--kill", "gpg-agent"], check=True)
 
 
 # Parse GnuPG's colon records, including algorithm, curve and capabilities. The project accepts
@@ -155,8 +183,13 @@ def take_signing_keys(production: bool) -> dict[str, str] | None:
         "kvmnet.ec": "RELEASE_APK_B64",
         "kvmnet.mldsa": "RELEASE_MLDSA_B64",
     }
-    if production:
-        return {name: os.environ.pop(variable) for name, variable in variables.items()}
-    for variable in variables.values():
-        os.environ.pop(variable, None)
-    return None
+    # GitHub substitutes an empty string for an unset secret. Consume every input first
+    # so a missing variable cannot leave later ones available to a subsequent subprocess.
+    # https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets#using-secrets-in-a-workflow
+    values = {name: os.environ.pop(variable, "") for name, variable in variables.items()}
+    if not production:
+        return None
+    for name, value in values.items():
+        if not value:
+            raise KeyError(variables[name])
+    return values

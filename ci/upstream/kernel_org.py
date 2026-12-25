@@ -1,11 +1,11 @@
 """Download kernel.org archives and verify signatures over the uncompressed tar."""
 
-import hashlib
 import subprocess
 import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 
+from ci.core.artifacts import digest
 from ci.core.transfer import CURL_HTTPS, download_input
 
 
@@ -75,10 +75,8 @@ def signed_tar(
     # signature below is an independent requirement.
     # https://www.kernel.org/category/signatures.html#kernel-org-checksum-autosigner-and-sha256sums-asc
     # https://docs.python.org/3.11/library/hashlib.html#hashlib.file_digest
-    if sha256 is not None:
-        with archive.open("rb") as handle:
-            if hashlib.file_digest(handle, "sha256").hexdigest() != sha256:
-                raise ValueError(f"{archive.name} differs from the planned SHA-256")
+    if sha256 is not None and digest(archive) != sha256:
+        raise ValueError(f"{archive.name} differs from the planned SHA-256")
     # Use a fresh keyring to avoid ambient trust. WKD or a keyserver can supply the key, but its
     # pinned full fingerprint determines acceptance.
     # https://www.kernel.org/category/signatures.html#using-the-web-key-directory

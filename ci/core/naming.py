@@ -135,15 +135,23 @@ def download_name(plan: Plan, fmt: PackageFormat, arch: Arch, role: str) -> str:
 # Predict the output of the native packaging tools independently of their staging directories.
 # https://manpages.debian.org/trixie/dpkg/dpkg-deb.1.en.html#COMMANDS
 # https://rpm.org/docs/6.1.x/manual/spec.html#subpackages
-def package_files(plan: Plan, fmt: PackageFormat, arch: Arch) -> dict[str, str]:
-    """Map native filenames to unambiguous, signed Release attachment names."""
+# https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-mkpkg.8.scd#L11-L29
+def native_filename(plan: Plan, fmt: PackageFormat, arch: Arch, name: str) -> str:
     version = package_version(plan, fmt)
     machine = package_arch(fmt, arch)
-    names = package_names(plan["abi"], fmt)
     if fmt == "deb":
-        suffix = f"_{version}_{machine}.deb"
-    elif fmt == "rpm":
-        suffix = f"-{version}.{machine}.rpm"
-    else:
-        suffix = f"-{version}.apk"
-    return {name + suffix: download_name(plan, fmt, arch, role) for role, name in names.items()}
+        return f"{name}_{version}_{machine}.deb"
+    if fmt == "rpm":
+        return f"{name}-{version}.{machine}.rpm"
+    if fmt == "apk":
+        return f"{name}-{version}.apk"
+    raise ValueError(f"Unsupported package format: {fmt}")
+
+
+# Keep the native name in the repository and disambiguate architecture on GitHub.
+# https://docs.github.com/en/rest/releases/assets#upload-a-release-asset
+def package_files(plan: Plan, fmt: PackageFormat, arch: Arch) -> dict[str, str]:
+    return {
+        native_filename(plan, fmt, arch, name): download_name(plan, fmt, arch, role)
+        for role, name in package_names(plan["abi"], fmt).items()
+    }
