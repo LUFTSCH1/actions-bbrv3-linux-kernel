@@ -15,9 +15,12 @@ trap 'rm -rf "$tmp"' EXIT
 # https://docs.openssl.org/3.5/man1/openssl-x509/#input-output-and-general-purpose-options
 # https://github.com/torvalds/linux/blob/v7.4/scripts/extract-module-sig.pl#L8-L17
 openssl x509 -inform DER -in "$out/certs/signing_key.x509" -out "$tmp/kernel.pem"
-for module do
-    perl "$src/scripts/extract-module-sig.pl" -0 "$module" > "$tmp/content"
-    perl "$src/scripts/extract-module-sig.pl" -s "$module" > "$tmp/signature"
+# The extractor reports sizes for every file. Keep one diagnostic on failure, naming the
+# object. A function under ! cannot rely on errexit, so chain all three commands explicitly.
+# https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#set
+verify_module() {
+    perl "$src/scripts/extract-module-sig.pl" -0 "$1" > "$tmp/content" &&
+    perl "$src/scripts/extract-module-sig.pl" -s "$1" > "$tmp/signature" &&
     # Verify the exact binary content using only the build's signer. Module signing does not use
     # the default S/MIME certificate purpose.
     # https://docs.openssl.org/3.5/man1/openssl-cms/#verification-options
@@ -26,4 +29,12 @@ for module do
     openssl cms -verify -binary -nointern -purpose any -inform DER \
         -CAfile "$tmp/kernel.pem" -certfile "$tmp/kernel.pem" \
         -in "$tmp/signature" -content "$tmp/content" -out /dev/null
+}
+for module do
+    if ! verify_module "$module" 2>"$tmp/report"; then
+        printf 'Module signature verification failed: %s\n' "$module" >&2
+        cat "$tmp/report" >&2
+        exit 1
+    fi
 done
+printf 'Verified %s module signatures\n' "$#"

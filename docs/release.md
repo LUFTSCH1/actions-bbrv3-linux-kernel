@@ -291,7 +291,13 @@ APK 的 `.ko.gz` 在打包所用的 Alpine 容器环境中用 `kmod` 生成依�
 
 启动失败时，先查看串口日志中的首个错误和 `KVMNET-FAIL` 的阶段名。已生成的配置和串口日志会保存为 `diagnostics-<格式>-<架构>`，保留一天。
 
-最后一个参数可选 `deb`、`rpm`、`apk`。重放已发布版本时，按[验签说明](signing.md)核对 Linux 源包、`bbr.patch` 和 `manifest.json`，常规包还需 `open-gpu-kernel-modules-<版本>.tar.gz`。将这些文件放入 `out/source/`，检出清单中的项目提交，在 `llvm.ubuntu` 对应版本的 Ubuntu 上用 `--manifest out/source/manifest.json` 安装原版工具链后运行构建命令。若该版本使用 APT，旧修订可能已被上游移除。
+最后一个参数可选 `deb`、`rpm`、`apk`。
+
+重放已发布版本时，跳过重新规划和生成补丁。
+
+1. 按[验签说明](signing.md#验证下载)核对 `verification.tar` 和 `source.tar`，检出清单中的项目提交。在 `llvm.ubuntu` 对应版本的 Ubuntu 上操作。
+2. 将 `verification.tar` 中的 `manifest.json` 和 `source.tar` 中的 `linux-<版本>.tar.xz`、`linux-<版本>.tar.sign`、`bbr.patch` 放在 `out/source/` 下。DEB 和 RPM 还需 `open-gpu-kernel-modules-<版本>.tar.gz`。[解包前检查](../ci/build.py)会核对 Linux 归档、分离签名和补丁的摘要。
+3. 用 `sh ci/install-build-tools.sh "$(uname -m)" --manifest out/source/manifest.json` 安装原版工具链，再执行预检和 `python3 -m ci.build deb` 等构建命令。若原版使用 APT，旧修订可能已被上游移除。本地默认[构建署名](kernel.md#构建署名与二进制清理)为 `local-build`，签名密钥由本轮构建生成。
 
 ### LLVM 版本与构建中断
 

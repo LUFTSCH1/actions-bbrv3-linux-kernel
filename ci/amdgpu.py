@@ -1,6 +1,5 @@
 """Split the signed, in-tree DRM modules from the regular server image."""
 
-import subprocess
 from pathlib import Path
 from typing import Final
 
@@ -29,7 +28,7 @@ def check_dependencies(modules: Path) -> None:
 # not prove either was delivered.
 # https://github.com/torvalds/linux/blob/v7.4/drivers/gpu/drm/amd/amdgpu/Kconfig#L3-L37
 # https://docs.kernel.org/kbuild/modules.html#module-installation
-def split(tree: Path, root: Path, abi: str) -> AmdgpuModules:
+def split(root: Path, abi: str) -> AmdgpuModules:
     relative: Path = Path("lib/modules") / abi
     modules: Path = root / relative
     directory: Path = modules / DRM
@@ -48,12 +47,10 @@ def split(tree: Path, root: Path, abi: str) -> AmdgpuModules:
         deps: set[str] = set(field(module, "depends").replace("-", "_").split(","))
         if deps & private:
             raise ValueError(f"{module.name} depends on AMD-only helpers: {sorted(deps & private)}")
-    # Verify signatures before moving files. Keep the original module paths and account for the
-    # shared core separately to avoid double counting.
+    # The common staging check already verified every in-tree module. Move the original bytes
+    # intact and account for the shared core separately to avoid double counting.
     # https://docs.kernel.org/admin-guide/module-signing.html#signed-modules-and-stripping
     # https://docs.kernel.org/kbuild/kbuild.html#modules-order
-    source: Path = tree / "source" if (tree / "source").is_symlink() else tree
-    subprocess.run(["sh", "ci/verify-modules.sh", source, tree, *files], check=True)
     result: AmdgpuModules = {
         "module_count": len(files),
         "payload_bytes": sum(p.stat().st_size for p in files),

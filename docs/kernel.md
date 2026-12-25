@@ -67,7 +67,7 @@ CPU 指令集基线不随构建机变化。ARM64 采用 4 KiB 页。内核保留
 
 - Kbuild 生成 [x86_64 bzImage](https://github.com/torvalds/linux/blob/v7.4/arch/x86/boot/compressed/Makefile#L119-L121) 和 [arm64 Image](https://github.com/torvalds/linux/blob/v7.4/arch/arm64/boot/Makefile#L17-L23) 时移除普通调试信息和 `.comment`。内核保留运行时符号和 BTF。
 - Kbuild 按 [`INSTALL_MOD_STRIP`](https://docs.kernel.org/kbuild/kbuild.html#install-mod-strip) 清理暂存目录中的模块，移除调试信息、`.comment` 和链接器使用的 `.llvm_addrsig`，保留符号表、重定位、`.modinfo` 和构建 ID。打包前逐个检查 ELF 节和构建目录残留。
-- DEB 和 RPM 使用本轮生成的 ECDSA P-384 密钥和 SHA-384，在清理后[签署模块](https://docs.kernel.org/admin-guide/module-signing.html#signed-modules-and-stripping)。APK 以 gzip 压缩模块，关闭模块签名。三种格式的软件包和仓库按[发布签名方案](signing.md)验证。
+- DEB 和 RPM 使用本轮生成的 ECDSA P-384 密钥和 SHA-384，在清理后[签署模块](https://docs.kernel.org/admin-guide/module-signing.html#signed-modules-and-stripping)。打包前用本轮构建证书逐个验证基础模块、共享 DRM、AMDGPU 和 NVIDIA 模块。任一验签失败即停止。APK 以 gzip 压缩模块，关闭模块签名。三种格式的软件包和仓库按[发布签名方案](signing.md)验证。
 
 ## Docker 与 Podman
 

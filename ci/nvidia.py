@@ -207,16 +207,13 @@ def build(source: Path, tree: Path, root: Path, abi: str, env: dict[str, str]) -
         env=env,
         check=True,
     )
-    # External-module signing errors can be nonfatal to make. Require a valid detached signature
-    # on every delivered object.
+    # Check driver-specific metadata here. The common staging check verifies the signed bytes
+    # of every installed module, including both external objects.
     # https://github.com/torvalds/linux/blob/v7.4/scripts/Makefile.modinst#L99-L110
     # https://docs.openssl.org/3.5/man1/openssl-cms/#verification-options
     modules: Path = Path("lib/modules") / abi
     installed: Path = target / modules / "updates/nvidia"
     verify(installed, root / modules / "kernel/net/sched/sch_pie.ko", abi)
-    subprocess.run(
-        ["sh", "ci/verify-modules.sh", kernel, tree, *sorted(installed.iterdir())], check=True
-    )
     (target / "COPYING").write_bytes(nvidia_notice(driver))
     return {
         "version": NVIDIA_VERSION,

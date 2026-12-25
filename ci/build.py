@@ -75,7 +75,7 @@ MODULE_SUFFIX: Final[dict[PackageFormat, str]] = {"apk": ".ko.gz", "deb": ".ko",
 # https://github.com/torvalds/linux/blob/v7.4/scripts/Makefile.modinst#L145-L156
 # https://docs.python.org/3.11/library/gzip.html#gzip.decompress
 # https://llvm.org/docs/CommandGuide/llvm-readelf.html#options
-def check_modules(directory: Path, tools: Path, work: Path, fmt: PackageFormat) -> None:
+def check_modules(directory: Path, tools: Path, work: Path, fmt: PackageFormat) -> list[Path]:
     files: list[Path] = sorted(directory.rglob("*.ko*"))
     if not files:
         raise ValueError(f"No installed modules in {directory}")
@@ -106,6 +106,21 @@ def check_modules(directory: Path, tools: Path, work: Path, fmt: PackageFormat) 
         extra.update(names & {".comment", ".llvm_addrsig"})
         if extra:
             raise ValueError(f"Unstripped sections in {path}: {sorted(extra)}")
+    return files
+
+
+# Verify the same installed objects we inspected, before a split can hide a missing signature.
+# CONFIG_MODULE_SIG_ALL asks Kbuild to sign at install time. A trailer alone does not prove the
+# signature is valid, and external sign-file failures can be nonfatal. APK deliberately ships
+# unsigned gzip modules. Separate output trees keep the extractor in source and the key in certs.
+# https://docs.kernel.org/admin-guide/module-signing.html#signed-modules-and-stripping
+# https://github.com/torvalds/linux/blob/v7.4/scripts/Makefile.modinst#L99-L110
+# https://docs.kernel.org/kbuild/kbuild.html#kbuild-output
+def check_staged_modules(directory: Path, tools: Path, tree: Path, fmt: PackageFormat) -> None:
+    files: list[Path] = check_modules(directory, tools, tree.parent, fmt)
+    if fmt != "apk":
+        source: Path = tree / "source" if (tree / "source").is_symlink() else tree
+        subprocess.run(["sh", "ci/verify-modules.sh", source, tree, *files], check=True)
 
 
 # Require exactly one native object mapping before asking Kconfig to build BBR in. A stale second
@@ -367,7 +382,7 @@ def build(
         (mods / name).unlink(missing_ok=True)
     if any(path.is_symlink() for path in root.rglob("*")):
         raise ValueError("Unexpected symlink in the module tree")
-    check_modules(mods, tools, tree.parent, fmt)
+    check_staged_modules(mods, tools, tree, fmt)
     index_modules(root, tree / "System.map", abi, fmt)
     # Alpine derives its boot names from a stable flavour. Other formats keep a separate image and
     # map per ABI for parallel installs.
@@ -383,7 +398,7 @@ def build(
     if fmt != "apk":
         shutil.copyfile(tree / "System.map", boot / f"System.map-{suffix}")
         driver = nvidia.build(src, tree, root, abi, env)
-        check_modules(root.parent / "nvidia", tools, tree.parent, fmt)
+        check_staged_modules(root.parent / "nvidia", tools, tree, fmt)
     return image, toolchain, comparison, driver
 
 
@@ -475,7 +490,7 @@ def main() -> None:
     # https://docs.kernel.org/kbuild/kbuild.html#modules-order
     amd: AmdgpuModules | None = None
     if fmt != "apk":
-        amd = amdgpu.split(tree, root, abi)
+        amd = amdgpu.split(root, abi)
         # Validate the base index after splitting. RPM regenerates it at install.
         index_modules(root, tree / "System.map", abi, fmt)
     kernel_notices(tree, root, fmt, abi)
