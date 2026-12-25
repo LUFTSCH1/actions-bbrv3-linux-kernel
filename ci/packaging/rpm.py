@@ -14,6 +14,7 @@ from ci.core.naming import (
     PROJECT_NAME,
     homepage,
 )
+from ci.packaging import COMMON, PACKAGING
 from ci.packaging.payload import drm_payload, gpu_payload, template
 
 
@@ -28,7 +29,7 @@ def build(root: Path, meta: Path, dest: Path, plan: Plan, arch: Arch) -> None:
     driver, tracking = gpu_payload(root, "rpm", plan["abi"], "nvidia")
     amd, amd_tracking = gpu_payload(root, "rpm", plan["abi"], "amdgpu")
     template(
-        "packaging/rpm/kvmnet.spec.in",
+        PACKAGING / "rpm/kvmnet.spec.in",
         spec,
         ABI=plan["abi"],
         VERSION=plan["version"],
@@ -48,7 +49,7 @@ def build(root: Path, meta: Path, dest: Path, plan: Plan, arch: Arch) -> None:
         # Spec expansion precedes scriptlet execution. Quote literal percentages so the
         # installed pre script receives the same printf formats as the Debian preinst.
         # https://rpm.org/docs/6.1.x/man/rpm-macros.7#EXPANSION
-        PREFLIGHT=Path("packaging/common/preflight").read_text().replace("%", "%%"),
+        PREFLIGHT=(COMMON / "preflight").read_text().replace("%", "%%"),
     )
     # Request format 4 for Rocky 9 consumers. Build binary packages only under an isolated topdir
     # and copy the resulting RPM files.

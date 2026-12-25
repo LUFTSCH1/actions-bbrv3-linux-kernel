@@ -25,7 +25,11 @@ trap 'rm -rf "$tmp"' EXIT
 root=$tmp/initramfs
 # Keep the Docker context limited to guest sources. COPY resolves paths from this directory.
 # https://docs.docker.com/build/concepts/context/#local-context
-docker build -f tests/guest/initramfs.Dockerfile --output "$root" tests/guest
+# The caller may have a separate staging directory. Derive the context from this
+# script without changing the location of the image, initramfs or output logs.
+# https://manpages.debian.org/trixie/coreutils/dirname.1.en.html#DESCRIPTION
+guest=$(dirname -- "$0")
+docker build -f "$guest/initramfs.Dockerfile" --output "$root" "$guest"
 truncate -s 16M "$tmp/disk"
 
 # Use TCG and a synthetic network device. Direct kernel boot needs neither a host accelerator nor

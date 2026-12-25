@@ -10,6 +10,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import Final
 
+from ci.core.artifacts import SCRIPTS
 from ci.core.http import fetch, read_json
 from ci.core.models import LLVM, Arch
 from ci.core.naming import ARCHES, GIT_OID, native_arch
@@ -278,7 +279,7 @@ def check_tools(tools: Path, llvm: LLVM) -> None:
 def install(llvm: LLVM) -> None:
     validate(llvm)
     if "package" in llvm:
-        subprocess.run(["sh", "ci/scripts/install-llvm-apt.sh", llvm["package"]], check=True)
+        subprocess.run(["sh", SCRIPTS / "install-llvm-apt.sh", llvm["package"]], check=True)
         return
     target: Path = build_tools(llvm).parent
     target.parent.mkdir(parents=True, exist_ok=True)

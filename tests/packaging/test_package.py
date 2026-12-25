@@ -74,6 +74,20 @@ class PackageTemplates(unittest.TestCase):
             payload.template(str(src), out, PATH="/@VALUE@/lib", VALUE="test")
             self.assertEqual(out.read_text(), "/@VALUE@/lib test /@VALUE@/lib")
 
+    # A scratch directory can have an old copy of a boot helper. Verify the selected
+    # checkout supplies package inputs even when the caller changes cwd.
+    # https://docs.python.org/3.11/library/pathlib.html#pathlib.Path.resolve
+    def test_package_inputs_come_from_checkout(self) -> None:
+        original = Path("packaging/common/kvmnet").read_bytes()
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            stale = Path("packaging/common/kvmnet")
+            stale.parent.mkdir(parents=True)
+            stale.write_bytes(b"stale")
+            for fmt in FORMATS:
+                root = Path(fmt)
+                payload.tools(root, fmt, kernel_abi(PLAN, fmt))
+                self.assertEqual((root / "usr/sbin/kvmnet").read_bytes(), original)
+
     # Invalid external values can still reach a typed function at runtime. Reject the
     # target before moving lib or handing the tree to chown.
     # https://docs.python.org/3.11/library/typing.html#typing.Literal
@@ -524,8 +538,6 @@ class DebianPackageTests(unittest.TestCase):
 class NativePackageTests(unittest.TestCase):
     def setUp(self) -> None:
         tmp: str = self.enterContext(tempfile.TemporaryDirectory())
-        for directory in ("setup", "packaging"):
-            shutil.copytree(directory, Path(tmp) / directory)
         self.client: Path = Path("tests/publish/apk-repository.sh").resolve()
         self.enterContext(chdir(tmp))
         self.root: Path = Path("root")
@@ -560,7 +572,7 @@ class NativePackageTests(unittest.TestCase):
         # including literal printf formats that go through the RPM macro processor.
         # https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#EXIT_STATUS
         # https://rpm.org/docs/6.1.x/man/rpm.8#QUERY_OPTIONS
-        guard: str = Path("packaging/common/preflight").read_text().strip()
+        guard: str = (artifacts.ROOT / "packaging/common/preflight").read_text().strip()
         for archive in dest.glob("*.rpm"):
             # Query the actual header. A misspelled --define silently leaves the host defaults.
             # https://github.com/rpm-software-management/rpm/blob/rpm-6.1.0-release/docs/man/rpmbuild-config.5.scd#L147-L161

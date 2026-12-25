@@ -424,4 +424,6 @@ jobs:
       - name: Archive packages and corresponding source
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 -m ci.jobs.release
+        # Only this step requests a write. A missing or abbreviated mode is an error.
+        # https://docs.python.org/3.11/library/argparse.html#argparse.ArgumentParser.add_mutually_exclusive_group
+        run: python3 -m ci.jobs.release --publish

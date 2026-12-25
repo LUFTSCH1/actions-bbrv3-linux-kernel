@@ -8,7 +8,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from ci.core.artifacts import ROOT, SITE, digest
+from ci.core.artifacts import SCRIPTS, SITE, digest
 from ci.core.models import SigningIdentity
 from ci.publish.downloads import PUBLIC_KEYS
 from ci.publish.tools import output, run, save
@@ -90,7 +90,7 @@ def prepare_keys(home: Path, secrets: dict[str, str] | None) -> tuple[SigningIde
             path.chmod(0o600)
     else:
         # Exercise exactly the same key generation and import as an offline release.
-        run("sh", ROOT / "ci/scripts/new-keys.sh", "--trial", "private", cwd=home)
+        run("sh", SCRIPTS / "new-keys.sh", "--trial", "private", cwd=home)
     run("gpg", "--batch", "--import", private / "archive.secret")
     listing: str = output("gpg", "--batch", "--with-colons", "--list-secret-keys").decode()
     key: str = signing_key(listing)

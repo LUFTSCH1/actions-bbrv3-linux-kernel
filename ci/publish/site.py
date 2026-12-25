@@ -6,7 +6,7 @@ from html import escape
 from pathlib import Path
 from string import Template
 
-from ci.core.artifacts import ASSETS, SITE, TEMPLATES, digest, package_folders
+from ci.core.artifacts import ASSETS, ROOT, SITE, digest, package_folders
 from ci.core.models import (
     Checkout,
     ReleaseManifest,
@@ -15,6 +15,7 @@ from ci.core.models import (
     SourceManifest,
 )
 from ci.core.naming import ARCHES, PROJECT_NAME, homepage, package_files
+from ci.publish import TEMPLATES
 from ci.publish.downloads import (
     EVIDENCE,
     PUBLIC_KEYS,
@@ -193,7 +194,7 @@ def publish_files(plan: RepositoryManifest, identity: SigningIdentity, pq: Path)
     # https://manpages.debian.org/trixie/coreutils/sha256sum.1.en.html#DESCRIPTION
     package_assets(plan)
     shutil.copyfile(PROJECT, ASSETS / "LICENSE")
-    shutil.copyfile("setup/install.sh", ASSETS / "install.sh")
+    shutil.copyfile(ROOT / "setup/install.sh", ASSETS / "install.sh")
     save(ASSETS / "manifest.json", (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode())
     detached(ASSETS / "manifest.json", key)
     # GitHub's automatic tag snapshots omit Linux and the driver sources. Keep the complete

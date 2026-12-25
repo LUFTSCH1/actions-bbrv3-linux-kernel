@@ -7,7 +7,7 @@ from pathlib import Path
 from string import Template
 from typing import Final
 
-from ci.core.artifacts import ASSETS, TEMPLATES, digest
+from ci.core.artifacts import ASSETS, digest
 from ci.core.models import Plan, ReleaseManifest, SigningIdentity
 from ci.core.naming import (
     ARCHES,
@@ -18,6 +18,7 @@ from ci.core.naming import (
     package_files,
     package_names,
 )
+from ci.publish import TEMPLATES
 
 # Online installation uses just the script and the verification material. Keep native
 # packages individually downloadable alongside the complete corresponding source.

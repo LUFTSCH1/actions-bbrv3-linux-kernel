@@ -1,5 +1,4 @@
 import hashlib
-import os
 import re
 import shutil
 import subprocess
@@ -7,10 +6,9 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 from ci.core.naming import PACKAGE
-from ci.jobs import pages
+from ci.publish import pages
 
 # Read exactly what a user copies, including continuation lines and here-documents.
 # Use the interpreter named by each fence. Never execute publishing examples.
@@ -290,16 +288,15 @@ class Install(unittest.TestCase):
             "https://host.invalid/path\nmore",
             "https://" + "x" * 64 + ".org",
         ):
-            with self.subTest(base=base), patch.dict(os.environ, PAGE_URL=base):
+            with self.subTest(base=base):
                 with self.assertRaises(ValueError):
-                    pages.base_url()
+                    pages.base_url(base)
                 self.assertNotEqual(self.invoke("apt", standalone=True, base=base), 0)
                 self.assertNotIn("curl ", self.calls)
         url = "https://hub-2.example.org/a_b/.repo///"
-        with patch.dict(os.environ, PAGE_URL=url):
-            self.assertEqual(self.invoke("apt", standalone=True, base=url), 0, self.output)
-            source = self.root / "etc/apt/sources.list.d/kvmnet.sources"
-            self.assertIn(f"URIs: {pages.base_url()}/apt\n", source.read_text())
+        self.assertEqual(self.invoke("apt", standalone=True, base=url), 0, self.output)
+        source = self.root / "etc/apt/sources.list.d/kvmnet.sources"
+        self.assertIn(f"URIs: {pages.base_url(url)}/apt\n", source.read_text())
 
     def test_failed_host_probes(self) -> None:
         for guide, fault in (

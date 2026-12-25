@@ -335,7 +335,7 @@ class Toolchain(unittest.TestCase):
             ):
                 llvm_job.main()
                 run.assert_called_once_with(
-                    ["sh", "ci/scripts/install-llvm-apt.sh", PACKAGE], check=True
+                    ["sh", Path("ci/scripts/install-llvm-apt.sh").resolve(), PACKAGE], check=True
                 )
             resolve.assert_not_called()
             path.write_text(json.dumps({"llvm": PIN | {"ubuntu": "24.04"}}))

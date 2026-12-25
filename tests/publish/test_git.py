@@ -15,7 +15,7 @@ from urllib.error import HTTPError
 from ci.core.artifacts import digest
 from ci.core.models import Checkout, Plan
 from ci.core.naming import ARCHES, FORMATS, package_files
-from ci.jobs import release
+from ci.publish import github
 from ci.publish.downloads import PAYLOADS, PUBLIC_KEYS, SIGNATURES, VERIFICATION, upload_paths
 from ci.upstream.bbr import git, resolve_google
 from ci.upstream.planning import PreviousRelease, checkout, google_refs, last_release, plan, recipe
@@ -162,8 +162,8 @@ class GitFormats(unittest.TestCase):
                 EXPECTED_PLAN=json.dumps({**inputs, "commit": commit}),
                 GH_TOKEN="test",
             ),
-            patch("ci.jobs.release.last_release", return_value=None) as latest,
-            patch("ci.jobs.release.read_json", return_value={"object": {"sha": commit}}) as read,
+            patch("ci.publish.github.last_release", return_value=None) as latest,
+            patch("ci.publish.github.read_json", return_value={"object": {"sha": commit}}) as read,
         ):
             # A pre-existing tag can silently override --target. Check it on both
             # sides of deployment and distinguish missing refs from API failures.
@@ -174,7 +174,7 @@ class GitFormats(unittest.TestCase):
             missing: HTTPError = HTTPError(tag_url, 404, "missing", Message(), None)
             self.addCleanup(missing.close)
             read.side_effect = [head, missing]
-            release.check_deployment()
+            github.check_deployment()
             self.assertTrue(missing.closed)
             read.assert_any_call(
                 "https://api.github.com/repos/owner/repo/git/ref/heads/main",
@@ -185,14 +185,14 @@ class GitFormats(unittest.TestCase):
             self.addCleanup(denied.close)
             read.side_effect = [head, denied]
             with self.assertRaises(HTTPError):
-                release.check_deployment()
+                github.check_deployment()
             for obj in (None, {"type": "commit", "sha": "a" * 64}, {"type": "tree", "sha": commit}):
                 read.side_effect = [head, {"object": obj}]
                 with self.subTest(obj=obj), self.assertRaisesRegex(ValueError, "Release tag"):
-                    release.check_deployment()
+                    github.check_deployment()
             read.side_effect = [head, {"object": {"type": "commit", "sha": commit}}]
             latest.return_value = ("7.4.0", 99, inputs["identity"])
-            release.check_deployment()
+            github.check_deployment()
             read.side_effect = None
             for linux, serial in (("7.4.0", 100), ("7.4.0", 101), ("7.4.1", 99)):
                 latest.return_value = (linux, serial, inputs["identity"])
@@ -200,12 +200,12 @@ class GitFormats(unittest.TestCase):
                     self.subTest(linux=linux, serial=serial),
                     self.assertRaisesRegex(ValueError, "Stale release plan"),
                 ):
-                    release.check_deployment()
+                    github.check_deployment()
             latest.return_value = None
             for ref in ({}, {"object": {"sha": commit[:40]}}, {"object": {"sha": "a" * 64}}):
                 read.return_value = ref
                 with self.assertRaisesRegex(ValueError, "branch moved"):
-                    release.check_deployment()
+                    github.check_deployment()
 
     # A missing report input must stop both uploads. Check the actual sibling paths
     # and output delimiters independently of the code that builds the file sets.
@@ -264,10 +264,10 @@ class GitFormats(unittest.TestCase):
             tempfile.TemporaryDirectory() as tmp,
             chdir(tmp),
             patch.dict(os.environ, GITHUB_REPOSITORY="owner/repo", GH_TOKEN="test"),
-            patch("ci.jobs.release.read_json") as read,
-            patch("ci.jobs.release.checkout", return_value=project),
-            patch("ci.jobs.release.last_release", return_value=None) as latest,
-            patch("ci.jobs.release.subprocess.run") as run,
+            patch("ci.publish.github.read_json") as read,
+            patch("ci.publish.github.checkout", return_value=project),
+            patch("ci.publish.github.last_release", return_value=None) as latest,
+            patch("ci.publish.github.subprocess.run") as run,
         ):
             path: Path = Path("assets/manifest.json")
             path.parent.mkdir()
@@ -287,7 +287,7 @@ class GitFormats(unittest.TestCase):
             checksums: Path = path.parent / "SHA256SUMS"
             checksums.write_text(f"{digest(path)}  manifest.json\n")
             with self.assertRaisesRegex(ValueError, "Missing release attachments"):
-                release.main(preview=True)
+                github.release(preview=True)
             for filename in {*PAYLOADS, *VERIFICATION, "LICENSE"} - set(SIGNATURES):
                 (path.parent / filename).touch()
             for fmt in FORMATS:
@@ -304,10 +304,10 @@ class GitFormats(unittest.TestCase):
             changed: Path = path.parent / "archive.asc"
             changed.write_bytes(b"unrelated key")
             with self.assertRaisesRegex(ValueError, "Public keys differ"):
-                release.main(preview=True)
+                github.release(preview=True)
             changed.write_bytes(changed.name.encode())
             with redirect_stdout(io.StringIO()) as preview:
-                release.main(preview=True)
+                github.release(preview=True)
             self.assertIn("发布预览", preview.getvalue())
             run.assert_not_called()
             latest.assert_not_called()
@@ -318,17 +318,17 @@ class GitFormats(unittest.TestCase):
             annotated: dict[str, object] = {"object": {"type": "tag", "sha": "a" * 64}}
             read.side_effect = [annotated, {"sha": "b" * 64}]
             with self.assertRaisesRegex(ValueError, "Release tag"):
-                release.main()
+                github.release(preview=False)
             run.assert_not_called()
             read.side_effect = [annotated, {"sha": project["commit"]}]
-            release.main()
+            github.release(preview=False)
             read.assert_called_with(
                 f"https://api.github.com/repos/owner/repo/commits/refs/tags/{inputs['tag']}",
                 Authorization="Bearer test",
             )
             latest.return_value = (inputs["linux"], inputs["serial"] + 1, inputs["identity"])
             with self.assertRaisesRegex(ValueError, "Stale release plan"):
-                release.main()
+                github.release(preview=False)
             args: list[str] = run.call_args.args[0]
             self.assertEqual(args[args.index("--target") + 1], project["commit"])
             self.assertEqual(args[args.index("--notes-file") + 1], "-")
@@ -390,21 +390,21 @@ class GitFormats(unittest.TestCase):
                 "".join(row for row in saved.splitlines(True) if missing.name not in row)
             )
             with self.assertRaisesRegex(ValueError, "signed checksum list"):
-                release.main(preview=True)
+                github.release(preview=True)
             missing.touch()
             checksums.write_text(saved + saved)
             with self.assertRaisesRegex(ValueError, "Invalid signed checksum list"):
-                release.main(preview=True)
+                github.release(preview=True)
             checksums.write_text(saved)
             (path.parent / "unlisted.deb").touch()
             with self.assertRaisesRegex(ValueError, "signed checksum list"):
-                release.main()
+                github.release(preview=False)
             checksums.write_text(saved + f"{digest(path.parent / 'unlisted.deb')}  unlisted.deb\n")
             with self.assertRaisesRegex(ValueError, "signed checksum list"):
-                release.main(preview=True)
+                github.release(preview=True)
             path.write_text(json.dumps(dict(manifest, commit=project["commit"][:40])))
             with self.assertRaisesRegex(ValueError, "Release target"):
-                release.main()
+                github.release(preview=False)
             run.assert_called_once()
 
     # Reject an inconsistent remote object format before a transport operation can start.

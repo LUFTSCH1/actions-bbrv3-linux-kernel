@@ -16,6 +16,7 @@ from ci.core.naming import (
     package_names,
     package_version,
 )
+from ci.packaging import COMMON, PACKAGING
 from ci.packaging.payload import DEPMOD_INDEXES, drm_payload, gpu_payload, install, template
 
 
@@ -106,10 +107,10 @@ Description: {synopsis}
 def debian_hooks(scripts: Path, role: str, abi: str, guard: str) -> None:
     if role == "image":
         for stage in ("preinst", "postinst", "prerm", "postrm"):
-            template("packaging/deb/hook", scripts / stage, ABI=abi, STAGE=stage)
+            template(PACKAGING / "deb/hook", scripts / stage, ABI=abi, STAGE=stage)
     elif role in ("drm", "nvidia", "amdgpu"):
         for stage in ("postinst", "postrm"):
-            template("packaging/deb/gpu", scripts / stage, ABI=abi)
+            template(PACKAGING / "deb/gpu", scripts / stage, ABI=abi)
     # Let dpkg protect local changes to the postinst hook. Re-select through a deferred
     # trigger to avoid reading a half-configured distribution kernel.
     # https://manpages.debian.org/trixie/dpkg-dev/deb-conffiles.5.en.html#DESCRIPTION
@@ -119,12 +120,12 @@ def debian_hooks(scripts: Path, role: str, abi: str, guard: str) -> None:
         (scripts / "triggers").write_text("interest-noawait kvmnet-select\n")
         # Only preinst can check the previous ordinary hook against the old file index.
         # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-unpackphase
-        install("packaging/deb/preinst", scripts / "preinst", 0o755)
-        install("packaging/deb/select", scripts / "postinst", 0o755)
+        install(PACKAGING / "deb/preinst", scripts / "preinst", 0o755)
+        install(PACKAGING / "deb/select", scripts / "postinst", 0o755)
         # dpkg calls postrm after removing the helpers and again on purge. Keep those
         # paths independent of the files and dependencies of the removed tracker.
         # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-removedetails
-        install("packaging/deb/postrm", scripts / "postrm", 0o755)
+        install(PACKAGING / "deb/postrm", scripts / "postrm", 0o755)
     # dpkg continues to unpack other archives after one preinst fails. Depends only
     # orders configuration, so guard every member of a first install, including optional
     # modules. Keep the image hook and tracker migration after the shared check.
@@ -162,7 +163,7 @@ def build(root: Path, meta: Path, dest: Path, plan: Plan, arch: str) -> None:
         (root / "usr/lib/modules" / abi / f"modules.{index}").unlink(missing_ok=True)
     # Preinst must be self-contained: the new tracker and its helpers are not available yet.
     # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#summary-of-ways-maintainer-scripts-are-called
-    guard: str = Path("packaging/common/preflight").read_text()
+    guard: str = (COMMON / "preflight").read_text()
     for path, role, depends, description in (
         # linux-base supplies linux-update-symlinks for configuration and removal.
         # https://manpages.debian.org/trixie/linux-base/linux-update-symlinks.1.en.html#DESCRIPTION

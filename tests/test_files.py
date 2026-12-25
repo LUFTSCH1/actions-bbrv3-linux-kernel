@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from ci.core.naming import PACKAGE, PROJECT_NAME, homepage
-from ci.jobs import job_parser
+from ci.jobs import job_parser, release
 from ci.publish.downloads import VERIFICATION_GUIDE
 from tests.project import project_files
 
@@ -139,6 +139,22 @@ class Repository(unittest.TestCase):
                     self.assertNotRegex(url, r"/blob/(?:main|master|HEAD)/")
                     self.assertRegex(url, r"#L[1-9]\d*(?:-L[1-9]\d*)?$")
 
+    # Python 3.11 discovery skips nested directories without __init__.py. Check the
+    # filesystem independently so an entire new test suite cannot silently disappear.
+    # https://docs.python.org/3.11/library/unittest.html#test-discovery
+    # https://docs.python.org/3.11/reference/import.html#regular-packages
+    def test_python_packages_are_discoverable(self) -> None:
+        for path in project_files():
+            if path.parts[0] not in {"tests", "ci"} or path.suffix != ".py":
+                continue
+            with self.subTest(path=path):
+                self.assertTrue(path.stem.isidentifier())
+                for directory in path.parents:
+                    if directory == Path("."):
+                        break
+                    self.assertTrue(directory.name.isidentifier())
+                    self.assertTrue((directory / "__init__.py").is_file(), directory)
+
     # Check the commands actually dispatched by Actions and the tool installer. Help must work
     # without a plan, network or secrets. Reject partial flags before the job does any work.
     # https://docs.python.org/3.11/using/cmdline.html#cmdoption-m
@@ -174,6 +190,47 @@ class Repository(unittest.TestCase):
             ):
                 parser.parse_args([flag[:5]])
             self.assertEqual(error.exception.code, 2)
+
+    # Exercise the actual CLI with both network operations replaced. Missing,
+    # abbreviated or conflicting modes must fail before reading any artifacts.
+    # https://docs.python.org/3.11/library/argparse.html#argparse.ArgumentParser.add_mutually_exclusive_group
+    def test_release_dispatch(self) -> None:
+        with (
+            patch("ci.publish.github.release") as send,
+            patch("ci.publish.github.check_deployment") as check,
+        ):
+            for args in (
+                [],
+                ["--pub"],
+                ["--preview", "--publish"],
+                ["--check-deployment", "--publish"],
+            ):
+                with (
+                    self.subTest(args=args),
+                    patch.object(sys, "argv", ["release", *args]),
+                    redirect_stderr(io.StringIO()),
+                    self.assertRaises(SystemExit) as error,
+                ):
+                    release.main()
+                self.assertEqual(error.exception.code, 2)
+            send.assert_not_called()
+            check.assert_not_called()
+            with patch.object(sys, "argv", ["release", "--check-deployment"]):
+                release.main()
+            check.assert_called_once_with()
+            send.assert_not_called()
+            with (
+                patch.object(sys, "argv", ["release", "--preview"]),
+                patch.dict(os.environ, GITHUB_OUTPUT="steps"),
+            ):
+                release.main()
+            send.assert_called_once_with(preview=True, output=Path("steps"))
+            send.reset_mock()
+            with patch.object(sys, "argv", ["release", "--publish"]):
+                release.main()
+            send.assert_called_once_with(preview=False)
+            workflow = Path(".github/workflows/release.yml").read_text()
+            self.assertEqual(workflow.count("python3 -m ci.jobs.release --publish"), 1)
 
     # Import each job in a fresh process. Check transitive dependencies too, since a helper
     # can load a package writer or signing code indirectly. Allow the signer to replay the

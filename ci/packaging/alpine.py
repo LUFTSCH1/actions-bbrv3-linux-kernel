@@ -6,6 +6,7 @@ from pathlib import Path
 from ci.core.artifacts import ALPINE
 from ci.core.models import Arch, Plan
 from ci.core.naming import PACKAGE, homepage, native_filename, package_version
+from ci.packaging import PACKAGING
 
 
 # Use apk's native v3 metadata writer offline with a read-only payload. Depend on mkinitfs and
@@ -19,7 +20,7 @@ def build(root: Path, dest: Path, plan: Plan, arch: Arch) -> None:
     # skips this path on replacement. Keep the script outside the installed filesystem.
     # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-mkpkg.8.scd#L39-L42
     # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/src/database.c#L3224-L3236
-    cleanup: Path = Path("packaging/apk/post-deinstall").resolve()
+    cleanup: Path = PACKAGING / "apk/post-deinstall"
     subprocess.run(
         [
             "docker",

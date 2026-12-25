@@ -1,13 +1,12 @@
 """Exercise the public read-back without depending on a live deployment."""
 
 import hashlib
-import os
 import subprocess
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from ci.jobs import pages
+from ci.publish import pages
 
 
 # The deployed location is reused verbatim in package source definitions. Match the installer's
@@ -15,19 +14,20 @@ from ci.jobs import pages
 # https://www.rfc-editor.org/rfc/rfc3986#section-3
 class Pages(unittest.TestCase):
     def test_repository_base(self) -> None:
-        with patch.dict(os.environ, PAGE_URL="https://downloads.example.org/kernel/"):
-            self.assertEqual(pages.base_url(), "https://downloads.example.org/kernel")
-            for value in (
-                "",
-                "http://example.org",
-                "https://bad@host",
-                "https://host/../",
-                "https://host?q=1",
-                "https://host/\noption",
-            ):
-                os.environ["PAGE_URL"] = value
-                with self.subTest(value=value), self.assertRaises(ValueError):
-                    pages.base_url()
+        self.assertEqual(
+            pages.base_url("https://downloads.example.org/kernel/"),
+            "https://downloads.example.org/kernel",
+        )
+        for value in (
+            "",
+            "http://example.org",
+            "https://bad@host",
+            "https://host/../",
+            "https://host?q=1",
+            "https://host/\noption",
+        ):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                pages.base_url(value)
 
     # A successful transfer can contain old bytes. Recheck those files and transport failures,
     # preserving successful downloads and refusing to mark a stale deployment as latest.
@@ -51,8 +51,8 @@ class Pages(unittest.TestCase):
             )
 
         with (
-            patch("ci.jobs.pages.subprocess.run", side_effect=fetch),
-            patch("ci.jobs.pages.time.sleep"),
+            patch("ci.publish.pages.subprocess.run", side_effect=fetch),
+            patch("ci.publish.pages.time.sleep"),
             patch("builtins.print"),
         ):
             pages.verify(base, {"index": pin, "pkg": pin, "key": pin})
@@ -73,8 +73,8 @@ class Pages(unittest.TestCase):
         pin = hashlib.sha256(b"current").hexdigest()
         url = "https://example.org/file"
         with (
-            patch("ci.jobs.pages.time.monotonic", return_value=100),
-            patch("ci.jobs.pages.subprocess.run") as run,
+            patch("ci.publish.pages.time.monotonic", return_value=100),
+            patch("ci.publish.pages.subprocess.run") as run,
         ):
             self.assertFalse(pages.matches_download(url, pin, 100))
             run.assert_not_called()
@@ -99,9 +99,11 @@ class Pages(unittest.TestCase):
     # https://docs.python.org/3.11/library/time.html#time.monotonic
     def test_deadline_stops_retry_waits(self) -> None:
         with (
-            patch("ci.jobs.pages.time.monotonic", side_effect=[0, 0, pages.READBACK_SECONDS - 1]),
-            patch("ci.jobs.pages.time.sleep") as sleep,
-            patch("ci.jobs.pages.matches_download", return_value=False) as fetch,
+            patch(
+                "ci.publish.pages.time.monotonic", side_effect=[0, 0, pages.READBACK_SECONDS - 1]
+            ),
+            patch("ci.publish.pages.time.sleep") as sleep,
+            patch("ci.publish.pages.matches_download", return_value=False) as fetch,
             patch("builtins.print"),
             self.assertRaisesRegex(ValueError, "stale Pages files: kernel"),
         ):

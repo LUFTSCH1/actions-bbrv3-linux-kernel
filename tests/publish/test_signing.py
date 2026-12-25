@@ -26,9 +26,8 @@ from ci.core.models import (
     SourceManifest,
 )
 from ci.core.naming import ARCHES, PACKAGE, kernel_abi, package_files, package_version
-from ci.jobs import pages
 from ci.packaging import alpine, debian, payload, rpm
-from ci.publish import indexes, keys, site
+from ci.publish import indexes, keys, pages, site
 from ci.publish.downloads import (
     PAYLOADS,
     PUBLIC_KEYS,
@@ -400,7 +399,7 @@ class SigningIntegration(unittest.TestCase):
 
     def test_signed_repositories_and_independent_verification(self) -> None:
         root: str = self.enterContext(tempfile.TemporaryDirectory())
-        for directory in ("setup", "packaging", "tests"):
+        for directory in ("setup", "tests"):
             shutil.copytree(directory, Path(root) / directory)
         self.enterContext(chdir(root))
         Path("work").mkdir()

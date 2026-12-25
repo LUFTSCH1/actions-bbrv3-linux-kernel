@@ -6,7 +6,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from ci.core.artifacts import OUTPUT, SOURCE, digest
+from ci.core.artifacts import OUTPUT, ROOT, SOURCE, digest
 from ci.core.models import AmdgpuModules, Arch, BuildResult, PackageFormat, SourceManifest
 from ci.core.naming import FORMATS, kernel_abi, native_arch, package_files
 from ci.jobs import job_parser
@@ -47,7 +47,7 @@ def main() -> None:
     subprocess.run(
         [
             "sh",
-            "tests/guest/boot.sh",
+            ROOT / "tests/guest/boot.sh",
             image,
             arch,
             str(ram),

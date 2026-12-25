@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 from typing import Final
 
-from ci.core.artifacts import ALPINE
+from ci.core.artifacts import ALPINE, SCRIPTS
 from ci.core.models import PackageFormat
 
 # The inventory and packaging gate must agree on the suffix Kbuild installs. Alpine enables
@@ -67,7 +67,7 @@ def check_staged_modules(directory: Path, tools: Path, tree: Path, fmt: PackageF
     files: list[Path] = check_modules(directory, tools, tree.parent, fmt)
     if fmt != "apk":
         source: Path = tree / "source" if (tree / "source").is_symlink() else tree
-        subprocess.run(["sh", "ci/scripts/verify-modules.sh", source, tree, *files], check=True)
+        subprocess.run(["sh", SCRIPTS / "verify-modules.sh", source, tree, *files], check=True)
 
 
 # Index the staged tree against its System.map and explicit ABI. The running build host may have a

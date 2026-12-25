@@ -38,7 +38,8 @@ class ElfTests(unittest.TestCase):
                     verify.assert_not_called()
                 else:
                     verify.assert_called_once_with(
-                        ["sh", "ci/scripts/verify-modules.sh", tree, tree, *files], check=True
+                        ["sh", Path("ci/scripts/verify-modules.sh").resolve(), tree, tree, *files],
+                        check=True,
                     )
 
     # With separate Kbuild output, use the source extractor and the output certificate. A
@@ -59,7 +60,8 @@ class ElfTests(unittest.TestCase):
         ):
             modules.check_staged_modules(tree / "nvidia", tree / "tools", tree, "rpm")
         verify.assert_called_once_with(
-            ["sh", "ci/scripts/verify-modules.sh", tree / "source", tree, *files], check=True
+            ["sh", Path("ci/scripts/verify-modules.sh").resolve(), tree / "source", tree, *files],
+            check=True,
         )
 
     # Measure selected ELF sections independently of DWARF growth. Native object tests require the

@@ -17,7 +17,7 @@ ASSETS: Final[Path] = Path("assets")
 OUTPUT: Final = Path("out")
 SOURCE: Final = OUTPUT / "source"
 PLAN: Final = Path("work/plan.json")
-TEMPLATES: Final = ROOT / "ci/publish/templates"
+SCRIPTS: Final = ROOT / "ci/scripts"
 
 # Kbuild and both native packagers must identify the same in-tree DRM subtree.
 # https://github.com/torvalds/linux/blob/v7.4/drivers/gpu/drm/Makefile#L1-L18
