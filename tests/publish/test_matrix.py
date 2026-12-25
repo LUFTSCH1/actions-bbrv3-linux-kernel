@@ -269,6 +269,22 @@ class SigningGate(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Google tip|kernel.org signer"):
                     collect.collect()
 
+    # A flattened file set hides repeated rows and files exchanged between builds.
+    # The signed matrix must account for each combination exactly once.
+    # https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/run-job-variations#adding-a-matrix-strategy-to-your-workflow-job
+    def test_package_paths_belong_to_their_build(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            self.create_fixture()
+            result = collect.collect()
+            first, second, *rest = result["builds"]
+            result["builds"].append(first)
+            with self.assertRaisesRegex(ValueError, "matrix"):
+                site.package_assets(result)
+            result["builds"] = [first, second, *rest]
+            first["packages"], second["packages"] = second["packages"], first["packages"]
+            with self.assertRaisesRegex(ValueError, "matrix"):
+                site.package_assets(result)
+
     def test_full_matrix(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
             self.create_fixture()

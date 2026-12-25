@@ -7,8 +7,15 @@ from pathlib import Path
 from string import Template
 from typing import Final
 
-from ci.core.artifacts import ASSETS, digest
-from ci.core.models import Plan, ReleaseManifest, SigningIdentity
+from ci.core.artifacts import ASSETS, digest, package_folders
+from ci.core.models import (
+    Arch,
+    PackageFormat,
+    Plan,
+    ReleaseManifest,
+    RepositoryManifest,
+    SigningIdentity,
+)
 from ci.core.naming import (
     ARCHES,
     FORMATS,
@@ -47,13 +54,36 @@ TRIAL_FILES: Final = (*SITE_FILES, *PUBLIC_KEYS, "project-source.tar.gz", *EVIDE
 
 # Derive the offline set from the plan, never from files found in the signing workspace.
 # https://docs.github.com/en/rest/releases/assets#upload-a-release-asset
-def package_downloads(plan: Plan) -> list[str]:
-    return [
-        name
+def package_matrix(plan: Plan) -> dict[tuple[PackageFormat, Arch], dict[str, str]]:
+    return {
+        (fmt, arch): {
+            f"{package_folders(arch)[fmt]}/{name}": asset
+            for name, asset in package_files(plan, fmt, arch).items()
+        }
         for fmt in FORMATS
         for arch in ARCHES
-        for name in package_files(plan, fmt, arch).values()
-    ]
+    }
+
+
+# Release assets share one flat namespace, including APKs from separate repositories.
+# https://docs.github.com/en/rest/releases/assets#upload-a-release-asset
+def package_downloads(plan: Plan) -> list[str]:
+    return [name for row in package_matrix(plan).values() for name in row.values()]
+
+
+# Both the signer and the independent read-back job resolve native paths to Release
+# assets. A dict alone could hide a duplicate matrix row or a repeated destination.
+# https://docs.github.com/en/actions/concepts/workflows-and-actions/workflow-artifacts
+# https://docs.github.com/en/rest/releases/assets#upload-a-release-asset
+def repository_packages(plan: RepositoryManifest) -> dict[str, str]:
+    expected = package_matrix(plan)
+    actual = {(b["format"], b["arch"]): b["packages"] for b in plan["builds"]}
+    if actual != expected or len(actual) != len(plan["builds"]):
+        raise ValueError("Package paths differ from the planned matrix")
+    paths = {path: name for row in expected.values() for path, name in row.items()}
+    if len(set(paths.values())) != sum(map(len, expected.values())):
+        raise ValueError("Expected distinct package files for the entire matrix")
+    return paths
 
 
 # upload-artifact fails on an empty match set, not on a missing individual file.

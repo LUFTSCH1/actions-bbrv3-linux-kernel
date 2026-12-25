@@ -210,6 +210,56 @@ class SignaturePolicy(unittest.TestCase):
                     indexes.apt(plan, "trial")
                 sign.assert_not_called()
 
+    # Read location elements in the repository namespace. Optional records are
+    # legitimate inputs. Directory traversal and incomplete catalogues are not.
+    # https://github.com/rpm-software-management/createrepo_c/blob/7085e047dc9f58a1de6ee6f3faf733826e60b963/src/xml_dump_repomd.c#L76-L84
+    def test_rpm_catalogue_drives_site_inventory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            index = Path(tmp) / "repomd.xml"
+            kinds = ("primary", "filelists", "other", "updateinfo")
+            rows = [
+                f'<data type="{kind}"><location href="repodata/{kind}.xml.zst"/></data>'
+                for kind in kinds
+            ]
+            valid = (
+                '<repomd xmlns="http://linux.duke.edu/metadata/repo">' + "".join(rows) + "</repomd>"
+            )
+            index.write_text(valid)
+            self.assertEqual(
+                indexes.rpm_metadata(index), {f"repodata/{kind}.xml.zst" for kind in kinds}
+            )
+            for broken in (
+                valid.replace(rows[0], ""),
+                valid.replace("repodata/", "../", 1),
+                valid.replace(rows[3], rows[2]),
+            ):
+                index.write_text(broken)
+                with self.assertRaisesRegex(ValueError, "RPM metadata"):
+                    indexes.rpm_metadata(index)
+
+    # Check the upload boundary with real filesystem entries, including a dangling
+    # symlink. An empty manifest must not make an unknown entry disappear.
+    # https://github.com/actions/upload-pages-artifact#artifact-validation
+    def test_pages_upload_contains_only_listed_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = Path(tmp) / "site"
+            tree.mkdir()
+            page = tree / "index.html"
+            page.write_text("fixture")
+            allowed = {"index.html"}
+            site.check_site(tree, allowed)
+            for expected in (set(), allowed | {"missing"}):
+                with self.assertRaisesRegex(ValueError, "Pages file set"):
+                    site.check_site(tree, expected)
+            link = tree / "link"
+            link.hardlink_to(page)
+            with self.assertRaisesRegex(ValueError, "Unsupported Pages"):
+                site.check_site(tree, allowed)
+            link.unlink()
+            link.symlink_to("missing")
+            with self.assertRaisesRegex(ValueError, "Unsupported Pages"):
+                site.check_site(tree, allowed)
+
     # Confirm that both RPM macro generations resolve to the same full signing fingerprint.
     # https://rpm.org/docs/4.20.x/man/rpmsign.8.html#configuring-signing-keys
     # https://rpm.org/docs/6.1.x/man/rpmsign.1#CONFIGURATION

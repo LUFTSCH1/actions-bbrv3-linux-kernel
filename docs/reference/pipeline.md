@@ -42,6 +42,8 @@ linux-image-aarch64-7.3.10-1797700000-luft-linux-bbrv3-server-a1b2c3d4e5f6.apk
 
 ## 站点布局与验签
 
+签名前逐条核对 APT 索引中的包名、版本、架构、路径、大小和 SHA-256。RPM 元数据清单取自 `repomd.xml`。上传 Pages 前再次核对站点文件集合，拒绝缺失项、额外文件、符号链接和硬链接。部署后按同一构建清单逐个核对公网文件。
+
 | 路径 | 验证方式 |
 | --- | --- |
 | `apt/dists/stable/` | APT 验证 InRelease 或 Release.gpg，再按索引校验两个架构的包。离线 DEB 通过双签名校验清单验证 |

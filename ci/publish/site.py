@@ -2,11 +2,12 @@
 
 import json
 import shutil
+import stat
 from html import escape
 from pathlib import Path
 from string import Template
 
-from ci.core.artifacts import ASSETS, ROOT, SITE, digest, package_folders
+from ci.core.artifacts import ASSETS, ROOT, SITE, digest
 from ci.core.models import (
     Checkout,
     ReleaseManifest,
@@ -14,7 +15,7 @@ from ci.core.models import (
     SigningIdentity,
     SourceManifest,
 )
-from ci.core.naming import ARCHES, PROJECT_NAME, homepage, package_files
+from ci.core.naming import PROJECT_NAME, homepage
 from ci.publish import TEMPLATES
 from ci.publish.downloads import (
     EVIDENCE,
@@ -23,7 +24,9 @@ from ci.publish.downloads import (
     VERIFICATION_GUIDE,
     bundle,
     key_fields,
+    repository_packages,
 )
+from ci.publish.indexes import repository_indexes
 from ci.publish.keys import detached, sign_checksums
 from ci.publish.tools import run, save
 from ci.upstream.archives import NVIDIA_PATCH, NVIDIA_SOURCE, linux_archive
@@ -90,20 +93,7 @@ def stage_sources(plan: SourceManifest) -> None:
 # https://www.debian.org/CD/verify
 # https://manpages.debian.org/trixie/apt/apt-secure.8.en.html#SIGNED_REPOSITORIES
 def package_assets(plan: RepositoryManifest) -> None:
-    # APK uses the same basename in separate architecture directories. Release
-    # assets share one directory, so every attachment names its architecture.
-    packages: dict[str, str] = {
-        path: name for build in plan["builds"] for path, name in build["packages"].items()
-    }
-    expected: dict[str, str] = {
-        f"{folder}/{name}": asset
-        for arch in ARCHES
-        for fmt, folder in package_folders(arch).items()
-        for name, asset in package_files(plan, fmt, arch).items()
-    }
-    if packages != expected or len(set(packages.values())) != len(expected):
-        raise ValueError("Expected distinct package files for the entire matrix")
-    for path, name in packages.items():
+    for path, name in repository_packages(plan).items():
         shutil.copyfile(SITE / path, ASSETS / name)
 
 
@@ -136,6 +126,31 @@ def index_page(plan: RepositoryManifest, identity: SigningIdentity) -> str:
     )
 
 
+# Pages receives the entire directory. The generated artifact may contain neither
+# symbolic nor hard links. Reject them before upload can dereference them, along
+# with any stale file outside the public manifest. Count logical bytes once and
+# reserve headroom below the 1 GB limit for packaging overhead.
+# https://github.com/actions/upload-pages-artifact#artifact-validation
+# https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits#usage-limits
+# https://docs.python.org/3.11/library/pathlib.html#pathlib.Path.lstat
+# https://docs.python.org/3.11/library/stat.html#stat.S_ISREG
+def check_site(directory: Path, expected: set[str]) -> None:
+    files: set[str] = set()
+    size = 0
+    for path in directory.rglob("*"):
+        info = path.lstat()
+        if stat.S_ISDIR(info.st_mode):
+            continue
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError(f"Unsupported Pages file: {path}")
+        files.add(path.relative_to(directory).as_posix())
+        size += info.st_size
+    if files != expected:
+        raise ValueError(f"Pages file set differs from manifest: {sorted(files ^ expected)}")
+    if size > 950_000_000:
+        raise ValueError("Repository exceeds Pages budget")
+
+
 # Record the repository roots checked by each native client and the exact public keys in the
 # manifest before computing release checksums.
 # https://manpages.debian.org/trixie/apt/apt-secure.8.en.html#SIGNED_REPOSITORIES
@@ -158,28 +173,7 @@ def publish_files(plan: RepositoryManifest, identity: SigningIdentity, pq: Path)
     # so the deployment check also detects stale keys or links on the live page.
     # https://docs.python.org/3.11/library/hashlib.html#hashlib.file_digest
     save(SITE / "index.html", index_page(plan, identity).encode())
-    roots: list[str] = [
-        "index.html",
-        "source/index.html",
-        "apt/dists/stable/InRelease",
-        "apt/dists/stable/Release",
-        "apt/dists/stable/Release.gpg",
-    ]
-    for arch in ARCHES:
-        roots.extend(
-            [
-                f"rpm/{arch}/repodata/repomd.xml",
-                f"rpm/{arch}/repodata/repomd.xml.asc",
-                f"apk/{arch}/Packages.adb",
-            ]
-        )
-    # Include the files fetched after the signed roots. createrepo_c chooses the compression
-    # and checksum prefixes. Derive these names from its output instead of assuming gzip.
-    # https://manpages.debian.org/trixie/createrepo-c/createrepo_c.8.en.html#OPTIONS
-    # https://manpages.debian.org/trixie/apt-utils/apt-ftparchive.1.en.html#DESCRIPTION
-    indexes: set[str] = set(roots)
-    for pattern in ("apt/dists/**/*", "rpm/*/repodata/*"):
-        indexes.update(p.relative_to(SITE).as_posix() for p in SITE.glob(pattern) if p.is_file())
+    indexes = {"index.html", "source/index.html", *repository_indexes()}
     manifest: ReleaseManifest = {
         **plan,
         **identity,
@@ -207,10 +201,14 @@ def publish_files(plan: RepositoryManifest, identity: SigningIdentity, pq: Path)
     sign_checksums(ASSETS, key, pq)
     for name in SITE_FILES:
         shutil.copyfile(ASSETS / name, SITE / name)
-    # Leave space below the Pages limit for publishing overhead. The 950 MB threshold includes
-    # source downloads.
-    # https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits#usage-limits
-    if sum(p.stat().st_size for p in SITE.rglob("*") if p.is_file()) > 950_000_000:
-        raise ValueError("Repository exceeds Pages budget")
+    check_site(
+        SITE,
+        {
+            *SITE_FILES,
+            *(f"keys/{name}" for name in PUBLIC_KEYS),
+            *manifest["repository_sha256"],
+            *repository_packages(manifest),
+        },
+    )
     print(json.dumps(manifest, indent=2))
     return manifest

@@ -2,6 +2,8 @@
 
 import gzip
 import os
+import re
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from ci.core.artifacts import ALPINE, SITE
@@ -190,3 +192,42 @@ def apk(ec: Path) -> None:
         "sign-apk",
         *(f"/repo/{arch}" for arch in ARCHES),
     )
+
+
+# createrepo_c names the primary, file lists and other metadata in repomd.xml.
+# Take the paths from the signed index so compression changes or optional records
+# work without admitting unrelated files under repodata/. Read only local names.
+# https://github.com/rpm-software-management/createrepo_c/blob/7085e047dc9f58a1de6ee6f3faf733826e60b963/src/createrepo_c.c#L1761-L1766
+# https://github.com/rpm-software-management/createrepo_c/blob/7085e047dc9f58a1de6ee6f3faf733826e60b963/src/xml_dump_repomd.c#L76-L84
+# https://docs.python.org/3.11/library/xml.etree.elementtree.html#supported-xpath-syntax
+def rpm_metadata(index: Path) -> set[str]:
+    paths: set[str] = set()
+    kinds: set[str] = set()
+    for record in ET.parse(index).getroot().findall("{*}data"):
+        location = record.find("{*}location")
+        href = location.get("href", "") if location is not None else ""
+        if not re.fullmatch(r"repodata/[A-Za-z0-9_][A-Za-z0-9_.+-]*", href) or href in paths:
+            raise ValueError(f"Invalid RPM metadata location: {href}")
+        paths.add(href)
+        kinds.add(record.get("type", ""))
+    if not {"primary", "filelists", "other"} <= kinds:
+        raise ValueError(f"Incomplete RPM metadata: {index}")
+    return paths
+
+
+# APT writes two representations of each Packages file. APK uses a single signed
+# Packages.adb. Follow RPM's signed metadata catalogue instead of globbing the tree.
+# https://wiki.debian.org/DebianRepository/Format#Filename
+# https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-mkndx.8.scd#L13-L45
+def repository_indexes() -> set[str]:
+    dist = "apt/dists/stable"
+    paths = {f"{dist}/{name}" for name in ("InRelease", "Release", "Release.gpg")}
+    for arch, machine in ARCHES.items():
+        packages = f"{dist}/main/binary-{machine}/Packages"
+        rpm_root = f"rpm/{arch}"
+        index = f"{rpm_root}/repodata/repomd.xml"
+        paths.update(
+            (packages, packages + ".gz", f"apk/{arch}/Packages.adb", index, index + ".asc")
+        )
+        paths.update(f"{rpm_root}/{path}" for path in rpm_metadata(SITE / index))
+    return paths

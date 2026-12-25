@@ -12,7 +12,7 @@ from typing import Final
 from ci.core.artifacts import digest
 from ci.core.models import ReleaseManifest
 from ci.core.transfer import CURL_HTTPS
-from ci.publish.downloads import SITE_FILES
+from ci.publish.downloads import SITE_FILES, repository_packages
 
 
 # Match setup/install.sh's HTTPS base syntax. Do not publish an installation URL with a query,
@@ -45,9 +45,8 @@ def published_files(assets: Path) -> dict[str, str]:
         expected[f"keys/{name}"] = pin
     for name in SITE_FILES:
         expected[name] = digest(assets / name)
-    for build in plan["builds"]:
-        for path, name in build["packages"].items():
-            expected[path] = digest(assets / name)
+    for path, name in repository_packages(plan).items():
+        expected[path] = digest(assets / name)
     return expected
 
 
