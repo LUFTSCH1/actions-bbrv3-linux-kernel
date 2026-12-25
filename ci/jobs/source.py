@@ -4,7 +4,7 @@ import json
 import subprocess
 from pathlib import Path
 
-from ci.core.artifacts import PLAN, SOURCE
+from ci.core.artifacts import PLAN, ROOT, SOURCE, read_record
 from ci.core.models import BBR, BuildPlan, SourceManifest
 from ci.core.transfer import download_input
 from ci.jobs import job_parser
@@ -24,7 +24,7 @@ from ci.upstream.bbr import resolve_google, transplant, verified_base
 # https://curl.se/docs/manpage.html#--proto
 def main() -> None:
     job_parser(__doc__).parse_args()
-    plan: BuildPlan = json.loads(PLAN.read_text())
+    plan = read_record(PLAN.read_text(), BuildPlan)
     target: Path = SOURCE
     target.mkdir(parents=True, exist_ok=True)
     archive, signer = download(plan, target)
@@ -44,7 +44,7 @@ def main() -> None:
     # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idoutputs
     # https://docs.python.org/3.11/library/hashlib.html#hashlib.file_digest
     series: str = ".".join(plan["version"].split(".")[:2])
-    port: Path = Path("patches") / series / f"{tip}.patch"
+    port: Path = ROOT / "patches" / series / f"{tip}.patch"
     diff: Path = target / "bbr.patch"
     bbr: BBR = transplant(tree, base, tip, diff, port)
     manifest: SourceManifest = {
@@ -54,7 +54,7 @@ def main() -> None:
         "google_tip": tip,
         "bbr": bbr,
         "source_sha256": source_hashes(archive),
-        "port": str(port) if port.is_file() else None,
+        "port": port.relative_to(ROOT).as_posix() if port.is_file() else None,
     }
     data: str = json.dumps(manifest, indent=2)
     (target / "manifest.json").write_text(data + "\n", encoding="utf-8")

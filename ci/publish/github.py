@@ -1,6 +1,5 @@
 """Publish only after Pages deployment. The release body is the success marker."""
 
-import json
 import os
 import subprocess
 import tempfile
@@ -8,7 +7,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import quote
 
-from ci.core.artifacts import ASSETS
+from ci.core.artifacts import ASSETS, read_record
 from ci.core.http import read_json
 from ci.core.models import BuildPlan, Checkout, ReleaseManifest
 from ci.publish.downloads import release_assets, release_notes, upload_paths
@@ -66,7 +65,7 @@ def check_publication(candidate: BuildPlan) -> None:
 # https://docs.github.com/en/rest/git/refs#get-a-reference
 # https://docs.github.com/en/actions/reference/workflows-and-actions/variables#default-environment-variables
 def check_deployment() -> None:
-    candidate: BuildPlan = json.loads(os.environ["EXPECTED_PLAN"])
+    candidate = read_record(os.environ["EXPECTED_PLAN"], BuildPlan)
     repo: str = os.environ["GITHUB_REPOSITORY"]
     branch: str = quote(os.environ["GITHUB_REF_NAME"])
     head: object = read_json(
@@ -83,7 +82,7 @@ def check_deployment() -> None:
 # https://git-scm.com/docs/git-rev-parse.html#SPECIFYING_REVISIONS
 # https://cli.github.com/manual/gh_release_create#options
 def release(*, preview: bool, output: Path | None = None) -> None:
-    plan: ReleaseManifest = json.loads((ASSETS / "manifest.json").read_text())
+    plan = read_record((ASSETS / "manifest.json").read_text(), ReleaseManifest)
     project: Checkout = checkout()
     if plan["commit"] != project["commit"] or plan["object_format"] != project["object_format"]:
         raise ValueError("Release target differs from the signed manifest")

@@ -1,13 +1,13 @@
 """Verify each build against its plan before importing signing keys."""
 
 import json
-import os
 import shutil
 from pathlib import Path
 
-from ci.core.artifacts import ASSETS, OUTPUT, SITE, SOURCE, digest, package_folders
+from ci.core.artifacts import ASSETS, OUTPUT, SITE, SOURCE, digest, package_folders, read_record
 from ci.core.models import (
     Arch,
+    BuildPlan,
     BuildResult,
     PackagedBuild,
     PackageFormat,
@@ -20,17 +20,6 @@ from ci.kernel.validation import boot_samples, check_build_result, check_config
 from ci.upstream.archives import NVIDIA_PATCH, SIGNERS, linux_archive, nvidia_archive, source_hashes
 
 
-# json.loads otherwise keeps only the last occurrence of a name. Inspect every object, including
-# nested measurements, while all supplied fields are still visible.
-# https://docs.python.org/3.11/library/json.html#repeated-names-within-an-object
-# https://docs.python.org/3.11/library/json.html#json.load
-def evidence_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    result = dict(pairs)
-    if len(result) != len(pairs):
-        raise ValueError("Duplicate field in signing evidence")
-    return result
-
-
 # Each matrix cell has an independently derived ABI, archive set and target directory. Verify
 # against the plan and the original boot logs before staging that cell.
 # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idstrategymatrix
@@ -39,9 +28,7 @@ def collect_build(
 ) -> PackagedBuild:
     label: str = f"{fmt}-{arch}"
     src: Path = OUTPUT / label
-    result: BuildResult = json.loads(
-        (src / "result.json").read_text(), object_pairs_hook=evidence_object
-    )
+    result = read_record((src / "result.json").read_text(), BuildResult)
     files: dict[str, str] = package_files(plan, fmt, arch)
     abi = kernel_abi(plan, fmt)
     samples: dict[str, dict[str, int]] = boot_samples(src, arch, fmt, abi, plan["bbr"]["name"])
@@ -89,16 +76,16 @@ def collect_build(
 # recheck source identities before any key import.
 # https://github.com/actions/download-artifact/blob/9000827ccba6bdab643e8b6fd33ac0654aef8333/README.md#L73-L78
 # https://docs.github.com/en/actions/reference/security/secure-use#using-third-party-actions
-def collect() -> RepositoryManifest:
+def collect(expected: BuildPlan | None = None) -> RepositoryManifest:
     source: Path = SOURCE
-    plan: SourceManifest = json.loads(
-        (source / "manifest.json").read_text(), object_pairs_hook=evidence_object
-    )
-    if plan.keys() != SourceManifest.__annotations__.keys():
-        raise ValueError("Unexpected source manifest fields")
-    if "EXPECTED_PLAN" in os.environ:
-        expected: dict[str, object] = json.loads(os.environ["EXPECTED_PLAN"])
-        if any(plan.get(key) != value for key, value in expected.items()):
+    plan = read_record((source / "manifest.json").read_text(), SourceManifest)
+    if expected is not None:
+        # Compare the complete projection, never just the supplied subset. JSON
+        # distinguishes booleans, integers and floats even when Python compares them equal.
+        # https://docs.python.org/3.11/library/json.html#json.dumps
+        # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idoutputs
+        original = {key: plan.get(key) for key in BuildPlan.__annotations__}
+        if json.dumps(original, sort_keys=True) != json.dumps(expected, sort_keys=True):
             raise ValueError("Manifest differs from the original release plan")
     abi: str = release_id(plan["version"], plan["serial"], plan["identity"])
     if plan["abi"] != abi or plan["tag"] != f"v{abi}":

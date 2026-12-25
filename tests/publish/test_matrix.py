@@ -1,7 +1,6 @@
 """Check the complete matrix at the signing boundary."""
 
 import json
-import os
 import tempfile
 import unittest
 from contextlib import chdir
@@ -460,9 +459,17 @@ class SigningGate(unittest.TestCase):
     def test_manifest_bound_to_original_job(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
             self.create_fixture()
-            with patch.dict(os.environ, EXPECTED_PLAN=json.dumps(dict(PLAN, commit="other"))):
-                with self.assertRaisesRegex(ValueError, "original release plan"):
-                    collect.collect()
+            with self.assertRaisesRegex(ValueError, "original release plan"):
+                collect.collect({**PLAN, "commit": "other"})
+            # Native equality considers an exactly representable float equal to the
+            # integer serial. JSON preserves the producer's numeric representation.
+            # https://docs.python.org/3.11/library/json.html#json.dumps
+            source = Path("out/source/manifest.json")
+            source.write_text(json.dumps({**SOURCE, "serial": float(PLAN["serial"])}))
+            with self.assertRaisesRegex(ValueError, "original release plan"):
+                collect.collect(PLAN)
+            source.write_text(json.dumps(SOURCE))
+            self.assertEqual(collect.collect(PLAN)["abi"], PLAN["abi"])
 
     def test_mixed_or_partial_builds_fail_before_key_import(self) -> None:
         apk: str = next(iter(package_files(PLAN, "apk", "aarch64")))

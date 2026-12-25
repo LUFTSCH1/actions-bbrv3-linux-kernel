@@ -26,6 +26,7 @@ from ci.core.models import (
     SourceManifest,
 )
 from ci.core.naming import ARCHES, PACKAGE, kernel_abi, package_files, package_version
+from ci.jobs import sign
 from ci.packaging import alpine, debian, payload, rpm
 from ci.publish import indexes, keys, pages, site
 from ci.publish.downloads import (
@@ -130,6 +131,57 @@ class SignaturePolicy(unittest.TestCase):
                     with self.assertRaisesRegex(KeyError, name):
                         keys.take_signing_keys(True)
                     self.assertTrue(variables.keys().isdisjoint(os.environ))
+
+    # A trial on Actions must verify the independent plan just like a production job.
+    # https://docs.github.com/en/actions/reference/workflows-and-actions/variables#default-environment-variables
+    def test_actions_trial_requires_plan(self) -> None:
+        with (
+            patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}, clear=True),
+            patch("sys.argv", ["sign"]),
+            patch.object(Path, "mkdir") as mkdir,
+            patch("ci.jobs.sign.collect") as collect,
+        ):
+            with self.assertRaisesRegex(ValueError, "EXPECTED_PLAN"):
+                sign.main()
+            mkdir.assert_not_called()
+            collect.assert_not_called()
+
+    # Require the full workflow output before processing any production artifacts.
+    # Exercise the real argument parser with dummy credentials and no signer.
+    # https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#needs-context
+    # https://docs.python.org/3.11/library/json.html#repeated-names-within-an-object
+    def test_production_requires_unambiguous_plan(self) -> None:
+        for raw in (
+            None,
+            "{}",
+            '{"commit":"only"}',
+            '{"llvm":{"a":1,"a":2}}',
+            '{"serial":NaN}',
+            "[]",
+        ):
+            with (
+                self.subTest(plan=raw),
+                patch.dict(
+                    os.environ,
+                    {
+                        "RELEASE_GPG_B64": "one",
+                        "RELEASE_APK_B64": "two",
+                        "RELEASE_MLDSA_B64": "three",
+                    },
+                    clear=True,
+                ),
+                patch("sys.argv", ["sign", "--production"]),
+                patch("ci.jobs.sign.collect") as collect,
+                patch("ci.jobs.sign.signing_home") as home,
+                patch.object(Path, "mkdir") as mkdir,
+            ):
+                if raw is not None:
+                    os.environ["EXPECTED_PLAN"] = raw
+                with self.assertRaises(ValueError):
+                    sign.main()
+                collect.assert_not_called()
+                home.assert_not_called()
+                mkdir.assert_not_called()
 
     # A failure inside the generator resumes it at yield. Restore prior settings
     # whether the parent had a local GnuPG home or no environment at all.

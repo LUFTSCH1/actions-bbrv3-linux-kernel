@@ -6,7 +6,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from ci.core.artifacts import OUTPUT, ROOT, SOURCE, digest
+from ci.core.artifacts import OUTPUT, ROOT, SOURCE, digest, read_record
 from ci.core.models import AmdgpuModules, Arch, BuildResult, PackageFormat, SourceManifest
 from ci.core.naming import FORMATS, kernel_abi, native_arch, package_files
 from ci.jobs import job_parser
@@ -29,7 +29,7 @@ def main() -> None:
     fmt: PackageFormat = parser.parse_args().format
     arch: Arch = native_arch()
     src: Path = SOURCE
-    plan: SourceManifest = json.loads((src / "manifest.json").read_text())
+    plan = read_record((src / "manifest.json").read_text(), SourceManifest)
     tree: Path = Path("work/linux-build")
     root: Path = Path("work/root")
     dest: Path = OUTPUT / f"{fmt}-{arch}"

@@ -19,6 +19,7 @@ from ci.publish import github
 from ci.publish.downloads import PAYLOADS, PUBLIC_KEYS, SIGNATURES, VERIFICATION, upload_paths
 from ci.upstream.bbr import git, resolve_google
 from ci.upstream.planning import PreviousRelease, checkout, google_refs, last_release, plan, recipe
+from tests.fixtures import PLAN, SOURCE
 
 
 # Choose each test repository's storage format explicitly so global Git defaults cannot hide a
@@ -159,7 +160,7 @@ class GitFormats(unittest.TestCase):
                 os.environ,
                 GITHUB_REPOSITORY="owner/repo",
                 GITHUB_REF_NAME="main",
-                EXPECTED_PLAN=json.dumps({**inputs, "commit": commit}),
+                EXPECTED_PLAN=json.dumps({**PLAN, **inputs, "commit": commit}),
                 GH_TOKEN="test",
             ),
             patch("ci.publish.github.last_release", return_value=None) as latest,
@@ -277,6 +278,9 @@ class GitFormats(unittest.TestCase):
                 (path.parent / name).write_bytes(name.encode())
             pins: dict[str, str] = {name: digest(path.parent / name) for name in PUBLIC_KEYS}
             manifest: dict[str, object] = {
+                **SOURCE,
+                "builds": [],
+                "repository_sha256": {},
                 **inputs,
                 **project,
                 "fingerprint": "AB" * 20,

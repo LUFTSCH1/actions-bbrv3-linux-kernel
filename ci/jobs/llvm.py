@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
+from ci.core.artifacts import read_record
 from ci.core.models import LLVM
 from ci.jobs import job_parser
 from ci.upstream import llvm
@@ -27,7 +28,10 @@ def main() -> None:
         except llvm.PackagesPending as error:
             raise SystemExit(str(error)) from error
     else:
-        pin = json.loads(options.manifest.read_text())["llvm"]
+        # This command accepts both planner and source manifests. Validate their shared
+        # LLVM subrecord and reject ambiguous input before the installer runs.
+        # https://docs.python.org/3.11/library/json.html#json.load
+        pin = read_record(options.manifest.read_text(), LLVM, field="llvm")
         host: str = llvm.ubuntu_release()["VERSION_ID"]
         if host != pin["ubuntu"]:
             raise ValueError(f"LLVM tools require Ubuntu {pin['ubuntu']}, found {host}")

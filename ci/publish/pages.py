@@ -1,6 +1,5 @@
 """Check what package clients can actually download before recording a release."""
 
-import json
 import re
 import subprocess
 import tempfile
@@ -9,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Final
 
-from ci.core.artifacts import digest
+from ci.core.artifacts import digest, read_record
 from ci.core.models import ReleaseManifest
 from ci.core.transfer import CURL_HTTPS
 from ci.publish.downloads import SITE_FILES, repository_packages
@@ -39,7 +38,7 @@ def base_url(url: str) -> str:
 # https://manpages.debian.org/trixie/apt/apt-secure.8.en.html#SIGNED_REPOSITORIES
 # https://manpages.debian.org/trixie/coreutils/sha256sum.1.en.html#DESCRIPTION
 def published_files(assets: Path) -> dict[str, str]:
-    plan: ReleaseManifest = json.loads((assets / "manifest.json").read_text())
+    plan = read_record((assets / "manifest.json").read_text(), ReleaseManifest)
     expected: dict[str, str] = dict(plan["repository_sha256"])
     for name, pin in plan["keys"].items():
         expected[f"keys/{name}"] = pin
