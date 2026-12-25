@@ -11,12 +11,6 @@ from contextlib import chdir
 from pathlib import Path
 from unittest.mock import patch
 
-from fixtures import (
-    PLAN,
-    driver_fixture,
-    kernel_fixture,
-)
-
 from ci.core import artifacts
 from ci.core.naming import (
     AMDGPU_PACKAGE,
@@ -35,6 +29,11 @@ from ci.kernel import build
 from ci.packaging import alpine, debian, native, payload, rpm
 from ci.publish import indexes
 from ci.upstream import licenses
+from tests.fixtures import (
+    PLAN,
+    driver_fixture,
+    kernel_fixture,
+)
 
 
 # The boot payload is a closed list. Debian and RPM store the ABI on the tracker, while
@@ -108,7 +107,7 @@ class PackageTemplates(unittest.TestCase):
                 if fmt != "apk":
                     self.assertEqual(
                         gzip.decompress(manual.read_bytes()),
-                        Path("packaging/kvmnet.8").read_bytes(),
+                        Path("packaging/common/kvmnet.8").read_bytes(),
                     )
                     self.assertEqual(
                         (root / "usr/lib/kvmnet/abi").read_bytes(), (abi + "\n").encode()
@@ -137,7 +136,7 @@ class PackageTemplates(unittest.TestCase):
                 DRM="s",
                 AMDGPU_META="b",
                 AMDGPU_PACKAGE=AMDGPU_PACKAGE,
-                PREFLIGHT=Path("packaging/preflight").read_text().replace("%", "%%"),
+                PREFLIGHT=Path("packaging/common/preflight").read_text().replace("%", "%%"),
             )
             self.assertNotRegex(spec.read_text(), "@[A-Z_]+@")
             self.assertIn("kvmnet-image-%{abi}", spec.read_text())
@@ -355,7 +354,7 @@ class DebianPackageTests(unittest.TestCase):
             # independent archives after the image's preinst has rejected the transaction.
             # https://manpages.debian.org/trixie/dpkg/dpkg-deb.1.en.html#OPTIONS
             # https://manpages.debian.org/trixie/dpkg/dpkg.1.en.html#abort
-            guard: bytes = Path("packaging/preflight").read_bytes()
+            guard: bytes = Path("packaging/common/preflight").read_bytes()
             for file in base.glob("*.deb"):
                 name: str = file.name.split("_", 1)[0]
                 data: Path = base / name
@@ -507,7 +506,7 @@ class NativePackageTests(unittest.TestCase):
         tmp: str = self.enterContext(tempfile.TemporaryDirectory())
         for directory in ("setup", "packaging"):
             shutil.copytree(directory, Path(tmp) / directory)
-        self.client: Path = Path("tests/apk-repository.sh").resolve()
+        self.client: Path = Path("tests/publish/apk-repository.sh").resolve()
         self.enterContext(chdir(tmp))
         self.root: Path = Path("root")
         (self.root / "boot").mkdir(parents=True)
@@ -541,7 +540,7 @@ class NativePackageTests(unittest.TestCase):
         # including literal printf formats that go through the RPM macro processor.
         # https://rpm.org/docs/6.1.x/man/rpm-scriptlets.7#EXIT_STATUS
         # https://rpm.org/docs/6.1.x/man/rpm.8#QUERY_OPTIONS
-        guard: str = Path("packaging/preflight").read_text().strip()
+        guard: str = Path("packaging/common/preflight").read_text().strip()
         for archive in dest.glob("*.rpm"):
             # Query the actual header. A misspelled --define silently leaves the host defaults.
             # https://github.com/rpm-software-management/rpm/blob/rpm-6.1.0-release/docs/man/rpmbuild-config.5.scd#L147-L161

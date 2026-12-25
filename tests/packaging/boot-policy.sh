@@ -5,9 +5,9 @@
 # https://man7.org/linux/man-pages/man1/mktemp.1.html#DESCRIPTION
 # https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#trap
 set -eu
-lib=setup/lib
-. ./setup/lib/boot.sh
-. ./setup/lib/fallback.sh
+lib=packaging/common/lib
+. ./packaging/common/lib/boot.sh
+. ./packaging/common/lib/fallback.sh
 die() { echo "$*" >&2; exit 1; }
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -134,10 +134,10 @@ EOF
 # https://github.com/rhboot/grub2/blob/grub-2.12/util/grub-mkconfig.in#L274-L300
 (
     export PATH="$tmp:$PATH"
-    lib=$PWD/setup/lib
+    lib=$PWD/packaging/common/lib
     sed 's|dir=/boot/grub$|dir=grubdir|; s|hook=/etc/grub.d/|hook=hooks/|
         s|/usr/sbin/kvmnet|./selector|g' \
-        setup/lib/boot.sh > "$tmp/boot-test"
+        packaging/common/lib/boot.sh > "$tmp/boot-test"
     cd "$tmp"
     grep -qx '    dir=grubdir' boot-test
     grep -qx '    hook=hooks/09_kvmnet' boot-test
@@ -718,21 +718,21 @@ cp "$tmp/kvmnet" "$tmp/package-preflight"
 sed 's|/etc/kvmnet/|./|g; s|/boot/vmlinuz-|./boot/vmlinuz-|g; s|/proc/vz|./vz|g
     s|/etc/fstab|./fstab|g; s|/sys/firmware/|./firmware/|g; s|/proc/mounts|./mounts|g
     s|/var/lib/dkms|./dkms-db|g; s|/\.dockerenv|./.dockerenv|g' \
-    packaging/preflight >> "$tmp/package-preflight"
+    packaging/common/preflight >> "$tmp/package-preflight"
 sed 's|^lib=/usr/lib/kvmnet$|lib=.|; s|^state=/etc/kvmnet$|state=.|; s|/etc/grub.d/|./|g
     s|/usr/share/kvmnet/|./|g; s|/boot/vmlinuz-|./boot/vmlinuz-|g
     s|/etc/fstab|./fstab|g; s|/sys/firmware/|./firmware/|g; s|/proc/mounts|./mounts|g; s|/proc/vz|./vz|g
     s|/var/lib/dkms|./dkms-db|g; s|/\.dockerenv|./.dockerenv|g
-    s|/usr/share/kernel/kvmnet/kernel.release|./abi|g' setup/kvmnet >> "$tmp/kvmnet"
+    s|/usr/share/kernel/kvmnet/kernel.release|./abi|g' packaging/common/kvmnet >> "$tmp/kvmnet"
 grep -qxF 'lib=.' "$tmp/kvmnet"
 grep -qxF 'state=.' "$tmp/kvmnet"
-cp setup/lib/fallback.sh "$tmp"
+cp packaging/common/lib/fallback.sh "$tmp"
 # Stop preflight before networking. Check the fallback and native trigger before any install.
 # https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L1-L10
 sed 's|^state=/etc/kvmnet$|state=.|; s|/usr/share/kvmnet/|./|g
     s|/boot/[^*]|.&|g; s| /boot ]| ./boot ]|g; s|/etc/|./|g; s|/proc/|./|g; s|/sys/|./|g
     s|/var/lib/dkms|./dkms-db|g; s|/\.dockerenv|./.dockerenv|g' setup/install.sh >> "$tmp/preflight"
-sed 's|/boot/|./boot/|g; s|/lib/modules/|./modules/|g' setup/lib/boot.sh > "$tmp/apk-boot.sh"
+sed 's|/boot/|./boot/|g; s|/lib/modules/|./modules/|g' packaging/common/lib/boot.sh > "$tmp/apk-boot.sh"
 (
     cd "$tmp"
     export PATH="$tmp:$PATH"

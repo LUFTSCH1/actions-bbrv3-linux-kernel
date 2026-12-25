@@ -18,7 +18,7 @@ git rev-parse --show-object-format
 
 ## 软件源测试范围
 
-**Checks** 和 **Kernel release** 共用[选版规则](../tests/clients.py)和[仓库测试](../tests/repositories.sh)。每个客户端都在断网容器中检查 x86_64 和 aarch64 两套索引、签名、软件包和依赖。APT 和 DNF 还检查每个包的版本与架构，并逐项核对跟踪包、内核、DRM 和两种显卡驱动之间的精确版本依赖。日志记录镜像摘要、系统版本和包管理器版本。
+**Checks** 和 **Kernel release** 共用[选版规则](../tests/publish/clients.py)和[仓库测试](../tests/publish/repositories.sh)。每个客户端都在断网容器中检查 x86_64 和 aarch64 两套索引、签名、软件包和依赖。APT 和 DNF 还检查每个包的版本与架构，并逐项核对跟踪包、内核、DRM 和两种显卡驱动之间的精确版本依赖。日志记录镜像摘要、系统版本和包管理器版本。
 
 | 发行版 | 测试版本 |
 | --- | --- |
@@ -276,14 +276,14 @@ set -eu
 python3 -m ci.jobs.plan
 arch=$(uname -m)
 sh ci/scripts/install-build-tools.sh "$arch" --manifest work/plan.json
-sh tests/boot.sh --preflight "$arch"
+sh tests/guest/boot.sh --preflight "$arch"
 sh tests/check.sh
 python3 -m ci.jobs.source
 python3 -m ci.jobs.build deb
 )
 ```
 
-[测试用 initramfs](../tests/initramfs.Dockerfile) 在原生架构的 Debian 13 容器内组装。BusyBox、网络工具、动态库和 TCP 测试程序都来自同一构建环境。Ubuntu 构建机可能已安装 [`amd64v3` 软件包](https://ubuntu.com/project/docs/how-ubuntu-is-made/concepts/supported-architectures/)，直接复制到来宾会让缺少 AVX 的 `qemu64` 在执行 `/init` 时触发非法指令。
+[测试用 initramfs](../tests/guest/initramfs.Dockerfile) 在原生架构的 Debian 13 容器内组装。BusyBox、网络工具、动态库和 TCP 测试程序都来自同一构建环境。Ubuntu 构建机可能已安装 [`amd64v3` 软件包](https://ubuntu.com/project/docs/how-ubuntu-is-made/concepts/supported-architectures/)，直接复制到来宾会让缺少 AVX 的 `qemu64` 在执行 `/init` 时触发非法指令。
 
 编译前，amd64 预检用 `qemu-x86_64` 在备用 CPU 模型上运行 BusyBox，解析 `/init`。两种架构都在 `chroot` 中检查 `ip`、`tc`、`nft`、`runc` 和 `insmod`，再以暂停状态创建 QEMU 设备。编译后，QEMU 直接加载内核和 initramfs，VirtIO 网卡关闭 PXE ROM。
 

@@ -24,7 +24,7 @@ TEMPLATES: Final = ROOT / "ci/publish/templates"
 DRM: Final[Path] = Path("kernel/drivers/gpu/drm")
 
 # Write APK v3 with the oldest supported toolchain. The two newest stable branches read
-# the same archive in tests/apk-repository.sh and roll forward independently.
+# the same archive in tests/publish/apk-repository.sh and roll forward independently.
 # https://alpinelinux.org/posts/alpine-3.23.0-released/#apk-tools-v3
 # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-mkpkg.8.scd#L11-L29
 ALPINE: Final[str] = "alpine:3.23"

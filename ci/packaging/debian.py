@@ -162,7 +162,7 @@ def build(root: Path, meta: Path, dest: Path, plan: Plan, arch: str) -> None:
         (root / "usr/lib/modules" / abi / f"modules.{index}").unlink(missing_ok=True)
     # Preinst must be self-contained: the new tracker and its helpers are not available yet.
     # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#summary-of-ways-maintainer-scripts-are-called
-    guard: str = Path("packaging/preflight").read_text()
+    guard: str = Path("packaging/common/preflight").read_text()
     for path, role, depends, description in (
         # linux-base supplies linux-update-symlinks for configuration and removal.
         # https://manpages.debian.org/trixie/linux-base/linux-update-symlinks.1.en.html#DESCRIPTION

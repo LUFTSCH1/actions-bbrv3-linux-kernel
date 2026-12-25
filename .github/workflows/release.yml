@@ -167,7 +167,7 @@ jobs:
       # Probe the emulator before the long compile. The three-hour ceiling is our runner budget.
       # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idtimeout-minutes
       - name: Check QEMU devices and initramfs tools
-        run: sh tests/boot.sh --preflight ${{ matrix.arch }}
+        run: sh tests/guest/boot.sh --preflight ${{ matrix.arch }}
       # Pass the package format from the fixed matrix allowlist. ci.jobs.build resolves the actual
       # machine architecture on the native runner.
       # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idstrategymatrix
@@ -281,7 +281,7 @@ jobs:
       # Require native clients to accept the signed indexes before staging anything for Pages.
       # https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages#linking-separate-build-and-deploy-jobs
       - name: Check signed repositories on all five distributions
-        run: sh tests/repositories.sh
+        run: sh tests/publish/repositories.sh
       # Bundle the signed installer with the trial report for subset verification. Leave
       # the full repository opt-in to avoid uploading a second copy of all packages and source.
       # https://github.com/actions/upload-artifact/blob/cf430e030ddbb5b0abf93d22962f4752f3646cd9/README.md#L80-L100

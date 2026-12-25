@@ -48,7 +48,7 @@ def build(root: Path, meta: Path, dest: Path, plan: Plan, arch: Arch) -> None:
         # Spec expansion precedes scriptlet execution. Quote literal percentages so the
         # installed pre script receives the same printf formats as the Debian preinst.
         # https://rpm.org/docs/6.1.x/man/rpm-macros.7#EXPANSION
-        PREFLIGHT=Path("packaging/preflight").read_text().replace("%", "%%"),
+        PREFLIGHT=Path("packaging/common/preflight").read_text().replace("%", "%%"),
     )
     # Request format 4 for Rocky 9 consumers. Build binary packages only under an isolated topdir
     # and copy the resulting RPM files.

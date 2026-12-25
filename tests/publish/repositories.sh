@@ -21,8 +21,8 @@ driver=$(python3 -c 'import json; print(next(b["nvidia"]["version"] for b in jso
 # https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#tag_19_09_01_03
 # https://docs.docker.com/reference/cli/docker/container/run/#pull
 # https://man7.org/linux/man-pages/man5/os-release.5.html#NOTES
-deb_images=$(python3 tests/clients.py deb)
-rpm_images=$(python3 tests/clients.py rpm)
+deb_images=$(python3 tests/publish/clients.py deb)
+rpm_images=$(python3 tests/publish/clients.py rpm)
 # Use the shipped key as the sole trust anchor for this source on both Debian suites and Ubuntu.
 # https://manpages.debian.org/trixie/apt/sources.list.5.en.html#THE_DEB_AND_DEB-SRC_TYPES:_OPTIONS
 # https://manpages.debian.org/trixie/apt/apt-secure.8.en.html#SIGNED_REPOSITORIES
@@ -166,4 +166,4 @@ done
 # The Alpine kernel release has an extra flavour suffix. Pass the complete release to the
 # native-client checks.
 # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-repositories.5.scd#L82-L89
-sh tests/apk-repository.sh "$abi-kvmnet"
+sh tests/publish/apk-repository.sh "$abi-kvmnet"

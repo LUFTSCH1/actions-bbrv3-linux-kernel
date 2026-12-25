@@ -47,7 +47,7 @@ def main() -> None:
     subprocess.run(
         [
             "sh",
-            "tests/boot.sh",
+            "tests/guest/boot.sh",
             image,
             arch,
             str(ram),

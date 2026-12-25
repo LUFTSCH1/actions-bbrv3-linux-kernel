@@ -8,7 +8,15 @@ from contextlib import chdir
 from pathlib import Path
 from unittest.mock import patch
 
-from fixtures import (
+from ci.core import artifacts
+from ci.core.artifacts import digest
+from ci.core.models import LLVM, BuildResult, RepositoryManifest
+from ci.core.naming import FORMATS, kernel_abi, package_files
+from ci.kernel import build
+from ci.kernel.validation import check_config
+from ci.publish import collect, site
+from ci.upstream.archives import NVIDIA_PATCH, NVIDIA_SOURCE
+from tests.fixtures import (
     BBR3,
     LLVM_PIN,
     MEMORY,
@@ -19,15 +27,6 @@ from fixtures import (
     generated_config,
     guest_version,
 )
-
-from ci.core import artifacts
-from ci.core.artifacts import digest
-from ci.core.models import LLVM, BuildResult, RepositoryManifest
-from ci.core.naming import FORMATS, kernel_abi, package_files
-from ci.kernel import build
-from ci.kernel.validation import check_config
-from ci.publish import collect, site
-from ci.upstream.archives import NVIDIA_PATCH, NVIDIA_SOURCE
 
 
 # Start with a complete artifact set so every rejection below isolates a change in one source,

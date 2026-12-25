@@ -6,12 +6,11 @@ from pathlib import Path
 from typing import Final
 from unittest.mock import patch
 
-from fixtures import SOURCE
-
 from ci.core.models import BBR, SourceManifest
 from ci.kernel.build import configure_bbr, unpack
 from ci.upstream.archives import source_hashes
 from ci.upstream.bbr import algorithm, git, native_series, resolve_google, transplant, verified_base
+from tests.fixtures import SOURCE
 
 # Model native and split Google layouts with explicit version and registration evidence. Keep the
 # competing Makefile rules visible to ambiguity tests.

@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from remote import BOOTSTRAP, PATHS, bundle, command
+from tests.remote import BOOTSTRAP, PATHS, bundle, command
 
 
 # Verify that the bootstrap is a separate shell argument and that SSH options or a password cannot

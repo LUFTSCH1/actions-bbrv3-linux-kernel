@@ -23,7 +23,9 @@ unset CDPATH
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 root=$tmp/initramfs
-docker build -f tests/initramfs.Dockerfile --output "$root" tests
+# Keep the Docker context limited to guest sources. COPY resolves paths from this directory.
+# https://docs.docker.com/build/concepts/context/#local-context
+docker build -f tests/guest/initramfs.Dockerfile --output "$root" tests/guest
 truncate -s 16M "$tmp/disk"
 
 # Use TCG and a synthetic network device. Direct kernel boot needs neither a host accelerator nor

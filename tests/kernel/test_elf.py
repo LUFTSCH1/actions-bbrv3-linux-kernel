@@ -9,13 +9,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from fixtures import BBR3, LLVM_PIN, generated_config
-
 from ci.core.models import Arch, PackageFormat, Toolchain
 from ci.core.naming import FORMATS
 from ci.kernel import build, modules
 from ci.kernel.validation import check_config
 from ci.upstream import llvm
+from tests.fixtures import BBR3, LLVM_PIN, generated_config
 
 
 # Use the same file list for ELF inspection and detached signature verification. The base

@@ -6,7 +6,7 @@
 
 安装前请先看[内核模块与驱动取舍](drivers.md)，对照系统盘、网卡和应用依赖。下文说明各项配置的选择依据和验证方法。
 
-[通用配置](../config/guest.config) · [网络](../config/network.config) · [防火墙与负载均衡](../config/netfilter.config) · [x86_64](../config/x86_64.config) · [aarch64](../config/aarch64.config) · [常规配置](../config/host.config) · [小内存配置](../config/apk.config) · [配置检查](../ci/kernel/kconfig.py) · [构建与启动检查](../ci/kernel/validation.py)
+[通用配置](../config/common/guest.config) · [网络](../config/common/network.config) · [防火墙与负载均衡](../config/common/netfilter.config) · [x86_64](../config/arch/x86_64.config) · [aarch64](../config/arch/aarch64.config) · [常规配置](../config/server/common.config) · [小内存配置](../config/alpine/common.config) · [配置检查](../ci/kernel/kconfig.py) · [构建与启动检查](../ci/kernel/validation.py)
 
 ## 裁剪依据
 
@@ -115,10 +115,10 @@ ss -tin
 ## 验证层次
 
 1. 构建程序检查源码中的 BBR v3 版本、注册名称、Kbuild 目标、默认算法与实际内核版本。关键功能缺失即失败。
-2. [启动测试](../tests/boot.sh) 在 QEMU TCG 中引导内核和小型 initramfs。DEB 和 RPM 分配 512 MiB，APK 分配 192 MiB。各次启动记录的 [`MemTotal`](https://man7.org/linux/man-pages/man5/proc_meminfo.5.html#DESCRIPTION) 须在对应上限内。客户机验证 VirtIO 设备、BTF、TUN、双栈 TCP、[kTLS AES-128-GCM 收发](../tests/tcp.c)和 nftables 转发规则。采集内存数据后加载可选模块，检查[模块签名异常标记](https://docs.kernel.org/admin-guide/tainted-kernels.html)。结果保存在 Actions 构建制品的 `boot.log` 中。amd64 还要用单 vCPU 的 `qemu64` 模型重跑整套检查，`boot-qemu64.log` 须显示未暴露 AES、AVX 和 AVX2。
-3. [来宾程序](../tests/init.sh)验证用户命名空间和子 cgroup 的 I/O 权重读写，使用 `runc` 启动[最小 OCI 容器](../tests/oci.json)，检查 OverlayFS 写时复制、PID 隔离和 seccomp，再通过 veth 和网桥测试跨网络命名空间通信。
+2. [启动测试](../tests/guest/boot.sh) 在 QEMU TCG 中引导内核和小型 initramfs。DEB 和 RPM 分配 512 MiB，APK 分配 192 MiB。各次启动记录的 [`MemTotal`](https://man7.org/linux/man-pages/man5/proc_meminfo.5.html#DESCRIPTION) 须在对应上限内。客户机验证 VirtIO 设备、BTF、TUN、双栈 TCP、[kTLS AES-128-GCM 收发](../tests/guest/tcp.c)和 nftables 转发规则。采集内存数据后加载可选模块，检查[模块签名异常标记](https://docs.kernel.org/admin-guide/tainted-kernels.html)。结果保存在 Actions 构建制品的 `boot.log` 中。amd64 还要用单 vCPU 的 `qemu64` 模型重跑整套检查，`boot-qemu64.log` 须显示未暴露 AES、AVX 和 AVX2。
+3. [来宾程序](../tests/guest/init.sh)验证用户命名空间和子 cgroup 的 I/O 权重读写，使用 `runc` 启动[最小 OCI 容器](../tests/guest/oci.json)，检查 OverlayFS 写时复制、PID 隔离和 seccomp，再通过 veth 和网桥测试跨网络命名空间通信。
 4. DEB 和 RPM 各自再用 `max` 模型启动，强制模块验签，加载 AMDGPU 及其依赖，检查 `/dev/kfd` 和拓扑目录。结果写入 `boot-amdgpu.log`。这次启动不参与普通内存采样，也无法验证物理显卡或 ROCm 运算。
-5. [仓库测试](../tests/repositories.sh) 在五个发行版的容器内读取签名索引并检查各架构的包。它不会修改容器引导项。
+5. [仓库测试](../tests/publish/repositories.sh) 在五个发行版的容器内读取签名索引并检查各架构的包。它不会修改容器引导项。
 6. 推广前在同类备用 VPS 上完成一次安装、重启、再次升级和手动回退。按[实机对照方法](benchmark.md)与原厂内核、参考项目比较。
 
 QEMU 直接引导不覆盖真实 GRUB、BLS、Extlinux、发行版 initramfs、云厂商网卡、全套用户空间或高并发压力。成功启动无法证明业务在 192 MiB 下始终有足够余量。

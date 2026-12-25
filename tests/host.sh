@@ -56,7 +56,7 @@ if command -v git >/dev/null && command -v python3 >/dev/null &&
 else
     if [ "${CI:-}" = true ]; then echo 'CI requires Git and Python 3.11+' >&2; exit 1; fi
     echo 'SKIP Python suite (requires Python 3.11+ and Git)'
-    sh tests/boot-policy.sh
+    sh tests/packaging/boot-policy.sh
 fi
 
 # Compile the probe locally if possible and check the current algorithm over loopback. Allow an
@@ -66,7 +66,7 @@ fi
 if command -v cc >/dev/null && [ -r /proc/sys/net/ipv4/tcp_congestion_control ]; then
     out=$(mktemp -d)
     trap 'rm -rf "$out"' EXIT
-    if cc -std=c11 -Os -Wall -Wextra -Werror -s -o "$out/tcp" tests/tcp.c; then
+    if cc -std=c11 -Os -Wall -Wextra -Werror -s -o "$out/tcp" tests/guest/tcp.c; then
         # Check the read before set can replace its exit status.
         # https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#tag_19_09_01_03
         current=$(cat /proc/sys/net/ipv4/tcp_congestion_control)

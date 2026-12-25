@@ -74,17 +74,17 @@ def tools(root: Path, fmt: PackageFormat, abi: str) -> None:
         manual: Path = root / "usr/share/man/man8/kvmnet.8.gz"
         manual.parent.mkdir(parents=True, exist_ok=True)
         manual.write_bytes(
-            gzip.compress(Path("packaging/kvmnet.8").read_bytes(), compresslevel=9, mtime=0)
+            gzip.compress(Path("packaging/common/kvmnet.8").read_bytes(), compresslevel=9, mtime=0)
         )
-    install("setup/kvmnet", root / "usr/sbin/kvmnet", 0o755)
+    install("packaging/common/kvmnet", root / "usr/sbin/kvmnet", 0o755)
     # List each runtime helper explicitly. BLS uses grubby directly, so only GRUB hosts need
-    # the menu parser. Local files in setup/lib must never become part of a binary package.
+    # the menu parser. Local files in packaging/common/lib must never become part of a binary package.
     # https://www.debian.org/doc/debian-policy/ch-opersys.html#s-fhs
     # https://github.com/rhboot/grubby/blob/c01b0d5bb182bde35b464d14996acf354a3ada2e/grubby.8#L141-L148
     for name in ("boot.sh", "fallback.sh"):
-        install(Path("setup/lib") / name, root / "usr/lib/kvmnet" / name)
+        install(Path("packaging/common/lib") / name, root / "usr/lib/kvmnet" / name)
     if fmt != "rpm":
-        install("setup/lib/menu.awk", root / "usr/lib/kvmnet/menu.awk")
+        install("packaging/common/lib/menu.awk", root / "usr/lib/kvmnet/menu.awk")
     # Extlinux finds the label through kernel.release and mkinitfs reads kernel-suffix. Provide
     # both so a changing ABI keeps one boot filename.
     # https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/syslinux/update-extlinux#L182-L212

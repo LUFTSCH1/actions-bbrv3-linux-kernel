@@ -16,8 +16,6 @@ from pathlib import Path
 from typing import Final
 from unittest.mock import patch
 
-from fixtures import SOURCE, build_result, driver_fixture, kernel_fixture
-
 from ci.core import artifacts
 from ci.core.artifacts import digest
 from ci.core.models import (
@@ -39,6 +37,7 @@ from ci.publish.downloads import (
     release_assets,
     release_notes,
 )
+from tests.fixtures import SOURCE, build_result, driver_fixture, kernel_fixture
 
 # Require explicit opt-in for the full repository round trip. The policy tests below use only
 # synthetic inputs and temporary keys.
@@ -527,7 +526,7 @@ class SigningIntegration(unittest.TestCase):
                 stream = archive.extractfile(member)
                 assert stream is not None
                 self.assertEqual(hashlib.sha256(stream.read()).hexdigest(), expected[member.name])
-        subprocess.run(["sh", "tests/repositories.sh"], check=True)
+        subprocess.run(["sh", "tests/publish/repositories.sh"], check=True)
         with chdir(artifacts.ASSETS):
             cmd: list[str] = [
                 "sh",

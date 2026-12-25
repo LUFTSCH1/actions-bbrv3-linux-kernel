@@ -8,8 +8,6 @@ from contextlib import chdir
 from pathlib import Path
 from unittest.mock import patch
 
-from fixtures import SOURCE
-
 from ci.core import artifacts
 from ci.core.models import SourceManifest
 from ci.core.naming import ARCHES, FORMATS
@@ -17,6 +15,7 @@ from ci.publish import site
 from ci.upstream import licenses
 from ci.upstream.archives import NVIDIA_PATCH, NVIDIA_SOURCE
 from ci.upstream.bbr import git
+from tests.fixtures import SOURCE
 
 
 # Verify the license text and notices against the actual split, including the separately packaged

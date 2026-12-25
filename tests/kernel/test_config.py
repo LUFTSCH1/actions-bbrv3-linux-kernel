@@ -8,15 +8,6 @@ from pathlib import Path
 from typing import Final
 from unittest.mock import patch
 
-from fixtures import (
-    BBR3,
-    LLVM_PIN,
-    MEMORY,
-    boot_log,
-    generated_config,
-    guest_version,
-)
-
 from ci.core import artifacts
 from ci.core.models import BBR as BBRInfo
 from ci.core.models import Toolchain
@@ -24,6 +15,14 @@ from ci.core.naming import FORMATS, PROJECT_NAME, build_user
 from ci.kernel import build, modules
 from ci.kernel.kconfig import config_inputs, config_values
 from ci.kernel.validation import check_boot, check_config, network_cflags
+from tests.fixtures import (
+    BBR3,
+    LLVM_PIN,
+    MEMORY,
+    boot_log,
+    generated_config,
+    guest_version,
+)
 
 # Keep the upstream split-source identity distinct from the installed name.
 # https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/tcp_bbr3.c#L2204-L2210

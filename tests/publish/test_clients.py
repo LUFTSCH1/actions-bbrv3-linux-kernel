@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from clients import images
+from tests.publish.clients import images
 
 
 # Model Skopeo's Tags array, including non-release tags that sort above the stable branches.
@@ -23,7 +23,7 @@ class RepositoryClients(unittest.TestCase):
     # https://docs.docker.com/reference/cli/docker/container/run/#description
     def test_container_shell_syntax(self) -> None:
         for name, count in (("repositories", 2), ("apk-repository", 1)):
-            script = Path(f"tests/{name}.sh").read_text()
+            script = Path(f"tests/publish/{name}.sh").read_text()
             programs = re.findall(r"\bsh -ec '([^']+)'", script)
             self.assertEqual(len(programs), count)
             for index, program in enumerate(programs):
@@ -35,7 +35,7 @@ class RepositoryClients(unittest.TestCase):
     # https://www.debian.org/releases/
     # https://hub.docker.com/_/ubuntu#user-content-whats-in-this-image
     def test_debian_and_ubuntu_release_aliases(self) -> None:
-        with patch("clients.subprocess.check_output") as lookup:
+        with patch("tests.publish.clients.subprocess.check_output") as lookup:
             self.assertEqual(
                 images("deb"),
                 ["debian:stable", "debian:oldstable", "ubuntu:latest", "ubuntu:rolling"],
@@ -48,7 +48,7 @@ class RepositoryClients(unittest.TestCase):
     # https://hub.docker.com/r/rockylinux/rockylinux#user-content-rolling-builds
     def test_fedora_stable_and_two_rocky_majors(self) -> None:
         tags: bytes = listing("9.9", "10.1", "8", "latest", "8.10", "10", "11.0-rc1", "9", "10.3")
-        with patch("clients.subprocess.check_output", return_value=tags) as lookup:
+        with patch("tests.publish.clients.subprocess.check_output", return_value=tags) as lookup:
             self.assertEqual(
                 images("rpm"),
                 ["fedora:latest", "rockylinux/rockylinux:10", "rockylinux/rockylinux:9"],
@@ -74,7 +74,7 @@ class RepositoryClients(unittest.TestCase):
             "4.0",
         )
         with patch(
-            "clients.subprocess.check_output",
+            "tests.publish.clients.subprocess.check_output",
             side_effect=[listing(*tags), listing(*tags, "4.0.0")],
         ):
             self.assertEqual(images("apk"), ["alpine:3.25", "alpine:3.24"])
@@ -86,13 +86,13 @@ class RepositoryClients(unittest.TestCase):
         for tags in (listing("10", "10.2"), listing("8", "8.10", "9", "9.9", "10.3")):
             with (
                 self.subTest(tags=tags),
-                patch("clients.subprocess.check_output", return_value=tags),
+                patch("tests.publish.clients.subprocess.check_output", return_value=tags),
                 self.assertRaisesRegex(ValueError, "rockylinux"),
             ):
                 images("rpm")
         with (
             patch(
-                "clients.subprocess.check_output",
+                "tests.publish.clients.subprocess.check_output",
                 side_effect=subprocess.CalledProcessError(1, "skopeo"),
             ),
             self.assertRaises(subprocess.CalledProcessError),

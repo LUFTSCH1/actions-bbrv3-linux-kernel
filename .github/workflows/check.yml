@@ -63,8 +63,8 @@ jobs:
       # https://www.qemu.org/docs/master/system/arm/virt.html#supported-devices
       - name: Check both QEMU machines and the native initramfs tools
         run: |
-          sh tests/boot.sh --preflight x86_64
-          sh tests/boot.sh --preflight aarch64
+          sh tests/guest/boot.sh --preflight x86_64
+          sh tests/guest/boot.sh --preflight aarch64
       # Opt in only on a runner provisioned with native package tools. Local tests keep this
       # optional.
       # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idstepsenv
@@ -80,9 +80,7 @@ jobs:
       # CI.
       # https://www.shellcheck.net/wiki/SC1091
       - name: Check POSIX shell
-        run: |
-          shellcheck -S error -x -s sh ci/scripts/*.sh setup/kvmnet setup/*.sh setup/lib/*.sh \
-            tests/*.sh packaging/preflight packaging/deb/* packaging/apk/* packaging/rpm/refresh
+        run: python3 -m tests.project --shellcheck
 
   # Test real repository clients with disposable keys. This job never enters the release
   # environment.
@@ -108,4 +106,4 @@ jobs:
       - name: Sign tiny packages and test the supported distribution releases
         env:
           KVMNET_TEST_SIGNING: '1'
-        run: python3 -m unittest discover -s tests -p test_signing.py -v
+        run: python3 -m unittest -v tests.publish.test_signing

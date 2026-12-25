@@ -11,15 +11,7 @@ from unittest.mock import patch
 
 from ci.core.naming import PACKAGE, PROJECT_NAME, homepage
 from ci.jobs import job_parser
-
-
-# Include tracked and new files, even in a fresh archive with an empty index. Use NUL to keep
-# whitespace inside a path from changing membership.
-# https://git-scm.com/docs/git-ls-files.html#_options
-def project_files() -> list[Path]:
-    names: bytes = subprocess.check_output(["git", "ls-files", "-co", "--exclude-standard", "-z"])
-    return [Path(name) for name in names.decode("utf8").split("\0") if name]
-
+from tests.project import project_files
 
 # Our review rule requires a reason and a nearby source. Match comment lines only so a URL
 # used by the program itself does not satisfy the check. Reviewers check the actual claim.

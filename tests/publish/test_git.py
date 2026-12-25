@@ -87,7 +87,7 @@ class GitFormats(unittest.TestCase):
             fixture(project, "sha256", "main")
             with chdir(project):
                 previous: str = recipe()
-                for name in ("README.md", "docs/release.md", "tests/test_plan.py"):
+                for name in ("README.md", "docs/release.md", "tests/upstream/test_plan.py"):
                     path: Path = Path(name)
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_text("fixture")
@@ -96,10 +96,11 @@ class GitFormats(unittest.TestCase):
                 for name in (
                     "LICENSE",
                     "ci/kernel/build.py",
-                    "config/network.config",
+                    "config/common/network.config",
                     "packaging/apk/daily",
                     "patches/7.4/fix.patch",
-                    "setup/kvmnet",
+                    "packaging/common/kvmnet",
+                    "setup/install.sh",
                     ".github/workflows/release.yml",
                 ):
                     path = Path(name)

@@ -113,12 +113,19 @@ EXTRA: Final[dict[str, list[str]]] = {
 @cache
 def config_inputs(arch: Arch, fmt: PackageFormat) -> str:
     config: Path = ROOT / "config"
-    parts: list[str] = ["guest", "network", "netfilter", arch]
-    if fmt != "apk":
-        parts.append("host")
-    if arch == "x86_64":
-        parts.append("apk-x86_64" if fmt == "apk" else "host-x86_64")
-    parts.append(fmt)
+    # Keep the order of fragments explicit. Server drivers precede the x86 additions and
+    # each format's final policy. Alpine omits the server layer on both architectures.
+    # https://docs.kernel.org/kbuild/kconfig.html#environment-variables
+    parts = ["common/guest", "common/network", "common/netfilter", f"arch/{arch}"]
+    if fmt == "apk":
+        if arch == "x86_64":
+            parts.append("alpine/x86_64")
+        parts.append("alpine/common")
+    else:
+        parts.append("server/common")
+        if arch == "x86_64":
+            parts.append("server/x86_64")
+        parts.append(f"server/{fmt}")
     return "\n".join((config / f"{name}.config").read_text() for name in parts)
 
 

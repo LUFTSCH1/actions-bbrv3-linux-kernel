@@ -6,11 +6,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from fixtures import BBR3, LLVM_PIN, SOURCE, generated_config
-
 from ci.core.naming import FORMATS, kernel_abi
 from ci.kernel import build
 from ci.kernel.validation import check_config
+from tests.fixtures import BBR3, LLVM_PIN, SOURCE, generated_config
 
 
 # Simulate calling the native build from a different make project. The child owns its output

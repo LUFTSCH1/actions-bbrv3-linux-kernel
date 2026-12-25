@@ -9,9 +9,9 @@ export LC_ALL=C
 die() { echo "kvmnet: $*" >&2; exit 1; }
 lib=/usr/lib/kvmnet
 state=/etc/kvmnet
-# shellcheck source=setup/lib/boot.sh
+# shellcheck source=packaging/common/lib/boot.sh
 . "$lib/boot.sh"
-# shellcheck source=setup/lib/fallback.sh
+# shellcheck source=packaging/common/lib/fallback.sh
 . "$lib/fallback.sh"
 uid=$(id -u)
 [ "$uid" = 0 ] || die 'Run as root'
