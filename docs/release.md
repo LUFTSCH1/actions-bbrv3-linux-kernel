@@ -136,7 +136,7 @@ gh variable set ENABLE_RELEASES --repo "$REPO" --body true
 
 部署前检查当前分支的最新提交是否仍与构建计划一致。部署和创建 Release 前分别读取最新正式版，拒绝较旧的 Linux 版本或未递增的修订号。`force=true` 也遵守这两条规则。若同名标签已存在，GitHub [会忽略指定的目标提交](https://docs.github.com/en/rest/releases/releases#create-a-release)。两个阶段都会核对该标签指向的提交，发现冲突即停止，保留原标签。
 
-[部署后检查](../ci/pages.py)通过 Pages 返回的 HTTPS 地址下载首页、对应源码及目录页、安装脚本、许可证、公钥、清单和签名、包管理索引及全部软件包。仅重试下载失败或内容不一致的文件。核对通过后创建 Release。
+[部署后检查](../ci/pages.py)通过 Pages 返回的 HTTPS 地址下载首页、对应源码及目录页、安装脚本、许可证、公钥、清单和签名、包管理索引及全部软件包。最多并发下载 4 个文件，总下载预算为 10 分钟。每个地址须直接返回 HTTP 200，文件摘要须与本轮发布一致。仅重试未通过的文件。全部通过后创建 Release。
 
 Pages 部署成功后，站点已对外可见。若归档失败，先核查站点、草稿和标签。尚无更新版本时可[重跑失败的任务](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs#re-running-failed-jobs-in-a-workflow)。若部署前分支已更新，或运行提示计划过旧，请从最新提交新建运行。
 

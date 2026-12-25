@@ -6,7 +6,9 @@ import re
 import subprocess
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+from typing import Final
 
 from ci.downloads import SITE_FILES
 from ci.models import ReleaseManifest
@@ -41,37 +43,77 @@ def published_files(assets: Path) -> dict[str, str]:
     return expected
 
 
-# Stream each file to disk. Use ordinary client URLs, without cache busters or credentials.
-# Limit each transfer and retry only stale or unavailable files during Pages propagation.
+# Leave time in the 20-minute release job for verification and the final GitHub upload.
+# These are project limits. Following Marc Brooker, bound both connection establishment
+# and transfer time, and keep retries in one layer.
+# https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/#Timeouts
+# https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idtimeout-minutes
+READBACK_SECONDS: Final = 600
+RETRY_DELAYS: Final = (0, 10, 30, 60, 120)
+
+
+# curl --fail alone accepts redirects. Require an HTTP 200 for each actual client URL
+# and a fresh destination so a response without a body cannot reuse another file.
+# https://curl.se/docs/manpage.html#--fail
+# https://curl.se/docs/manpage.html#--write-out
 # https://curl.se/docs/manpage.html#--max-time
-# https://curl.se/docs/manpage.html#--proto
 # https://docs.python.org/3.11/library/tempfile.html#tempfile.TemporaryDirectory
-def verify(base: str, files: dict[str, str]) -> None:
-    pending: dict[str, str] = dict(files)
+def matches_download(url: str, pin: str, deadline: float) -> bool:
+    remaining = int(deadline - time.monotonic())
+    if remaining <= 0:
+        return False
     with tempfile.TemporaryDirectory() as tmp:
-        target: Path = Path(tmp) / "download"
-        for delay in (0, 10, 30, 60, 120):
-            time.sleep(delay)
-            for name, pin in list(pending.items()):
-                result = subprocess.run(
-                    [
-                        "curl",
-                        "--disable",
-                        "--proto",
-                        "=https",
-                        "--fail",
-                        "--silent",
-                        "--show-error",
-                        "--max-time",
-                        "90",
-                        "--output",
-                        target,
-                        f"{base}/{name}",
-                    ],
-                    check=False,
-                )
-                if result.returncode == 0 and digest(target) == pin:
-                    del pending[name]
+        target = Path(tmp) / "download"
+        result = subprocess.run(
+            [
+                "curl",
+                "--disable",
+                "--proto",
+                "=https",
+                "--fail",
+                "--silent",
+                "--show-error",
+                "--connect-timeout",
+                "10",
+                "--max-time",
+                str(min(90, remaining)),
+                "--write-out",
+                "%{response_code}",
+                "--output",
+                target,
+                url,
+            ],
+            stdout=subprocess.PIPE,
+            check=False,
+        )
+        return (
+            result.returncode == 0
+            and result.stdout == b"200"
+            and target.is_file()
+            and digest(target) == pin
+        )
+
+
+# Limit concurrent reads of this one Pages origin. Retry only missing or stale objects.
+# Each queued task observes the same monotonic deadline when it actually starts.
+# https://docs.python.org/3.11/library/concurrent.futures.html#threadpoolexecutor-example
+# https://docs.python.org/3.11/library/time.html#time.monotonic
+def verify(base: str, files: dict[str, str]) -> None:
+    pending = dict(files)
+    deadline = time.monotonic() + READBACK_SECONDS
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for delay in RETRY_DELAYS:
+            if time.monotonic() + delay >= deadline:
+                break
+            if delay:
+                time.sleep(delay)
+            checks = {
+                pool.submit(matches_download, f"{base}/{name}", pin, deadline): name
+                for name, pin in pending.items()
+            }
+            for check in as_completed(checks):
+                if check.result():
+                    del pending[checks[check]]
             if not pending:
                 print(f"Verified {len(files)} repository files at {base}")
                 return
