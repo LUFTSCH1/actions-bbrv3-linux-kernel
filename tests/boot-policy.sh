@@ -1090,7 +1090,10 @@ EOF
         sh kvmnet configure "$format"
         rm nvidia-version
         sh kvmnet configure "$format"
-        sh kvmnet status | grep -Fxq "amdgpu=$abi"
+        # Require the whole status command to succeed before matching its driver line.
+        # https://manpages.debian.org/bookworm/dash/dash.1.en.html#Pipelines
+        status=$(sh kvmnet status)
+        printf '%s\n' "$status" | grep -Fxq "amdgpu=$abi"
         rm amdgpu-abi
     done
     [ ! -s calls ] || die 'Boot selection attempted a package transaction'

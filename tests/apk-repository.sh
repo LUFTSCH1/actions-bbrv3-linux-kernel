@@ -2,7 +2,9 @@
 # Check signed v3 indexes and boot files without installing the kernel.
 set -eu
 abi=${1:?expected Alpine kernel release}
-site=$(cd site && pwd)
+# An explicit relative path keeps CDPATH from changing the read-only bind mount.
+# https://manpages.debian.org/trixie/dash/dash.1.en.html#Builtins
+site=$(cd ./site && pwd)
 # Resolve clients next to this script, even when the native packaging test runs in a temporary
 # repository. A separate assignment propagates lookup failures before entering the loop.
 # https://pubs.opengroup.org/onlinepubs/9799919799/utilities/dirname.html

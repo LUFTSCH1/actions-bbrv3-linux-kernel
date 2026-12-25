@@ -5,7 +5,9 @@ set -eu
 # with external networking disabled.
 # https://docs.docker.com/reference/cli/docker/container/run/#network
 # https://docs.python.org/3.11/library/json.html#json.load
-site=$(cd site && pwd)
+# An explicit relative path keeps CDPATH from changing the read-only bind mount.
+# https://manpages.debian.org/trixie/dash/dash.1.en.html#Builtins
+site=$(cd ./site && pwd)
 abi=$(python3 -c 'import json; print(json.load(open("site/manifest.json"))["abi"])')
 # DEB and RPM share the planned version and numeric revision. Check the whole pair on
 # every edge between our packages, even for a rebuild of the same Linux version.
@@ -52,9 +54,14 @@ EOF
         # one whole relation so alternatives, wider ranges and other revisions fail.
         # https://www.debian.org/doc/debian-policy/ch-relationships.html#syntax-of-relationship-fields
         # https://manpages.debian.org/trixie/dpkg/dpkg-deb.1.en.html#COMMANDS
+        # Check each producer before filtering. A query can print a matching line and
+        # still fail. These clients include shells without pipefail.
+        # https://manpages.debian.org/bookworm/dash/dash.1.en.html#Pipelines
         deb_requires() {
-            dpkg-deb -f "${1}_${VERSION}_${arch}.deb" Depends |
-                tr "," "\n" | sed "s/^ *//" | grep -Fx "$2 (= $VERSION)"
+            dpkg-deb -f "${1}_${VERSION}_${arch}.deb" Depends > depends
+            tr "," "\n" < depends > relations
+            sed "s/^ *//" relations > requirements
+            grep -Fx "$2 (= $VERSION)" requirements
         }
         # Request the planned version explicitly on both architectures. The tracker and the
         # optional modules must all resolve to one kernel, with DRM shared by both drivers.
@@ -103,8 +110,11 @@ for image in $rpm_images; do
         # including the revision, on every internal Requires relation.
         # https://rpm.org/docs/6.0.x/manual/dependencies.html#versioning
         # https://rpm.org/docs/6.1.x/man/rpm.8#QUERY_OPTIONS
+        # Preserve a failed header query even if its partial output matches.
+        # https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#tag_19_09_01_03
         rpm_requires() {
-            rpm -qpR "/srv/rpm/$arch/$1-$VERSION.$arch.rpm" | grep -Fx "$2 = $VERSION"
+            requires=$(rpm -qpR "/srv/rpm/$arch/$1-$VERSION.$arch.rpm")
+            printf "%s\n" "$requires" | grep -Fx "$2 = $VERSION"
         }
         for arch in x86_64 aarch64; do
             cat > /tmp/repos/kvmnet.repo <<EOF

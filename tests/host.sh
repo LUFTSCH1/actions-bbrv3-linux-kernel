@@ -1,6 +1,9 @@
 #!/bin/sh
 # Invoked in a disposable checkout. Do not run any installer or boot a guest.
 set -eu
+# Run from this archive even if the caller exports a CDPATH.
+# https://manpages.debian.org/trixie/dash/dash.1.en.html#Builtins
+unset CDPATH
 cd "$(dirname "$0")/.."
 # Collect comparable identity, memory and free-space data from the running host without installing
 # or loading a kernel.
@@ -9,12 +12,16 @@ cd "$(dirname "$0")/.."
 # https://pubs.opengroup.org/onlinepubs/9799919799/utilities/df.html#tag_20_33_10
 [ "$(uname -s)" = Linux ] || { echo 'Linux required' >&2; exit 1; }
 arch=$(uname -m)
-printf 'machine=%s kernel=%s\n' "$arch" "$(uname -r)"
+kernel=$(uname -r)
+printf 'machine=%s kernel=%s\n' "$arch" "$kernel"
 if [ -r /etc/os-release ]; then grep -E '^(ID|VERSION_ID)=' /etc/os-release || :; fi
 awk '/^(MemTotal|MemAvailable|SwapTotal):/ {print $1, $2, $3}' /proc/meminfo
 for path in / /boot /tmp; do
     if [ -d "$path" ]; then
-        df -Pk "$path" | awk -v p="$path" 'END {print p, "free KiB:", $4}'
+        # A failed df must not look like a successful sample with an empty value.
+        # https://manpages.debian.org/bookworm/dash/dash.1.en.html#Pipelines
+        report=$(df -Pk "$path")
+        printf '%s\n' "$report" | awk -v p="$path" 'END {print p, "free KiB:", $4}'
     fi
 done
 # Treat device paths and live defaults as observations. A host can lack KVM acceleration or have
@@ -60,7 +67,10 @@ if command -v cc >/dev/null && [ -r /proc/sys/net/ipv4/tcp_congestion_control ];
     out=$(mktemp -d)
     trap 'rm -rf "$out"' EXIT
     if cc -std=c11 -Os -Wall -Wextra -Werror -s -o "$out/tcp" tests/tcp.c; then
-        set -- "$(cat /proc/sys/net/ipv4/tcp_congestion_control)"
+        # Check the read before set can replace its exit status.
+        # https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#tag_19_09_01_03
+        current=$(cat /proc/sys/net/ipv4/tcp_congestion_control)
+        set -- "$current"
         if ! grep -qs '^00000000000000000000000000000001 .* lo$' /proc/net/if_inet6; then
             echo 'SKIP IPv6 loopback (no ::1)'
             set -- "$@" --ipv4-only

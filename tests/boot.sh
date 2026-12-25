@@ -17,6 +17,9 @@ esac
 # write reaches a host block device.
 # https://docs.docker.com/build/exporters/local-tar/#description
 # https://man7.org/linux/man-pages/man1/mktemp.1.html#DESCRIPTION
+# Keep relative TMPDIR paths local when entering the exported tree.
+# https://manpages.debian.org/trixie/dash/dash.1.en.html#Builtins
+unset CDPATH
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 root=$tmp/initramfs
@@ -91,7 +94,12 @@ printf '%s\n' "$cc" > "$root/cc"
 pack_initrd() (
     cd "$root"
     chmod 0755 .
-    find . -print0 | cpio --null -o -H newc --owner=0:0 --quiet
+    # Finish the listing outside the archive tree first. cpio may successfully
+    # consume a truncated stream after find fails, even with set -e.
+    # https://manpages.debian.org/bookworm/dash/dash.1.en.html#Pipelines
+    # https://man7.org/linux/man-pages/man1/find.1.html#EXIT_STATUS
+    find . -print0 > ../entries
+    cpio --null -o -H newc --owner=0:0 --quiet < ../entries
 ) > "$tmp/initrd"
 # Require both successful QEMU termination and a positive marker from the serial console. A guest
 # fault invalidates a partial log.

@@ -10,7 +10,10 @@ tc=/bin/tc
 if [ "${1-}" = --check-tools ]; then
     version=$("$tc" -V 2>&1)
     echo "$version" | grep -F iproute2
-    /bin/ip -V | grep -F iproute2
+    # Require a successful version probe as well as the expected implementation.
+    # https://man7.org/linux/man-pages/man8/ip.8.html#EXIT_STATUS
+    version=$(/bin/ip -V)
+    echo "$version" | grep -F iproute2
     /bin/runc --version
     /bin/nft --version
     /bin/insmod --help >/dev/null

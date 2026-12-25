@@ -1,8 +1,10 @@
 """Check the repository clients offline with unordered Skopeo tag listings."""
 
 import json
+import re
 import subprocess
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from clients import images
@@ -15,6 +17,19 @@ def listing(*tags: str) -> bytes:
 
 
 class RepositoryClients(unittest.TestCase):
+    # The host shell treats each container program as one quoted argument. Parse it
+    # separately without executing any package operations on the test host.
+    # https://manpages.debian.org/trixie/dash/dash.1.en.html#noexec
+    # https://docs.docker.com/reference/cli/docker/container/run/#description
+    def test_container_shell_syntax(self) -> None:
+        for name, count in (("repositories", 2), ("apk-repository", 1)):
+            script = Path(f"tests/{name}.sh").read_text()
+            programs = re.findall(r"\bsh -ec '([^']+)'", script)
+            self.assertEqual(len(programs), count)
+            for index, program in enumerate(programs):
+                with self.subTest(script=name, client=index):
+                    subprocess.run(["sh", "-n"], input=program, text=True, check=True)
+
     # Keep both Ubuntu aliases even when the newest release is an LTS. A numeric maximum
     # can select a development image. Both distributions already maintain the aliases.
     # https://www.debian.org/releases/
