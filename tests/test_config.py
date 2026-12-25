@@ -17,16 +17,13 @@ from fixtures import (
     guest_version,
 )
 
-from ci import build, package
-from ci.kconfig import config_inputs, config_values
-from ci.models import BBR as BBRInfo
-from ci.models import Toolchain
-from ci.naming import (
-    FORMATS,
-    PROJECT_NAME,
-    build_user,
-)
-from ci.validation import check_boot, check_config, network_cflags
+from ci.core import artifacts
+from ci.core.models import BBR as BBRInfo
+from ci.core.models import Toolchain
+from ci.core.naming import FORMATS, PROJECT_NAME, build_user
+from ci.kernel import build, modules
+from ci.kernel.kconfig import config_inputs, config_values
+from ci.kernel.validation import check_boot, check_config, network_cflags
 
 # Keep the upstream split-source identity distinct from the installed name.
 # https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/tcp_bbr3.c#L2204-L2210
@@ -391,13 +388,13 @@ class ConfigTests(unittest.TestCase):
                 expected: str = f"builtin\tkernel/virtio_net.ko\nimage\tkernel/wireguard{suffix}\n"
                 if fmt != "apk":
                     with self.assertRaisesRegex(ValueError, "Empty kernel module"):
-                        build.module_inventory(root, "test", fmt)
+                        modules.module_inventory(root, "test", fmt)
                     for name in ("drm", "amdgpu", "nvidia"):
                         owner: Path = root.parent / name / relative
                         owner.mkdir(parents=True)
                         (owner / f"{name}.ko").touch()
                         expected += f"{name}\t{name}.ko\n"
-                self.assertEqual(build.module_inventory(root, "test", fmt), expected)
+                self.assertEqual(modules.module_inventory(root, "test", fmt), expected)
 
     # Exercise the target module compression choices independently of which decoders happen to be
     # installed on the test host.
@@ -407,14 +404,14 @@ class ConfigTests(unittest.TestCase):
         root: Path = Path("root")
         symbols: Path = Path("linux/System.map")
         abi: str = "7.4.0-test"
-        with patch("ci.build.subprocess.run") as run:
+        with patch("ci.kernel.modules.subprocess.run") as run:
             for fmt in FORMATS:
                 with self.subTest(fmt=fmt):
-                    build.index_modules(root, symbols, abi, fmt)
+                    modules.index_modules(root, symbols, abi, fmt)
                     args: list[str | Path] = run.call_args.args[0]
                     if fmt == "apk":
                         self.assertEqual(args[:2], ["docker", "run"])
-                        self.assertIn(package.ALPINE, args)
+                        self.assertIn(artifacts.ALPINE, args)
                         self.assertIn(f"{symbols.resolve()}:/System.map:ro", args)
                         self.assertIn(
                             f"{(root / 'lib/modules' / abi).resolve()}:/lib/modules/{abi}", args

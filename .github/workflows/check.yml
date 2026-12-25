@@ -57,7 +57,7 @@ jobs:
           # Read the packaging image from the build code so both jobs preload the same tool.
           # https://docs.python.org/3.11/using/cmdline.html#cmdoption-c
           # https://docs.docker.com/reference/cli/docker/image/pull/#pull-an-image-from-docker-hub
-          writer=$(python3 -c 'from ci.package import ALPINE; print(ALPINE)')
+          writer=$(python3 -c 'from ci.core.artifacts import ALPINE; print(ALPINE)')
           docker pull "$writer"
       # Exercise both machine models before a release spends time compiling kernels.
       # https://www.qemu.org/docs/master/system/arm/virt.html#supported-devices
@@ -81,7 +81,7 @@ jobs:
       # https://www.shellcheck.net/wiki/SC1091
       - name: Check POSIX shell
         run: |
-          shellcheck -S error -x -s sh ci/*.sh setup/kvmnet setup/*.sh setup/lib/*.sh \
+          shellcheck -S error -x -s sh ci/scripts/*.sh setup/kvmnet setup/*.sh setup/lib/*.sh \
             tests/*.sh packaging/preflight packaging/deb/* packaging/apk/* packaging/rpm/refresh
 
   # Test real repository clients with disposable keys. This job never enters the release
@@ -100,7 +100,7 @@ jobs:
       # binaries and does not need dpkg-gencontrol.
       # https://manpages.debian.org/trixie/apt/apt-get.8.en.html#OPTIONS
       # https://manpages.debian.org/trixie/dpkg-dev/dpkg-gencontrol.1.en.html#DESCRIPTION
-      - run: sh ci/install-signing-tools.sh dpkg-dev
+      - run: sh ci/scripts/install-signing-tools.sh dpkg-dev
       # Limit signing integration to its test module and this step. The environment switch enables
       # native tools on this runner only.
       # https://docs.python.org/3.11/library/unittest.html#test-discovery

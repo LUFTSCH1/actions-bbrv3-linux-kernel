@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from ci import pages
+from ci.jobs import pages
 
 
 # The deployed location is reused verbatim in package source definitions. Match the installer's
@@ -51,8 +51,8 @@ class Pages(unittest.TestCase):
             )
 
         with (
-            patch("ci.pages.subprocess.run", side_effect=fetch),
-            patch("ci.pages.time.sleep"),
+            patch("ci.jobs.pages.subprocess.run", side_effect=fetch),
+            patch("ci.jobs.pages.time.sleep"),
             patch("builtins.print"),
         ):
             pages.verify(base, {"index": pin, "pkg": pin, "key": pin})
@@ -73,8 +73,8 @@ class Pages(unittest.TestCase):
         pin = hashlib.sha256(b"current").hexdigest()
         url = "https://example.org/file"
         with (
-            patch("ci.pages.time.monotonic", return_value=100),
-            patch("ci.pages.subprocess.run") as run,
+            patch("ci.jobs.pages.time.monotonic", return_value=100),
+            patch("ci.jobs.pages.subprocess.run") as run,
         ):
             self.assertFalse(pages.matches_download(url, pin, 100))
             run.assert_not_called()
@@ -99,9 +99,9 @@ class Pages(unittest.TestCase):
     # https://docs.python.org/3.11/library/time.html#time.monotonic
     def test_deadline_stops_retry_waits(self) -> None:
         with (
-            patch("ci.pages.time.monotonic", side_effect=[0, 0, pages.READBACK_SECONDS - 1]),
-            patch("ci.pages.time.sleep") as sleep,
-            patch("ci.pages.matches_download", return_value=False) as fetch,
+            patch("ci.jobs.pages.time.monotonic", side_effect=[0, 0, pages.READBACK_SECONDS - 1]),
+            patch("ci.jobs.pages.time.sleep") as sleep,
+            patch("ci.jobs.pages.matches_download", return_value=False) as fetch,
             patch("builtins.print"),
             self.assertRaisesRegex(ValueError, "stale Pages files: kernel"),
         ):

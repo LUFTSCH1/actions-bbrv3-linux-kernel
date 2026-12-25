@@ -5,8 +5,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from ci import nvidia
-from ci.naming import NVIDIA_VERSION, PROJECT_NAME, build_user
+from ci.core.naming import NVIDIA_VERSION, PROJECT_NAME, build_user
+from ci.kernel import nvidia
 
 
 # Model an external-module build against the target tree. Keep the selected compiler and generated

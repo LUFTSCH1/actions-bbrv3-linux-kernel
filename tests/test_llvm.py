@@ -10,10 +10,12 @@ from pathlib import Path
 from typing import Final
 from unittest.mock import patch
 
-from ci import llvm, plan
-from ci.kernel_org import signed_tar
-from ci.models import LLVM, BuildPlan, Plan
-from ci.plan import PreviousRelease
+from ci.core.models import LLVM, BuildPlan, Plan
+from ci.jobs import llvm as llvm_job
+from ci.jobs import plan
+from ci.upstream import llvm, planning
+from ci.upstream.kernel_org import signed_tar
+from ci.upstream.planning import PreviousRelease
 
 # Use synthetic future versions so this suite tests provider contracts without tracking the moving
 # latest release.
@@ -88,7 +90,7 @@ class Toolchain(unittest.TestCase):
             with (
                 self.subTest(commit=commit),
                 patch("platform.freedesktop_os_release", return_value=UBUNTU),
-                patch("ci.metadata.urlopen") as fetch,
+                patch("ci.core.http.urlopen") as fetch,
             ):
                 fetch.side_effect = [
                     io.BytesIO(json.dumps(RELEASE).encode()),
@@ -115,9 +117,9 @@ class Toolchain(unittest.TestCase):
             with (
                 self.subTest(index=bad),
                 patch("platform.freedesktop_os_release", return_value=UBUNTU),
-                patch("ci.llvm.read_json", side_effect=[RELEASE, {"sha": COMMIT}]),
-                patch("ci.llvm.fetch", return_value=bad.encode()),
-                patch("ci.llvm.apt_revision") as apt,
+                patch("ci.upstream.llvm.read_json", side_effect=[RELEASE, {"sha": COMMIT}]),
+                patch("ci.upstream.llvm.fetch", return_value=bad.encode()),
+                patch("ci.upstream.llvm.apt_revision") as apt,
                 self.assertRaises(ValueError),
             ):
                 llvm.resolve()
@@ -130,9 +132,9 @@ class Toolchain(unittest.TestCase):
     def test_incomplete_archives_require_apt_for_the_entire_matrix(self) -> None:
         with (
             patch("platform.freedesktop_os_release", return_value=UBUNTU),
-            patch("ci.llvm.read_json", side_effect=[RELEASE, {"sha": COMMIT}]),
-            patch("ci.llvm.fetch", return_value=sums(arm=False).encode()),
-            patch("ci.llvm.apt_revision", return_value=PACKAGE) as apt,
+            patch("ci.upstream.llvm.read_json", side_effect=[RELEASE, {"sha": COMMIT}]),
+            patch("ci.upstream.llvm.fetch", return_value=sums(arm=False).encode()),
+            patch("ci.upstream.llvm.apt_revision", return_value=PACKAGE) as apt,
         ):
             self.assertEqual(llvm.resolve(), PIN)
             apt.assert_called_once_with("resolute", "24.1.0", COMMIT)
@@ -156,10 +158,10 @@ class Toolchain(unittest.TestCase):
     def test_archive_verification_precedes_extraction_and_never_retries_with_apt(self) -> None:
         with (
             tempfile.TemporaryDirectory() as tmp,
-            patch("ci.llvm.native_arch", return_value="aarch64"),
-            patch("ci.llvm.Path.cwd", return_value=Path(tmp)),
-            patch("ci.llvm.signed_tar", side_effect=ValueError("bad signature")) as verify,
-            patch("ci.llvm.subprocess.run") as run,
+            patch("ci.upstream.llvm.native_arch", return_value="aarch64"),
+            patch("ci.upstream.llvm.Path.cwd", return_value=Path(tmp)),
+            patch("ci.upstream.llvm.signed_tar", side_effect=ValueError("bad signature")) as verify,
+            patch("ci.upstream.llvm.subprocess.run") as run,
         ):
             with self.assertRaisesRegex(ValueError, "bad signature"):
                 llvm.install(ARCHIVE)
@@ -171,8 +173,8 @@ class Toolchain(unittest.TestCase):
     def test_mismatched_archive_stops_before_unpacking(self) -> None:
         with (
             tempfile.TemporaryDirectory() as tmp,
-            patch("ci.kernel_org.download_input"),
-            patch("ci.kernel_org.subprocess.Popen") as unpack,
+            patch("ci.upstream.kernel_org.download_input"),
+            patch("ci.upstream.kernel_org.subprocess.Popen") as unpack,
         ):
             (Path(tmp) / "llvm.tar.xz").write_bytes(b"different archive")
             with self.assertRaisesRegex(ValueError, "SHA-256"):
@@ -185,9 +187,9 @@ class Toolchain(unittest.TestCase):
     def test_no_pinned_key_stops_before_decompression(self) -> None:
         with (
             tempfile.TemporaryDirectory() as tmp,
-            patch("ci.kernel_org.download_input"),
-            patch("ci.kernel_org.load_key", return_value=False),
-            patch("ci.kernel_org.subprocess.Popen") as unpack,
+            patch("ci.upstream.kernel_org.download_input"),
+            patch("ci.upstream.kernel_org.load_key", return_value=False),
+            patch("ci.upstream.kernel_org.subprocess.Popen") as unpack,
         ):
             with self.assertRaisesRegex(ValueError, "pinned kernel.org"):
                 signed_tar(llvm.FILES, "llvm.tar", Path(tmp), llvm.SIGNERS)
@@ -200,7 +202,7 @@ class Toolchain(unittest.TestCase):
     def test_clang_and_lld_must_report_the_release_commit_and_version(self) -> None:
         clang: str = f"ClangBuiltLinux clang version 24.1.0 (https://github.com/llvm/llvm-project.git {COMMIT})"
         lld: str = f"ClangBuiltLinux LLD 24.1.0 (https://github.com/llvm/llvm-project.git {COMMIT})"
-        with patch("ci.llvm.subprocess.check_output", side_effect=[clang, lld]):
+        with patch("ci.upstream.llvm.subprocess.check_output", side_effect=[clang, lld]):
             llvm.check_tools(Path("tools/bin"), ARCHIVE)
         for tool, linker in (
             (clang, lld.replace(COMMIT, "b" * 40)),
@@ -209,7 +211,7 @@ class Toolchain(unittest.TestCase):
         ):
             with (
                 self.subTest(clang=tool, lld=linker),
-                patch("ci.llvm.subprocess.check_output", side_effect=[tool, linker]),
+                patch("ci.upstream.llvm.subprocess.check_output", side_effect=[tool, linker]),
                 self.assertRaises(ValueError),
             ):
                 llvm.check_tools(Path("tools/bin"), ARCHIVE)
@@ -234,7 +236,7 @@ class Toolchain(unittest.TestCase):
         ):
             with (
                 self.subTest(amd64=x86_index, arm64=arm_index),
-                patch("ci.metadata.urlopen") as fetch,
+                patch("ci.core.http.urlopen") as fetch,
             ):
                 fetch.side_effect = [
                     io.BytesIO(gzip.compress(x86_index.encode())),
@@ -262,7 +264,7 @@ class Toolchain(unittest.TestCase):
         noble: dict[str, str] = {"ID": "ubuntu", "VERSION_ID": "24.04", "VERSION_CODENAME": "noble"}
         with (
             patch("platform.freedesktop_os_release", return_value=noble),
-            patch("ci.metadata.urlopen") as fetch,
+            patch("ci.core.http.urlopen") as fetch,
         ):
             fetch.side_effect = [
                 io.BytesIO(json.dumps(RELEASE).encode()),
@@ -306,11 +308,11 @@ class Toolchain(unittest.TestCase):
     # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idoutputs
     def test_latest_cli_uses_the_official_release(self) -> None:
         with (
-            patch("sys.argv", ["ci.llvm", "--latest"]),
-            patch("ci.llvm.resolve", return_value=PIN) as resolve,
+            patch("sys.argv", ["ci.jobs.llvm", "--latest"]),
+            patch("ci.upstream.llvm.resolve", return_value=PIN) as resolve,
             redirect_stdout(io.StringIO()) as output,
         ):
-            llvm.main()
+            llvm_job.main()
         resolve.assert_called_once_with()
         self.assertEqual(json.loads(output.getvalue()), PIN)
 
@@ -318,28 +320,30 @@ class Toolchain(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as tmp,
             patch("platform.freedesktop_os_release", return_value=UBUNTU),
-            patch("ci.llvm.resolve") as resolve,
+            patch("ci.upstream.llvm.resolve") as resolve,
         ):
             path: Path = Path(tmp) / "manifest.json"
             path.write_text(json.dumps({"llvm": PIN}))
-            args: list[str] = ["ci.llvm", "--manifest", str(path)]
+            args: list[str] = ["ci.jobs.llvm", "--manifest", str(path)]
             with patch("sys.argv", args), redirect_stdout(io.StringIO()) as output:
-                llvm.main()
+                llvm_job.main()
             self.assertEqual(json.loads(output.getvalue()), PIN)
             with (
                 patch("sys.argv", [*args, "--install"]),
-                patch("ci.llvm.subprocess.run") as run,
+                patch("ci.upstream.llvm.subprocess.run") as run,
                 redirect_stdout(io.StringIO()),
             ):
-                llvm.main()
-                run.assert_called_once_with(["sh", "ci/install-llvm-apt.sh", PACKAGE], check=True)
+                llvm_job.main()
+                run.assert_called_once_with(
+                    ["sh", "ci/scripts/install-llvm-apt.sh", PACKAGE], check=True
+                )
             resolve.assert_not_called()
             path.write_text(json.dumps({"llvm": PIN | {"ubuntu": "24.04"}}))
             with patch("sys.argv", args), self.assertRaisesRegex(ValueError, "Ubuntu 24.04"):
-                llvm.main()
+                llvm_job.main()
             path.write_text(json.dumps({"llvm": PIN | {"version": "25.1.0"}}))
             with patch("sys.argv", args), self.assertRaises(ValueError):
-                llvm.main()
+                llvm_job.main()
 
     # Only a scheduled poll can defer an unavailable package pair. A requested build needs a
     # definite result, and an unchanged plan should not contact LLVM.
@@ -352,14 +356,22 @@ class Toolchain(unittest.TestCase):
             patch.dict(
                 os.environ, GITHUB_OUTPUT=str(Path(tmp) / "output"), GITHUB_REPOSITORY="a/b"
             ),
-            patch("sys.argv", ["ci.plan", "--publish"]),
-            patch("ci.plan.checkout", return_value={"commit": "1" * 64, "object_format": "sha256"}),
-            patch("ci.plan.read_json", return_value={}),
-            patch("ci.plan.stable", return_value="7.4"),
-            patch("ci.plan.recipe", return_value="recipe"),
-            patch("ci.plan.subprocess.check_output", return_value="1" * 40 + "\trefs/heads/v3"),
-            patch("ci.plan.last_release", return_value=None),
-            patch("ci.llvm.resolve", side_effect=[pending, ValueError("bad index"), pending, PIN]),
+            patch("sys.argv", ["ci.jobs.plan", "--publish"]),
+            patch(
+                "ci.jobs.plan.checkout",
+                return_value={"commit": "1" * 64, "object_format": "sha256"},
+            ),
+            patch("ci.jobs.plan.read_json", return_value={}),
+            patch("ci.jobs.plan.stable", return_value="7.4"),
+            patch("ci.jobs.plan.recipe", return_value="recipe"),
+            patch(
+                "ci.jobs.plan.subprocess.check_output", return_value="1" * 40 + "\trefs/heads/v3"
+            ),
+            patch("ci.jobs.plan.last_release", return_value=None),
+            patch(
+                "ci.upstream.llvm.resolve",
+                side_effect=[pending, ValueError("bad index"), pending, PIN],
+            ),
             redirect_stdout(io.StringIO()) as log,
         ):
             output: Path = Path(tmp) / "output"
@@ -384,7 +396,7 @@ class Toolchain(unittest.TestCase):
 
     def test_only_a_requested_build_resolves_llvm(self) -> None:
         tip: str = "a" * 40
-        old: Plan = plan.plan("7.3.10", {"v3": tip}, "recipe", None, 100)
+        old: Plan = planning.plan("7.3.10", {"v3": tip}, "recipe", None, 100)
         previous: PreviousRelease = old["version"], old["serial"], old["identity"]
         for linux, head, force, build in (
             ("7.3.10", tip, False, False),
@@ -396,7 +408,7 @@ class Toolchain(unittest.TestCase):
                 "latest_stable": {"version": linux},
                 "releases": [{"moniker": "stable", "version": linux}],
             }
-            args: list[str] = ["ci.plan", "--publish"] + (["--force"] if force else [])
+            args: list[str] = ["ci.jobs.plan", "--publish"] + (["--force"] if force else [])
             with (
                 self.subTest(linux=linux, head=head, force=force),
                 tempfile.TemporaryDirectory() as tmp,
@@ -405,13 +417,16 @@ class Toolchain(unittest.TestCase):
                 ),
                 patch("sys.argv", args),
                 patch(
-                    "ci.plan.checkout", return_value={"commit": "1" * 64, "object_format": "sha256"}
+                    "ci.jobs.plan.checkout",
+                    return_value={"commit": "1" * 64, "object_format": "sha256"},
                 ),
-                patch("ci.plan.read_json", return_value=feed),
-                patch("ci.plan.recipe", return_value="recipe"),
-                patch("ci.plan.subprocess.check_output", return_value=f"{head}\trefs/heads/v3"),
-                patch("ci.plan.last_release", return_value=previous),
-                patch("ci.llvm.resolve", return_value=PIN) as resolve,
+                patch("ci.jobs.plan.read_json", return_value=feed),
+                patch("ci.jobs.plan.recipe", return_value="recipe"),
+                patch(
+                    "ci.jobs.plan.subprocess.check_output", return_value=f"{head}\trefs/heads/v3"
+                ),
+                patch("ci.jobs.plan.last_release", return_value=previous),
+                patch("ci.upstream.llvm.resolve", return_value=PIN) as resolve,
                 redirect_stdout(io.StringIO()),
             ):
                 plan.main()

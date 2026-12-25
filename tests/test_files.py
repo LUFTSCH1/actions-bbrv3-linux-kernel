@@ -1,12 +1,16 @@
 import ast
+import io
 import os
 import re
 import subprocess
+import sys
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
 
-from ci.naming import PACKAGE, PROJECT_NAME, homepage
+from ci.core.naming import PACKAGE, PROJECT_NAME, homepage
+from ci.jobs import job_parser
 
 
 # Include tracked and new files, even in a fresh archive with an empty index. Use NUL to keep
@@ -132,6 +136,67 @@ class Repository(unittest.TestCase):
                 ):
                     self.assertNotRegex(url, r"/blob/(?:main|master|HEAD)/")
                     self.assertRegex(url, r"#L[1-9]\d*(?:-L[1-9]\d*)?$")
+
+    # Check the commands actually dispatched by Actions and the tool installer. Help must work
+    # without a plan, network or secrets. Reject partial flags before the job does any work.
+    # https://docs.python.org/3.11/using/cmdline.html#cmdoption-m
+    # https://docs.python.org/3.11/library/argparse.html#allow-abbrev
+    def test_job_commands(self) -> None:
+        sources = [*Path(".github/workflows").glob("*.yml"), *Path("ci/scripts").glob("*.sh")]
+        called = {
+            name
+            for path in sources
+            for name in re.findall(r"\bpython3 -m (ci\.[\w.]+)", path.read_text())
+        }
+        jobs = {f"ci.jobs.{p.stem}" for p in Path("ci/jobs").glob("[a-z]*.py")}
+        self.assertEqual(called, jobs)
+        self.assertIn("ci.jobs.sign", jobs)
+        for job in sorted(jobs):
+            with self.subTest(job=job):
+                help_text = subprocess.check_output(
+                    [sys.executable, "-m", job, "--help"], text=True
+                )
+                self.assertIn("--help", help_text)
+
+    # Exercise abbreviations against a local parser only. A test must never invoke the actual
+    # signing or publishing command to check that it would refuse a partial flag.
+    # https://docs.python.org/3.11/library/argparse.html#allow-abbrev
+    def test_production_switches_require_full_names(self) -> None:
+        for flag in ("--production", "--publish"):
+            parser = job_parser(None)
+            parser.add_argument(flag, action="store_true")
+            with (
+                self.subTest(flag=flag),
+                redirect_stderr(io.StringIO()),
+                self.assertRaises(SystemExit) as error,
+            ):
+                parser.parse_args([flag[:5]])
+            self.assertEqual(error.exception.code, 2)
+
+    # Import each job in a fresh process. Check transitive dependencies too, since a helper
+    # can load a package writer or signing code indirectly. Allow the signer to replay the
+    # shared kernel validation logic without importing builders.
+    # https://docs.python.org/3.11/library/sys.html#sys.modules
+    # https://docs.python.org/3.11/library/importlib.html#importlib.import_module
+    def test_job_import_boundaries(self) -> None:
+        probe = (
+            "import importlib, sys\n"
+            "importlib.import_module(sys.argv[1])\n"
+            "print(*(m for m in sys.modules.copy() if m.startswith('ci.')), sep='\\n')"
+        )
+        for path in sorted(Path("ci/jobs").glob("[a-z]*.py")):
+            job = f"ci.jobs.{path.stem}"
+            with self.subTest(job=job):
+                output = subprocess.check_output([sys.executable, "-c", probe, job], text=True)
+                imported = set(output.splitlines())
+                self.assertEqual({m for m in imported if m.startswith("ci.jobs.")}, {job})
+                if path.stem != "build":
+                    self.assertNotIn("ci.packaging", imported)
+                    self.assertFalse(
+                        {"ci.kernel.build", "ci.kernel.nvidia", "ci.kernel.amdgpu"} & imported
+                    )
+                if path.stem != "sign":
+                    self.assertNotIn("ci.publish.keys", imported)
 
     # Source positions are one-based. Include the block immediately above a definition as
     # well as internal branch notes. Overload declarations share their implementation's policy.

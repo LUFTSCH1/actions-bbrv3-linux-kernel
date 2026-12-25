@@ -6,7 +6,8 @@ from functools import cache
 from pathlib import Path
 from typing import Final
 
-from ci.models import Arch, PackageFormat
+from ci.core.artifacts import ROOT
+from ci.core.models import Arch, PackageFormat
 
 # Our boot contract requires built-in root, console and networking support even in a minimal
 # guest. Check actual tristates, including dependencies selected indirectly.
@@ -111,7 +112,7 @@ EXTRA: Final[dict[str, list[str]]] = {
 # https://docs.python.org/3.11/library/functools.html#functools.cache
 @cache
 def config_inputs(arch: Arch, fmt: PackageFormat) -> str:
-    config: Path = Path(__file__).resolve().parents[1] / "config"
+    config: Path = ROOT / "config"
     parts: list[str] = ["guest", "network", "netfilter", arch]
     if fmt != "apk":
         parts.append("host")

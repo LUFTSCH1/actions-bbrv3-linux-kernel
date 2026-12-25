@@ -20,15 +20,14 @@ from fixtures import (
     guest_version,
 )
 
-from ci import build, repository
-from ci.models import LLVM, BuildResult, RepositoryManifest
-from ci.naming import (
-    FORMATS,
-    kernel_abi,
-    package_files,
-)
-from ci.source import NVIDIA_PATCH, NVIDIA_SOURCE, digest
-from ci.validation import check_config
+from ci.core import artifacts
+from ci.core.artifacts import digest
+from ci.core.models import LLVM, BuildResult, RepositoryManifest
+from ci.core.naming import FORMATS, kernel_abi, package_files
+from ci.kernel import build
+from ci.kernel.validation import check_config
+from ci.publish import collect, site
+from ci.upstream.archives import NVIDIA_PATCH, NVIDIA_SOURCE
 
 
 # Start with a complete artifact set so every rejection below isolates a change in one source,
@@ -41,11 +40,13 @@ class SigningGate(unittest.TestCase):
         source.mkdir(parents=True)
         (source / "manifest.json").write_text(json.dumps(SOURCE))
         (source / NVIDIA_SOURCE).write_bytes(b"open driver fixture")
-        self.enterContext(patch("ci.source.NVIDIA_SHA256", digest(source / NVIDIA_SOURCE)))
+        self.enterContext(
+            patch("ci.upstream.archives.NVIDIA_SHA256", digest(source / NVIDIA_SOURCE))
+        )
         for file in ("linux-7.3.10.tar.xz", "linux-7.3.10.tar.sign", "bbr.patch"):
             (source / file).touch()
-        repository.SITE.mkdir()
-        repository.ASSETS.mkdir()
+        artifacts.SITE.mkdir()
+        artifacts.ASSETS.mkdir()
         for fmt in FORMATS:
             for arch in build.ARCH:
                 root: Path = Path("out") / f"{fmt}-{arch}"
@@ -87,14 +88,14 @@ class SigningGate(unittest.TestCase):
                 self.create_fixture()
                 (Path("out/source") / filename).unlink()
                 with self.assertRaises(FileNotFoundError):
-                    repository.collect()
+                    collect.collect()
 
     def test_signer_binds_every_build_to_the_prepared_sources(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
             self.create_fixture()
             Path("out/source/bbr.patch").write_bytes(b"unexpected")
             with self.assertRaisesRegex(ValueError, "prepared inputs"):
-                repository.collect()
+                collect.collect()
         with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
             self.create_fixture()
             path: Path = Path("out/apk-aarch64/result.json")
@@ -102,7 +103,7 @@ class SigningGate(unittest.TestCase):
             result["source_sha256"]["bbr.patch"] = "0" * 64
             path.write_text(json.dumps(result))
             with self.assertRaisesRegex(ValueError, "inconsistent artifact"):
-                repository.collect()
+                collect.collect()
 
     # Reject unknown driver sources, impossible payload measurements and KFD logs from another
     # boot or kernel.
@@ -113,7 +114,7 @@ class SigningGate(unittest.TestCase):
             self.create_fixture()
             (Path("out/source") / NVIDIA_SOURCE).write_bytes(b"unexpected")
             with self.assertRaisesRegex(ValueError, "NVIDIA source"):
-                repository.collect()
+                collect.collect()
         for fmt in FORMATS:
             with self.subTest(fmt=fmt), tempfile.TemporaryDirectory() as tmp, chdir(tmp):
                 self.create_fixture()
@@ -122,7 +123,7 @@ class SigningGate(unittest.TestCase):
                 data["nvidia"] = {"version": "wrong"}
                 path.write_text(json.dumps(data))
                 with self.assertRaisesRegex(ValueError, "NVIDIA|GPU"):
-                    repository.collect()
+                    collect.collect()
 
     def test_signer_checks_amdgpu_payload(self) -> None:
         for fmt in FORMATS:
@@ -133,7 +134,7 @@ class SigningGate(unittest.TestCase):
                 data["amdgpu"] = {"module_count": 1, "payload_bytes": 0}
                 path.write_text(json.dumps(data))
                 with self.assertRaisesRegex(ValueError, "GPU"):
-                    repository.collect()
+                    collect.collect()
 
     def test_signer_requires_a_clean_kfd_boot_for_the_exact_kernel(self) -> None:
         for log in (None, "KVMNET-KFD old\n", f"Oops: test\nKVMNET-KFD {PLAN['abi']}\n"):
@@ -143,11 +144,11 @@ class SigningGate(unittest.TestCase):
                 if log is None:
                     path.unlink()
                     with self.assertRaises(FileNotFoundError):
-                        repository.collect()
+                        collect.collect()
                 else:
                     path.write_text(log)
                     with self.assertRaisesRegex(ValueError, "Guest boot"):
-                        repository.collect()
+                        collect.collect()
 
     # A matching KFD marker by itself cannot identify the guest that produced it.
     # https://docs.kernel.org/kbuild/reproducible-builds.html#user-host
@@ -157,7 +158,7 @@ class SigningGate(unittest.TestCase):
             path = Path("out/deb-aarch64/boot-amdgpu.log")
             path.write_text(guest_version("old") + f"KVMNET-KFD {PLAN['abi']}\n")
             with self.assertRaisesRegex(ValueError, "kernel build identity"):
-                repository.collect()
+                collect.collect()
 
     # Exercise the JSON boundary. True compares equal to 1 in Python but cannot be a
     # measured byte count. Retained BTF must also appear in the section report.
@@ -181,7 +182,7 @@ class SigningGate(unittest.TestCase):
                 data[field] = value
                 path.write_text(json.dumps(data))
                 with self.assertRaisesRegex(ValueError, "Invalid kernel sizes"):
-                    repository.collect()
+                    collect.collect()
 
     # A report copied from a larger guest can agree with the log and still exceed QEMU -m.
     # https://www.qemu.org/docs/master/system/invocation.html#hxtool-0
@@ -202,7 +203,7 @@ class SigningGate(unittest.TestCase):
                 log = root / filename
                 log.write_text(log.read_text().replace(str(MEMORY["MemTotal"]), str(total)))
                 with self.assertRaisesRegex(ValueError, "guest RAM"):
-                    repository.collect()
+                    collect.collect()
 
     # Python equality treats True and 1, or 2.0 and 2, as interchangeable. Artifact dimensions
     # and optional fields must match the native format and CPU, including absent fields.
@@ -234,7 +235,7 @@ class SigningGate(unittest.TestCase):
                     data[field][subfield] = value
                 path.write_text(json.dumps(data))
                 with self.assertRaises(ValueError):
-                    repository.collect()
+                    collect.collect()
 
     # A builder is not a publisher. Do not propagate fields that belong to a later stage.
     # https://docs.python.org/3.11/library/typing.html#typing.TypedDict
@@ -244,7 +245,7 @@ class SigningGate(unittest.TestCase):
             path = Path("out/source/manifest.json")
             path.write_text(json.dumps({**SOURCE, "builds": []}))
             with self.assertRaisesRegex(ValueError, "manifest fields"):
-                repository.collect()
+                collect.collect()
 
     # Reject duplicate keys before a parser silently picks a winner, even in nested objects.
     # https://docs.python.org/3.11/library/json.html#repeated-names-within-an-object
@@ -255,7 +256,7 @@ class SigningGate(unittest.TestCase):
                 path = Path("out") / name
                 path.write_text(path.read_text().replace(f'"{key}":', f'"{key}": 0, "{key}":', 1))
                 with self.assertRaisesRegex(ValueError, "Duplicate"):
-                    repository.collect()
+                    collect.collect()
 
     # Validate identities against the planned job as well as the full success path across both
     # architectures.
@@ -267,19 +268,19 @@ class SigningGate(unittest.TestCase):
                 manifest: Path = Path("out/source/manifest.json")
                 manifest.write_text(json.dumps({**SOURCE, field: "e" * 40}))
                 with self.assertRaisesRegex(ValueError, "Google tip|kernel.org signer"):
-                    repository.collect()
+                    collect.collect()
 
     def test_full_matrix(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
             self.create_fixture()
-            result: RepositoryManifest = repository.collect()
+            result: RepositoryManifest = collect.collect()
             self.assertEqual(len(result["builds"]), 6)
-            self.assertEqual(digest(repository.ASSETS / NVIDIA_PATCH.name), digest(NVIDIA_PATCH))
+            self.assertEqual(digest(artifacts.ASSETS / NVIDIA_PATCH.name), digest(NVIDIA_PATCH))
             for item in result["builds"]:
                 label: str = f"{item['format']}-{item['arch']}"
                 directory: Path = Path("out") / label
                 self.assertEqual(
-                    item["modules_sha256"], digest(repository.ASSETS / f"{label}-modules.txt")
+                    item["modules_sha256"], digest(artifacts.ASSETS / f"{label}-modules.txt")
                 )
                 self.assertEqual(
                     item["unsigned_sha256"],
@@ -288,10 +289,10 @@ class SigningGate(unittest.TestCase):
             # APT authenticates its indexes. The common signed checksums cover offline DEBs.
             # https://manpages.debian.org/trixie/apt/apt-secure.8.en.html#SIGNED_REPOSITORIES
             # https://www.debian.org/CD/verify
-            repository.package_assets(result)
-            self.assertFalse(list(repository.ASSETS.glob("*.deb.asc")))
+            site.package_assets(result)
+            self.assertFalse(list(artifacts.ASSETS.glob("*.deb.asc")))
             for fmt in FORMATS:
-                files: list[Path] = list(repository.ASSETS.glob(f"*.{fmt}"))
+                files: list[Path] = list(artifacts.ASSETS.glob(f"*.{fmt}"))
                 self.assertEqual(len(files), 2 if fmt == "apk" else 14)
                 for path in files:
                     self.assertTrue(
@@ -302,7 +303,7 @@ class SigningGate(unittest.TestCase):
                         {"x86_64": "amd64", "aarch64": "arm64"}[arch] if fmt == "deb" else arch
                     )
                     self.assertIn(expected_arch, path.name)
-            apk: list[Path] = list(repository.ASSETS.glob("*.apk"))
+            apk: list[Path] = list(artifacts.ASSETS.glob("*.apk"))
             self.assertEqual({p.read_bytes() for p in apk}, {b"x86_64", b"aarch64"})
 
     # Check artifact names and recompute compiler evidence. Even internally consistent records
@@ -316,7 +317,7 @@ class SigningGate(unittest.TestCase):
                 path: Path = next(Path(f"out/{fmt}-aarch64").glob(f"*.{fmt}"))
                 path.rename(path.with_name("stale." + fmt))
                 with self.assertRaisesRegex(ValueError, "artifact"):
-                    repository.collect()
+                    collect.collect()
 
     def test_signer_rechecks_compiler_and_memory_against_artifacts(self) -> None:
         for field in ("toolchain", "boot_memory_kib"):
@@ -327,7 +328,7 @@ class SigningGate(unittest.TestCase):
                 data[field] = {}
                 result.write_text(json.dumps(data))
                 with self.assertRaisesRegex(ValueError, "artifact"):
-                    repository.collect()
+                    collect.collect()
 
     def test_signer_rejects_same_version_from_another_llvm_commit(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
@@ -335,7 +336,7 @@ class SigningGate(unittest.TestCase):
             config: Path = Path("out/deb-x86_64/kernel.config")
             config.write_text(config.read_text().replace(LLVM_PIN["commit"], "f" * 40))
             with self.assertRaisesRegex(ValueError, "Clang revision"):
-                repository.collect()
+                collect.collect()
 
     def test_ubuntu_clang_requires_the_planned_apt_revision(self) -> None:
         revision: str = "++20261220093723+" + LLVM_PIN["commit"][:12] + "-1~exp1~42"
@@ -364,7 +365,7 @@ class SigningGate(unittest.TestCase):
             data["toolchain"].update({"clang": "23.1.7", "lld": "23.1.7"})
             result.write_text(json.dumps(data))
             with self.assertRaisesRegex(ValueError, "CLANG expected 23.1.8"):
-                repository.collect()
+                collect.collect()
 
     # Use the guest CPU report after firmware reset. Reject partial logs, guest faults and
     # unintended accelerated features on the fallback boot. Keep logs in CI after validation.
@@ -379,8 +380,8 @@ class SigningGate(unittest.TestCase):
                 + boot_log(kernel_abi(PLAN, "apk")).encode()
             )
             Path("out/apk-x86_64/boot-qemu64.log").write_bytes(raw)
-            repository.collect()
-            self.assertFalse(list(repository.ASSETS.glob("*.log")))
+            collect.collect()
+            self.assertFalse(list(artifacts.ASSETS.glob("*.log")))
 
     def test_signer_requires_a_clean_fallback_boot_without_aes_or_avx(self) -> None:
         for prefix in (
@@ -397,7 +398,7 @@ class SigningGate(unittest.TestCase):
                 log: Path = Path("out/apk-x86_64/boot-qemu64.log")
                 log.write_bytes((prefix + boot_log(kernel_abi(PLAN, "apk"))).encode())
                 with self.assertRaisesRegex(ValueError, "fallback CPU"):
-                    repository.collect()
+                    collect.collect()
 
     # Only accept reviewed source moves and actual size evidence for the Alpine comparison.
     # https://docs.kernel.org/kbuild/makefiles.html#compilation-flags
@@ -414,10 +415,10 @@ class SigningGate(unittest.TestCase):
                     flags["kernel/sched/core.c"] = "-O3"
                 path.write_text(json.dumps(report))
                 if valid:
-                    repository.collect()
+                    collect.collect()
                 else:
                     with self.assertRaisesRegex(ValueError, "artifact"):
-                        repository.collect()
+                        collect.collect()
 
     def test_signer_checks_alpine_code_size_comparison(self) -> None:
         for arch in build.ARCH:
@@ -428,7 +429,7 @@ class SigningGate(unittest.TestCase):
                 report["network_text_bytes"]["delta"] = 0
                 path.write_text(json.dumps(report))
                 with self.assertRaisesRegex(ValueError, "size comparison"):
-                    repository.collect()
+                    collect.collect()
 
     # Substitute packages and mix jobs after staging. A missing or different artifact must stop
     # the signer before private key import.
@@ -439,14 +440,14 @@ class SigningGate(unittest.TestCase):
             self.create_fixture()
             next(Path("out/rpm-x86_64").glob("*.rpm")).write_bytes(b"wrong payload")
             with self.assertRaisesRegex(ValueError, "artifact"):
-                repository.collect()
+                collect.collect()
 
     def test_manifest_bound_to_original_job(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
             self.create_fixture()
             with patch.dict(os.environ, EXPECTED_PLAN=json.dumps(dict(PLAN, commit="other"))):
                 with self.assertRaisesRegex(ValueError, "original release plan"):
-                    repository.collect()
+                    collect.collect()
 
     def test_mixed_or_partial_builds_fail_before_key_import(self) -> None:
         apk: str = next(iter(package_files(PLAN, "apk", "aarch64")))
@@ -463,4 +464,4 @@ class SigningGate(unittest.TestCase):
                 else:
                     path.write_text("different")
                 with self.assertRaises(ValueError):
-                    repository.collect()
+                    collect.collect()

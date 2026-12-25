@@ -1,8 +1,6 @@
 """Freeze one tagged LLVM toolchain for every native job in a requested build."""
 
-import argparse
 import gzip
-import json
 import os
 import platform
 import re
@@ -12,10 +10,10 @@ from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import Final
 
-from ci.kernel_org import signed_tar
-from ci.metadata import fetch, read_json
-from ci.models import LLVM, Arch
-from ci.naming import ARCHES, GIT_OID, native_arch
+from ci.core.http import fetch, read_json
+from ci.core.models import LLVM, Arch
+from ci.core.naming import ARCHES, GIT_OID, native_arch
+from ci.upstream.kernel_org import signed_tar
 
 # Nathan Chancellor publishes native slim LLVM archives for kernel builds. Pin his signing
 # fingerprint independently of the downloadable checksum list.
@@ -280,7 +278,7 @@ def check_tools(tools: Path, llvm: LLVM) -> None:
 def install(llvm: LLVM) -> None:
     validate(llvm)
     if "package" in llvm:
-        subprocess.run(["sh", "ci/install-llvm-apt.sh", llvm["package"]], check=True)
+        subprocess.run(["sh", "ci/scripts/install-llvm-apt.sh", llvm["package"]], check=True)
         return
     target: Path = build_tools(llvm).parent
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -292,36 +290,3 @@ def install(llvm: LLVM) -> None:
         tree: Path = dest / target.name
         check_tools(tree / "bin", llvm)
         tree.rename(target)
-
-
-# Separate explicit local discovery from manifest replay. Reject a different host release before
-# installing native binaries.
-# https://docs.python.org/3.11/library/argparse.html#argparse.ArgumentParser.add_mutually_exclusive_group
-# https://man7.org/linux/man-pages/man5/os-release.5.html#OPTIONS
-def main() -> None:
-    parser: argparse.ArgumentParser = argparse.ArgumentParser()
-    source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument("--latest", action="store_true", help="resolve the current release")
-    source.add_argument("--manifest", type=Path, help="use the frozen release plan")
-    parser.add_argument("--install", action="store_true", help="install the selected native tools")
-    options: argparse.Namespace = parser.parse_args()
-    llvm: LLVM
-    if options.latest:
-        try:
-            llvm = resolve()
-        except PackagesPending as error:
-            raise SystemExit(str(error)) from error
-    else:
-        llvm = json.loads(options.manifest.read_text())["llvm"]
-        host: str = ubuntu_release()["VERSION_ID"]
-        if host != llvm["ubuntu"]:
-            raise ValueError(f"LLVM tools require Ubuntu {llvm['ubuntu']}, found {host}")
-    if options.install:
-        install(llvm)
-    else:
-        validate(llvm)
-    print(json.dumps(llvm, indent=2))
-
-
-if __name__ == "__main__":
-    main()

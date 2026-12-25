@@ -9,8 +9,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from ci import pages
-from ci.naming import PACKAGE
+from ci.core.naming import PACKAGE
+from ci.jobs import pages
 
 # Read exactly what a user copies, including continuation lines and here-documents.
 # Use the interpreter named by each fence. Never execute publishing examples.

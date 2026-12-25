@@ -17,8 +17,8 @@ from fixtures import (
     kernel_fixture,
 )
 
-from ci import build, licenses, package, repository
-from ci.naming import (
+from ci.core import artifacts
+from ci.core.naming import (
     AMDGPU_PACKAGE,
     ARCHES,
     FORMATS,
@@ -31,6 +31,10 @@ from ci.naming import (
     native_arch,
     package_files,
 )
+from ci.kernel import build
+from ci.packaging import alpine, debian, native, payload, rpm
+from ci.publish import indexes
+from ci.upstream import licenses
 
 
 # The boot payload is a closed list. Debian and RPM store the ABI on the tracker, while
@@ -64,9 +68,9 @@ class PackageTemplates(unittest.TestCase):
             src.write_text("@PATH@ @VALUE@ @PATH@")
             for fields in ({"PATH": "x"}, {"PATH": "x", "VALUE": "y", "EXTRA": "z"}):
                 with self.assertRaisesRegex(ValueError, "Template inputs"):
-                    package.template(str(src), out, **fields)
+                    payload.template(str(src), out, **fields)
                 self.assertFalse(out.exists())
-            package.template(str(src), out, PATH="/@VALUE@/lib", VALUE="test")
+            payload.template(str(src), out, PATH="/@VALUE@/lib", VALUE="test")
             self.assertEqual(out.read_text(), "/@VALUE@/lib test /@VALUE@/lib")
 
     # No package target may change the release clock of the next invocation.
@@ -75,11 +79,11 @@ class PackageTemplates(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as tmp,
             patch.dict(os.environ, SOURCE_DATE_EPOCH="1"),
-            patch("ci.package.tools"),
-            patch("ci.package.subprocess.run"),
-            patch("ci.package.alpine"),
+            patch("ci.packaging.native.tools"),
+            patch("ci.packaging.native.subprocess.run"),
+            patch("ci.packaging.alpine.build"),
         ):
-            package.package(Path(tmp), Path(tmp), PLAN, "x86_64", "apk")
+            native.package(Path(tmp), Path(tmp), PLAN, "x86_64", "apk")
             self.assertEqual(os.environ["SOURCE_DATE_EPOCH"], "1")
 
     # Compare complete file sets so an unrelated helper, unit or configuration fails the test.
@@ -94,7 +98,7 @@ class PackageTemplates(unittest.TestCase):
                 root: Path = Path(tmp) / fmt
                 root.mkdir()
                 abi: str = kernel_abi(PLAN, fmt)
-                package.tools(root, fmt, abi)
+                payload.tools(root, fmt, abi)
                 self.assertEqual(
                     {f.relative_to(root).as_posix() for f in root.rglob("*") if f.is_file()},
                     boot_files(fmt, abi),
@@ -115,7 +119,7 @@ class PackageTemplates(unittest.TestCase):
                     self.assertEqual(release.read_bytes(), (abi + "\n").encode())
                     self.assertEqual(suffix.read_bytes(), b"-kvmnet\n")
             spec: Path = Path(tmp) / "kernel.spec"
-            package.template(
+            payload.template(
                 "packaging/rpm/kvmnet.spec.in",
                 spec,
                 ABI=PLAN["abi"],
@@ -140,7 +144,7 @@ class PackageTemplates(unittest.TestCase):
             self.assertIn("%posttrans\n/usr/sbin/kvmnet configure rpm", spec.read_text())
             for stage in ("preinst", "postinst", "prerm", "postrm"):
                 hook: Path = Path(tmp) / stage
-                package.template("packaging/deb/hook", hook, ABI=PLAN["abi"], STAGE=stage)
+                payload.template("packaging/deb/hook", hook, ABI=PLAN["abi"], STAGE=stage)
                 self.assertIn(f"stage='{stage}'", hook.read_text())
                 self.assertIn(PLAN["abi"], hook.read_text())
 
@@ -162,7 +166,7 @@ class DebianPackageTests(unittest.TestCase):
             hook: Path = base / "preinst"
             abi: str = PLAN["abi"]
             image: str = f"/boot/vmlinuz-{abi}"
-            package.template("packaging/deb/hook", hook, ABI=abi, STAGE="preinst")
+            payload.template("packaging/deb/hook", hook, ABI=abi, STAGE="preinst")
             hook.write_text(
                 hook.read_text()
                 .replace("/etc/kernel/", f"{base}/etc/")
@@ -228,7 +232,7 @@ class DebianPackageTests(unittest.TestCase):
                 ("postrm", ["purge"], "remove"),
                 ("postrm", ["upgrade", "7.4-2"], ""),
             ):
-                package.template("packaging/deb/hook", hook, ABI=abi, STAGE=stage)
+                payload.template("packaging/deb/hook", hook, ABI=abi, STAGE=stage)
                 hook.write_text(
                     hook.read_text()
                     .replace("/boot/initrd.", f"{base}/initrd.")
@@ -251,7 +255,7 @@ class DebianPackageTests(unittest.TestCase):
             # A failing link update must stop dispatch. A later purge can run
             # without linux-base after dependencies have already been removed.
             # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-mscriptsinstact
-            package.template("packaging/deb/hook", hook, ABI=abi, STAGE="postrm")
+            payload.template("packaging/deb/hook", hook, ABI=abi, STAGE="postrm")
             hook.write_text(hook.read_text().replace("/usr/lib/modules/", f"{base}/modules/"))
             links: Path = base / "linux-update-symlinks"
             links.write_text("#!/bin/sh\nexit 5\n")
@@ -290,7 +294,7 @@ class DebianPackageTests(unittest.TestCase):
             for tool in ("rm", "rmdir"):
                 (root / tool).symlink_to(f"/usr/bin/{tool}")
             env: dict[str, str] = {"PATH": tmp, "TRACE": str(called)}
-            package.template("packaging/deb/hook", hook, ABI=abi, STAGE="prerm")
+            payload.template("packaging/deb/hook", hook, ABI=abi, STAGE="prerm")
             for running, status in ((abi, "0"), ("", "0"), ("stock", "2"), ("stock", "0")):
                 result = subprocess.run(
                     [hook, "remove"],
@@ -300,11 +304,11 @@ class DebianPackageTests(unittest.TestCase):
                 allowed: bool = running == "stock" and status == "0"
                 self.assertEqual(result.returncode == 0, allowed)
                 self.assertEqual(called.exists(), allowed)
-            package.template("packaging/deb/hook", hook, ABI=abi, STAGE="postrm")
+            payload.template("packaging/deb/hook", hook, ABI=abi, STAGE="postrm")
             hook.write_text(hook.read_text().replace("/usr/lib/modules/", f"{root}/"))
             modules: Path = root / abi
             modules.mkdir()
-            for index in (*package.DEPMOD_INDEXES, "local.bin"):
+            for index in (*payload.DEPMOD_INDEXES, "local.bin"):
                 (modules / f"modules.{index}").touch()
             subprocess.run([hook, "remove"], env=env, check=True)
             self.assertTrue((modules / "modules.dep.bin").exists())
@@ -333,16 +337,16 @@ class DebianPackageTests(unittest.TestCase):
             root, meta = base / "root", base / "meta"
             (root / "boot").mkdir(parents=True)
             (root / "boot" / f"vmlinuz-{abi}").write_bytes(b"test fixture")
-            package.tools(meta, "deb", abi)
+            payload.tools(meta, "deb", abi)
             driver_fixture(root, abi, "deb")
             # Target depmod owns mutable indexes. Kbuild owns its module metadata.
             # https://docs.kernel.org/kbuild/kbuild.html#modules-builtin
             # https://manpages.debian.org/trixie/kmod/depmod.8.en.html#DESCRIPTION
             modules: Path = root / "usr/lib/modules" / abi
             modules.mkdir(parents=True)
-            for suffix in (*package.DEPMOD_INDEXES, "order", "builtin", "builtin.modinfo"):
+            for suffix in (*payload.DEPMOD_INDEXES, "order", "builtin", "builtin.modinfo"):
                 (modules / f"modules.{suffix}").touch()
-            package.debian(root, meta, base, PLAN, arch)
+            debian.build(root, meta, base, PLAN, arch)
             self.assertEqual(
                 {file.name for file in base.glob("*.deb")},
                 set(package_files(PLAN, "deb", native_arch())),
@@ -527,9 +531,9 @@ class NativePackageTests(unittest.TestCase):
         for entry in ("modules.dep", "modules.dep.bin", "modules.builtin", "modules.order"):
             (modules / entry).write_bytes(b"fixture")
         meta, dest = Path("meta"), Path("out")
-        package.tools(meta, "rpm", abi)
+        payload.tools(meta, "rpm", abi)
         driver_fixture(self.root, abi, "rpm")
-        package.rpm(self.root, meta, dest, PLAN, native_arch())
+        rpm.build(self.root, meta, dest, PLAN, native_arch())
         self.assertEqual(
             {p.name for p in dest.iterdir()}, set(package_files(PLAN, "rpm", native_arch()))
         )
@@ -599,19 +603,19 @@ class NativePackageTests(unittest.TestCase):
                 self.assertIn(f"{expected} {path}\n", modes)
         for entry in ("modules.builtin", "modules.order"):
             self.assertIn(f"\n /usr/lib/modules/{abi}/{entry}\n", flags)
-        for payload in dest.glob("*.rpm"):
+        for archive in dest.glob("*.rpm"):
             license_files: str = subprocess.check_output(
-                ["rpm", "-qp", "--licensefiles", payload], text=True
+                ["rpm", "-qp", "--licensefiles", archive], text=True
             )
             expression: str = subprocess.check_output(
-                ["rpm", "-qp", "--qf", "%{LICENSE}", payload], text=True
+                ["rpm", "-qp", "--qf", "%{LICENSE}", archive], text=True
             )
             self.assertIn("/MIT\n", license_files)
-            if payload in (image, shared, driver, amd):
+            if archive in (image, shared, driver, amd):
                 self.assertIn("/copyright\n", license_files)
                 self.assertIn("GPL-2.0-only", expression)
                 self.assertIn("MIT", expression)
-                self.assertEqual("BSD-3-Clause" in expression, payload == driver)
+                self.assertEqual("BSD-3-Clause" in expression, archive == driver)
             else:
                 self.assertEqual(expression, "MIT")
                 self.assertNotIn("/copyright", license_files)
@@ -657,26 +661,26 @@ class NativePackageTests(unittest.TestCase):
         )
 
     # Produce a small signed repository and use both Alpine client versions to check origin,
-    # architecture and payload.
+    # architecture and archive.
     # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-repositories.5.scd#L41-L50
     # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-verify.8.scd#L9-L21
     def test_signed_apk_repositories(self) -> None:
         # Follow the unsigned build -> isolated signer -> fresh client path with tiny packages.
         abi: str = kernel_abi(PLAN, "apk")
         kernel_fixture(self.root, abi, "apk")
-        package.tools(self.root, "apk", abi)
+        payload.tools(self.root, "apk", abi)
         for arch in ARCHES:
             (self.root / "boot/vmlinuz-kvmnet").write_text(arch)
             dest: Path = Path("out") / arch
             dest.mkdir()
-            package.alpine(self.root, dest, PLAN, arch)
+            alpine.build(self.root, dest, PLAN, arch)
             self.assertEqual(
                 {p.name for p in dest.iterdir()}, set(package_files(PLAN, "apk", arch))
             )
-            shutil.copytree(dest, repository.SITE / "apk" / arch, copy_function=shutil.copyfile)
+            shutil.copytree(dest, artifacts.SITE / "apk" / arch, copy_function=shutil.copyfile)
 
         ec: Path = Path("work/test.ec")
-        public: Path = repository.SITE / "keys/kvmnet.ec.pub"
+        public: Path = artifacts.SITE / "keys/kvmnet.ec.pub"
         public.parent.mkdir()
         subprocess.run(
             [
@@ -692,6 +696,6 @@ class NativePackageTests(unittest.TestCase):
             check=True,
         )
         subprocess.run(["openssl", "pkey", "-in", ec, "-pubout", "-out", public], check=True)
-        repository.apk(ec)
-        shutil.copyfile(licenses.PROJECT, repository.SITE / "LICENSE")
+        indexes.apk(ec)
+        shutil.copyfile(licenses.PROJECT, artifacts.SITE / "LICENSE")
         subprocess.run(["sh", self.client, abi], check=True)

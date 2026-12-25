@@ -5,10 +5,7 @@ from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Final
 
-from ci.kconfig import config_values, feature_problems
-from ci.llvm import matches_revision
-from ci.llvm import validate as validate_llvm
-from ci.models import (
+from ci.core.models import (
     BBR,
     LLVM,
     AmdgpuModules,
@@ -19,8 +16,11 @@ from ci.models import (
     PackageFormat,
     Toolchain,
 )
-from ci.naming import NVIDIA_VERSION, PROJECT_NAME, build_user
-from ci.source import NVIDIA_COMMIT
+from ci.core.naming import NVIDIA_VERSION, PROJECT_NAME, build_user
+from ci.kernel.kconfig import config_values, feature_problems
+from ci.upstream.archives import NVIDIA_COMMIT
+from ci.upstream.llvm import matches_revision
+from ci.upstream.llvm import validate as validate_llvm
 
 # QEMU -m sets the initial MiB with no hotplug. Keep the project's boot budgets in one place
 # for the command, the report and the independent check of the serial console.

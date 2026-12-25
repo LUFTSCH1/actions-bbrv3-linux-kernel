@@ -3,7 +3,7 @@ set -eu
 # Use no-exec parsing for each POSIX script, including extensionless package hooks. Do not source
 # an installer during syntax checks.
 # https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#set
-for file in ci/*.sh setup/kvmnet setup/*.sh setup/lib/*.sh tests/*.sh \
+for file in ci/scripts/*.sh setup/kvmnet setup/*.sh setup/lib/*.sh tests/*.sh \
     packaging/preflight packaging/deb/* packaging/apk/* packaging/rpm/refresh; do
     sh -n "$file"
 done

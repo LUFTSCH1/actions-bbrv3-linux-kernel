@@ -8,17 +8,10 @@ from unittest.mock import patch
 
 from fixtures import SOURCE
 
-from ci.build import configure_bbr, unpack
-from ci.models import BBR, SourceManifest
-from ci.source import (
-    algorithm,
-    git,
-    native_series,
-    resolve_google,
-    source_hashes,
-    transplant,
-    verified_base,
-)
+from ci.core.models import BBR, SourceManifest
+from ci.kernel.build import configure_bbr, unpack
+from ci.upstream.archives import source_hashes
+from ci.upstream.bbr import algorithm, git, native_series, resolve_google, transplant, verified_base
 
 # Model native and split Google layouts with explicit version and registration evidence. Keep the
 # competing Makefile rules visible to ambiguity tests.
@@ -93,14 +86,14 @@ class Transplant(unittest.TestCase):
         remote: str = self.remote("refs/tags/v7.3.10")
         git(self.root, "checkout", "-q", "--detach", base)
         tip: str = self.commit(V3)
-        with patch("ci.source.linux_remote", return_value=remote):
+        with patch("ci.upstream.bbr.linux_remote", return_value=remote):
             self.assertEqual(verified_base(self.root, tip, "7.3.10"), base)
 
     def test_base_fails_closed_on_unrelated_or_integrated_history(self) -> None:
-        with patch("ci.source.linux_history", return_value=set()):
+        with patch("ci.upstream.bbr.linux_history", return_value=set()):
             with self.assertRaisesRegex(ValueError, "No upstream base"):
                 verified_base(self.root, self.tip, "7.3.10")
-        with patch("ci.source.linux_history", return_value={self.tip, self.base}):
+        with patch("ci.upstream.bbr.linux_history", return_value={self.tip, self.base}):
             with self.assertRaisesRegex(ValueError, "already in Linux"):
                 verified_base(self.root, self.tip, "7.3.10")
 
@@ -108,7 +101,7 @@ class Transplant(unittest.TestCase):
         (self.root / "extra.c").write_text("other work\n")
         self.commit("original\n")
         git(self.root, "-c", "commit.gpgsign=false", "merge", "-q", "-m", "merge", self.tip)
-        with patch("ci.source.linux_history", return_value={self.base}):
+        with patch("ci.upstream.bbr.linux_history", return_value={self.base}):
             with self.assertRaisesRegex(ValueError, "Review merge"):
                 verified_base(self.root, "HEAD", "7.3.10")
 
@@ -138,7 +131,7 @@ class Transplant(unittest.TestCase):
         (ipv4 / "Kconfig").write_text(NATIVE, newline="\n")
         (ipv4 / "Makefile").write_text(BBR_RULE, newline="\n")
         (ipv4 / "tcp_bbr.c").write_text("stable v1\n", newline="\n")
-        with patch("ci.source.GOOGLE", remote):
+        with patch("ci.upstream.bbr.GOOGLE", remote):
             self.assertEqual(resolve_google(tree, {"v3": tip}), tip)
         self.assertEqual(git(tree, "rev-parse", "--show-object-format").strip(), "sha1")
         index: str = git(tree, "write-tree")

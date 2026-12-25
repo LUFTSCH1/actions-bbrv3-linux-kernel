@@ -60,7 +60,7 @@ jobs:
       ubuntu: ${{ steps.resolve.outputs.ubuntu }}
       publish: ${{ steps.resolve.outputs.publish }}
     steps:
-      # Read the event commit and index for the recipe digest. ci.plan checks HEAD against
+      # Read the event commit and index for the recipe digest. ci.jobs.plan checks HEAD against
       # GITHUB_SHA before emitting the plan.
       # https://github.com/actions/checkout/blob/3d3c42e5aac5ba805825da76410c181273ba90b1/README.md#L31-L37
       # https://docs.github.com/en/actions/reference/workflows-and-actions/variables#default-environment-variables
@@ -81,7 +81,7 @@ jobs:
           if [[ "$PUBLISH" == true ]]; then args+=(--publish); fi
           if [[ "$FORCE" == true ]]; then args+=(--force); fi
           echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
-          python3 -m ci.plan "${args[@]}"
+          python3 -m ci.jobs.plan "${args[@]}"
 
   # A skipped source job skips the dependent build. The planner can finish successfully while
   # waiting for matching LLVM packages.
@@ -113,7 +113,7 @@ jobs:
         run: |
           mkdir -p work
           printf '%s\n' "$PLAN" > work/plan.json
-          python3 -m ci.source
+          python3 -m ci.jobs.source
       # The tarballs are already compressed. Require the source artifact and retain it only for
       # this build window.
       # https://github.com/actions/upload-artifact/blob/cf430e030ddbb5b0abf93d22962f4752f3646cd9/README.md#L80-L100
@@ -151,7 +151,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      # Restore just the verified source bundle at the path used by ci.build. Never resolve a
+      # Restore just the verified source bundle at the path used by ci.jobs.build. Never resolve a
       # second toolchain in a matrix job.
       # https://github.com/actions/download-artifact/blob/9000827ccba6bdab643e8b6fd33ac0654aef8333/README.md#L50-L63
       - uses: actions/download-artifact@v8
@@ -163,15 +163,15 @@ jobs:
       # https://docs.kernel.org/kbuild/llvm.html#the-llvm-argument
       # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idstrategymatrix
       - name: Install native tools and the planned LLVM release
-        run: sh ci/install-build-tools.sh ${{ matrix.arch }} --manifest out/source/manifest.json
+        run: sh ci/scripts/install-build-tools.sh ${{ matrix.arch }} --manifest out/source/manifest.json
       # Probe the emulator before the long compile. The three-hour ceiling is our runner budget.
       # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idtimeout-minutes
       - name: Check QEMU devices and initramfs tools
         run: sh tests/boot.sh --preflight ${{ matrix.arch }}
-      # Pass the package format from the fixed matrix allowlist. ci.build resolves the actual
+      # Pass the package format from the fixed matrix allowlist. ci.jobs.build resolves the actual
       # machine architecture on the native runner.
       # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idstrategymatrix
-      - run: python3 -m ci.build ${{ matrix.format }}
+      - run: python3 -m ci.jobs.build ${{ matrix.format }}
       # failure() overrides the default success check. A failure before QEMU starts can leave no
       # boot log.
       # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#example-using-status-check-functions
@@ -218,7 +218,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      # Omitting the name keeps one directory per artifact. ci.repository checks the full set
+      # Omitting the name keeps one directory per artifact. ci.jobs.sign checks the full set
       # against the plan.
       # https://github.com/actions/download-artifact/blob/9000827ccba6bdab643e8b6fd33ac0654aef8333/README.md#L192-L205
       - uses: actions/download-artifact@v8
@@ -228,13 +228,13 @@ jobs:
       # secret is needed to install dependencies.
       # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idstepsenv
       - name: Prepare repository tools
-        run: sh ci/install-signing-tools.sh
+        run: sh ci/scripts/install-signing-tools.sh
       # Exercise the same packaging code in trials. The production key variables exist only in the
       # production step.
       # https://docs.github.com/en/actions/reference/security/secure-use#restricting-permissions-for-tokens
       - name: Sign with an ephemeral test identity
         if: needs.plan.outputs.publish != 'true'
-        run: python3 -m ci.repository
+        run: python3 -m ci.jobs.sign
       # Pass production inputs only to this step after the protected environment has admitted the
       # job. Match all three environment variables against the actual signers here. Pages
       # and Release use the verified public fields without access to the signing environment.
@@ -250,7 +250,7 @@ jobs:
           GPG_FINGERPRINT: ${{ vars.GPG_FINGERPRINT }}
           APK_PUBLIC_SHA256: ${{ vars.APK_PUBLIC_SHA256 }}
           MLDSA_PUBLIC_SHA256: ${{ vars.MLDSA_PUBLIC_SHA256 }}
-        run: python3 -m ci.repository --production
+        run: python3 -m ci.jobs.sign --production
       # Verify both signatures here. Pass public-key digests to the publisher independently of the
       # downloadable asset archive.
       # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idoutputs
@@ -277,7 +277,7 @@ jobs:
       # https://github.com/actions/upload-artifact/blob/cf430e030ddbb5b0abf93d22962f4752f3646cd9/README.md#L213-L226
       - name: Preview the release notes
         id: preview
-        run: python3 -m ci.release --preview >> "$GITHUB_STEP_SUMMARY"
+        run: python3 -m ci.jobs.release --preview >> "$GITHUB_STEP_SUMMARY"
       # Require native clients to accept the signed indexes before staging anything for Pages.
       # https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages#linking-separate-build-and-deploy-jobs
       - name: Check signed repositories on all five distributions
@@ -357,7 +357,7 @@ jobs:
         env:
           EXPECTED_PLAN: ${{ needs.plan.outputs.plan }}
           GH_TOKEN: ${{ github.token }}
-        run: python3 -m ci.release --check-deployment
+        run: python3 -m ci.jobs.release --check-deployment
       # Expose the URL returned by the deploy step as the environment URL. A successful deployment
       # is a prerequisite for publishing the release marker.
       # https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages#deploying-github-pages-artifacts
@@ -416,7 +416,7 @@ jobs:
       - name: Verify the live package repositories
         env:
           PAGE_URL: ${{ needs.pages.outputs.page_url }}
-        run: python3 -m ci.pages
+        run: python3 -m ci.jobs.pages
       # Recheck the latest release and target tag with the same token that archives the
       # verified files. GitHub ignores --target if the tag already exists.
       # https://docs.github.com/en/rest/releases/releases#create-a-release
@@ -424,4 +424,4 @@ jobs:
       - name: Archive packages and corresponding source
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 -m ci.release
+        run: python3 -m ci.jobs.release

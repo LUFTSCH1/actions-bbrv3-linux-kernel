@@ -18,17 +18,27 @@ from unittest.mock import patch
 
 from fixtures import SOURCE, build_result, driver_fixture, kernel_fixture
 
-from ci import package, pages, release, repository
-from ci.downloads import PAYLOADS, PUBLIC_KEYS, VERIFICATION, key_fields
-from ci.models import (
+from ci.core import artifacts
+from ci.core.artifacts import digest
+from ci.core.models import (
     PackagedBuild,
     ReleaseManifest,
     RepositoryManifest,
     SigningIdentity,
     SourceManifest,
 )
-from ci.naming import ARCHES, PACKAGE, kernel_abi, package_files
-from ci.source import digest
+from ci.core.naming import ARCHES, PACKAGE, kernel_abi, package_files
+from ci.jobs import pages
+from ci.packaging import alpine, debian, payload, rpm
+from ci.publish import indexes, keys, site
+from ci.publish.downloads import (
+    PAYLOADS,
+    PUBLIC_KEYS,
+    VERIFICATION,
+    key_fields,
+    release_assets,
+    release_notes,
+)
 
 # Require explicit opt-in for the full repository round trip. The policy tests below use only
 # synthetic inputs and temporary keys.
@@ -63,7 +73,7 @@ class SignaturePolicy(unittest.TestCase):
             with self.subTest(kind=kind):
                 target = link / kind
                 result = subprocess.run(
-                    ["sh", "ci/new-keys.sh", "--trial", target],
+                    ["sh", "ci/scripts/new-keys.sh", "--trial", target],
                     capture_output=True,
                     text=True,
                     env=env,
@@ -85,9 +95,9 @@ class SignaturePolicy(unittest.TestCase):
         for length in (40, 64):
             identity["fingerprint"] = "F" * length
             self.assertEqual(key_fields(identity)["gpg_fingerprint"], "F" * length)
-        for keys in ({}, {**pins, "other": "0" * 64}, {**pins, "archive.asc": "a" * 63}):
+        for invalid_keys in ({}, {**pins, "other": "0" * 64}, {**pins, "archive.asc": "a" * 63}):
             with self.assertRaisesRegex(ValueError, "Invalid public signing identity"):
-                key_fields({**identity, "keys": keys})
+                key_fields({**identity, "keys": invalid_keys})
         for fingerprint in ("A" * 16, "A" * 39 + "<"):
             with self.assertRaisesRegex(ValueError, "Invalid public signing identity"):
                 key_fields({**identity, "fingerprint": fingerprint})
@@ -100,7 +110,7 @@ class SignaturePolicy(unittest.TestCase):
         }
         for production in (True, False):
             with patch.dict(os.environ, variables):
-                secrets = repository.take_signing_keys(production)
+                secrets = keys.take_signing_keys(production)
                 self.assertTrue(variables.keys().isdisjoint(os.environ))
                 if production:
                     self.assertEqual(
@@ -110,7 +120,7 @@ class SignaturePolicy(unittest.TestCase):
                 else:
                     self.assertIsNone(secrets)
         with patch.dict(os.environ, {}, clear=True), self.assertRaises(KeyError):
-            repository.take_signing_keys(True)
+            keys.take_signing_keys(True)
 
     # Debian control fields start in column one. The same text inside a continuation
     # cannot compensate for a missing package or turn a valid index into an oversized one.
@@ -124,16 +134,16 @@ class SignaturePolicy(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as tmp,
             chdir(tmp),
-            patch.object(repository, "output", return_value=index(7)) as output,
-            patch.object(repository, "run"),
-            patch.object(repository, "detached") as sign,
+            patch.object(indexes, "output", return_value=index(7)) as output,
+            patch.object(indexes, "run"),
+            patch.object(indexes, "detached") as sign,
         ):
-            repository.apt("trial")
+            indexes.apt("trial")
             sign.assert_called_once()
             sign.reset_mock()
             output.return_value = index(6)
             with self.assertRaisesRegex(ValueError, "APT package count"):
-                repository.apt("trial")
+                indexes.apt("trial")
             sign.assert_not_called()
 
     # Confirm that both RPM macro generations resolve to the same full signing fingerprint.
@@ -141,13 +151,13 @@ class SignaturePolicy(unittest.TestCase):
     # https://rpm.org/docs/6.1.x/man/rpmsign.1#CONFIGURATION
     def test_rpm_uses_the_same_fingerprint_on_both_signers(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
-            repo: Path = repository.SITE / "rpm/x86_64"
+            repo: Path = artifacts.SITE / "rpm/x86_64"
             repo.mkdir(parents=True)
             pkg: Path = repo / "sample.rpm"
             pkg.touch()
             key: str = "A1" * 20
-            with patch.object(repository, "run") as run, patch.object(repository, "detached"):
-                repository.rpm(Path(tmp), key)
+            with patch.object(indexes, "run") as run, patch.object(indexes, "detached"):
+                indexes.rpm(Path(tmp), key)
             commands = [call.args for call in run.call_args_list]
             (sign,) = [args for args in commands if args[0] == "rpmsign"]
             self.assertIn(f"_gpg_name {key}", sign)
@@ -164,7 +174,7 @@ class SignaturePolicy(unittest.TestCase):
     def test_only_one_ed25519_signing_key(self) -> None:
         sec: str = "sec:u:255:22:DEAD:100:200::u:::scSC:::::ed25519:::"
         listing: str = f"{sec}\nfpr:::::::::FINGERPRINT:\n"
-        self.assertEqual(repository.signing_key(listing), "FINGERPRINT")
+        self.assertEqual(keys.signing_key(listing), "FINGERPRINT")
         for wrong in (
             "",
             listing * 2,
@@ -175,7 +185,7 @@ class SignaturePolicy(unittest.TestCase):
             listing + sec.replace("sec:", "ssb:"),
         ):
             with self.subTest(wrong=wrong), self.assertRaises(ValueError):
-                repository.signing_key(wrong)
+                keys.signing_key(wrong)
 
     # Verify the detached signature against the exact checksum bytes and ensure a modified message
     # fails verification.
@@ -194,13 +204,13 @@ class SignaturePolicy(unittest.TestCase):
             subprocess.run(
                 ["openssl", "genpkey", "-algorithm", "ML-DSA-65", "-out", key], check=True
             )
-            repository.export_public(key, pub, "ML-DSA-65 Public-Key:")
+            keys.export_public(key, pub, "ML-DSA-65 Public-Key:")
             with self.assertRaisesRegex(ValueError, "algorithm"):
-                repository.export_public(key, Path("wrong.pub"), "ASN1 OID: secp384r1")
+                keys.export_public(key, Path("wrong.pub"), "ASN1 OID: secp384r1")
             (assets / "payload").write_bytes(b"signed package")
             # The complete OpenPGP path is exercised separately on the signing runner.
-            with patch.object(repository, "detached") as gpg:
-                repository.sign_checksums(assets, "test", key)
+            with patch.object(keys, "detached") as gpg:
+                keys.sign_checksums(assets, "test", key)
                 gpg.assert_called_once_with(assets / "SHA256SUMS", "test")
             sums: Path = assets / "SHA256SUMS"
             verify: list[str | Path] = [
@@ -229,14 +239,14 @@ class SignaturePolicy(unittest.TestCase):
 def tiny_packages(metadata: SourceManifest) -> RepositoryManifest:
     builds: list[PackagedBuild] = []
     for arch, deb_arch in ARCHES.items():
-        for fmt, folder in repository.package_folders(arch).items():
-            dest: Path = repository.SITE / folder
+        for fmt, folder in artifacts.package_folders(arch).items():
+            dest: Path = artifacts.SITE / folder
             dest.mkdir(parents=True)
             with tempfile.TemporaryDirectory() as tmp:
                 root, meta = Path(tmp) / "root", Path(tmp) / "meta"
                 (root / "boot").mkdir(parents=True)
                 abi: str = kernel_abi(metadata, fmt)
-                package.tools(root if fmt == "apk" else meta, fmt, abi)
+                payload.tools(root if fmt == "apk" else meta, fmt, abi)
                 if fmt != "apk":
                     driver_fixture(root, abi, fmt)
                 if fmt == "apk":
@@ -245,12 +255,12 @@ def tiny_packages(metadata: SourceManifest) -> RepositoryManifest:
                     # mkpkg runs as root. Hand the signer fresh user-owned copies, like collect().
                     unsigned: Path = Path(tmp) / "unsigned"
                     unsigned.mkdir()
-                    package.alpine(root, unsigned, metadata, arch)
+                    alpine.build(root, unsigned, metadata, arch)
                     for apk in unsigned.glob("*.apk"):
                         shutil.copyfile(apk, dest / apk.name)
                 elif fmt == "deb":
                     (root / "boot" / f"vmlinuz-{abi}").write_text(arch)
-                    package.debian(root, meta, dest, metadata, deb_arch)
+                    debian.build(root, meta, dest, metadata, deb_arch)
                 else:
                     for name in ("vmlinuz", "config", "System.map"):
                         (root / "boot" / f"{name}-{abi}").write_text(arch)
@@ -258,7 +268,7 @@ def tiny_packages(metadata: SourceManifest) -> RepositoryManifest:
                         directory: Path = root / "usr" / name
                         directory.mkdir(parents=True, exist_ok=True)
                         (directory / "fixture").touch()
-                    package.rpm(root, meta, dest, metadata, arch)
+                    rpm.build(root, meta, dest, metadata, arch)
             files: dict[str, str] = package_files(metadata, fmt, arch)
             builds.append(
                 {
@@ -281,7 +291,7 @@ class SigningIntegration(unittest.TestCase):
     # https://www.gnupg.org/documentation/manuals/gnupg/OpenPGP-Key-Management.html#index-quick_002dset_002dexpire
     # https://github.com/gpg/gnupg/blob/a17cd7e9089bb4b89cb0edc5731778c4d1906a0f/doc/DETAILS#L149-L153
     def test_offline_renewal_preserves_signers(self) -> None:
-        make: list[str] = ["sh", str(Path("ci/new-keys.sh").resolve())]
+        make: list[str] = ["sh", str(Path("ci/scripts/new-keys.sh").resolve())]
         with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
             # An exported search path must never redirect the generator or the
             # renewal input into a pre-existing directory of the same name.
@@ -329,65 +339,65 @@ class SigningIntegration(unittest.TestCase):
         self.enterContext(chdir(root))
         self.enterContext(patch.dict(os.environ, LC_ALL="C"))
         Path("work").mkdir()
-        repository.SITE.mkdir()
-        repository.ASSETS.mkdir()
+        artifacts.SITE.mkdir()
+        artifacts.ASSETS.mkdir()
         metadata: RepositoryManifest = tiny_packages(SOURCE)
         # Exercise the same complete source list as the real matrix. The archive content
         # and git export are tested separately in test_licenses.
         # https://github.com/torvalds/linux/blob/v7.4/LICENSES/preferred/GPL-2.0#L153-L189
-        sources: Path = repository.SITE / "source"
+        sources: Path = artifacts.SITE / "source"
         sources.mkdir()
         (sources / "index.html").write_text("Test sources")
-        for asset in repository.source_files(metadata):
+        for asset in site.source_files(metadata):
             asset.write_text(asset.name)
             shutil.copyfile(asset, sources / asset.name)
         with tempfile.TemporaryDirectory() as tmp:
             home: Path = Path(tmp)
             os.environ["GNUPGHOME"] = tmp
             try:
-                identity, ec, pq = repository.prepare_keys(home, None)
+                identity, ec, pq = keys.prepare_keys(home, None)
                 key: str = identity["fingerprint"]
-                repository.apt(key)
-                repository.rpm(home, key)
-                repository.apk(ec)
+                indexes.apt(key)
+                indexes.rpm(home, key)
+                indexes.apk(ec)
                 # The Pages artifact publishes the entire directory. No additional key
                 # material may be staged even when the release bundle would filter it out.
                 # https://github.com/actions/upload-pages-artifact#artifact-validation
-                extra: Path = repository.SITE / "keys/unexpected"
+                extra: Path = artifacts.SITE / "keys/unexpected"
                 extra.touch()
                 with self.assertRaisesRegex(ValueError, "Unexpected public key files"):
-                    repository.publish_files(metadata, identity, pq)
+                    site.publish_files(metadata, identity, pq)
                 extra.unlink()
-                certificate: Path = repository.SITE / "keys/archive.asc"
+                certificate: Path = artifacts.SITE / "keys/archive.asc"
                 exported: bytes = certificate.read_bytes()
                 certificate.write_bytes(exported + b"\n")
                 with self.assertRaisesRegex(ValueError, "Invalid public key file"):
-                    repository.publish_files(metadata, identity, pq)
+                    site.publish_files(metadata, identity, pq)
                 certificate.write_bytes(exported)
-                manifest: ReleaseManifest = repository.publish_files(metadata, identity, pq)
+                manifest: ReleaseManifest = site.publish_files(metadata, identity, pq)
                 self.assertGreater(manifest["gpg_expires"], time.time())
                 # Match the visible values to the actual exports and keep historical notes
                 # independent of the current signing environment and Pages deployment.
                 # https://manpages.debian.org/trixie/apt/apt-secure.8.en.html#REPOSITORY_CONFIGURATION
-                html: str = (repository.SITE / "index.html").read_text(encoding="utf-8")
+                html: str = (artifacts.SITE / "index.html").read_text(encoding="utf-8")
                 with patch.dict(os.environ, GPG_FINGERPRINT="different"):
-                    notes: str = release.release_notes(manifest)
+                    notes: str = release_notes(manifest)
                 for value in (key, key_fields(manifest)["gpg_expiry"]):
                     self.assertIn(value, html)
                     self.assertIn(value, notes)
                 for name in PUBLIC_KEYS:
-                    pin: str = digest(repository.SITE / "keys" / name)
+                    pin: str = digest(artifacts.SITE / "keys" / name)
                     self.assertIn(f'href="keys/{name}"', html)
                     self.assertIn(f"<code>{pin}</code>", html)
                     self.assertIn(f"| `{name}` | `{pin}` |", notes)
                 # Ensure Pages verification covers every published package and transitive index.
                 # https://manpages.debian.org/trixie/apt/apt-secure.8.en.html#SIGNED_REPOSITORIES
-                checks: dict[str, str] = pages.published_files(repository.ASSETS)
+                checks: dict[str, str] = pages.published_files(artifacts.ASSETS)
                 self.assertEqual(
                     checks,
                     {
-                        p.relative_to(repository.SITE).as_posix(): digest(p)
-                        for p in repository.SITE.rglob("*")
+                        p.relative_to(artifacts.SITE).as_posix(): digest(p)
+                        for p in artifacts.SITE.rglob("*")
                         if p.is_file()
                     },
                 )
@@ -415,23 +425,23 @@ class SigningIntegration(unittest.TestCase):
                     self.subTest(mismatch=mismatch),
                     tempfile.TemporaryDirectory() as fresh,
                     patch.dict(os.environ, env, GNUPGHOME=fresh),
-                    patch.object(repository, "SITE", Path(fresh) / "site"),
+                    patch.object(keys, "SITE", Path(fresh) / "site") as trial_site,
                 ):
-                    repository.SITE.mkdir()
+                    trial_site.mkdir()
                     try:
-                        secrets = repository.take_signing_keys(True)
+                        secrets = keys.take_signing_keys(True)
                         if mismatch is not None:
                             os.environ[mismatch] = "wrong"
                             with self.assertRaisesRegex(ValueError, "pinned identities"):
-                                repository.prepare_keys(Path(fresh), secrets)
+                                keys.prepare_keys(Path(fresh), secrets)
                         else:
-                            imported, _, _ = repository.prepare_keys(Path(fresh), secrets)
+                            imported, _, _ = keys.prepare_keys(Path(fresh), secrets)
                             self.assertEqual(imported, identity)
                     finally:
                         subprocess.run(["gpgconf", "--kill", "gpg-agent"])
 
         for arch in ARCHES:
-            repo: Path = repository.SITE / "rpm" / arch
+            repo: Path = artifacts.SITE / "rpm" / arch
             (primary,) = (repo / "repodata").glob("*-primary.xml.gz")
             packages: ET.Element = ET.fromstring(gzip.decompress(primary.read_bytes()))
             self.assertEqual(len(packages), 7)
@@ -456,9 +466,9 @@ class SigningIntegration(unittest.TestCase):
             name for build in manifest["builds"] for name in build["packages"].values()
         ]
         for filename in (*PAYLOADS, *VERIFICATION, "LICENSE", *native):
-            shutil.copyfile(repository.ASSETS / filename, publisher / filename)
+            shutil.copyfile(artifacts.ASSETS / filename, publisher / filename)
         self.assertEqual(pages.published_files(publisher), checks)
-        files: list[Path] = release.release_assets(publisher, downloads, manifest)
+        files: list[Path] = release_assets(publisher, downloads, manifest)
         self.assertEqual(len(files), 33)
         verify: list[str] = [
             "sh",
@@ -518,7 +528,7 @@ class SigningIntegration(unittest.TestCase):
                 assert stream is not None
                 self.assertEqual(hashlib.sha256(stream.read()).hexdigest(), expected[member.name])
         subprocess.run(["sh", "tests/repositories.sh"], check=True)
-        with chdir(repository.ASSETS):
+        with chdir(artifacts.ASSETS):
             cmd: list[str] = [
                 "sh",
                 "../setup/verify-release.sh",

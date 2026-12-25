@@ -1,22 +1,17 @@
-"""Build only the open compute modules against a fully linked native kernel."""
+"""Build the NVIDIA compute modules against the linked kernel."""
 
 import re
 import subprocess
 from pathlib import Path
 from typing import Final
 
-from ci.licenses import nvidia_notice
-from ci.models import NvidiaModules
-from ci.naming import NVIDIA_VERSION, PROJECT_NAME, build_user
-from ci.source import NVIDIA_COMMIT, NVIDIA_PATCH, nvidia_archive
+from ci.core.models import NvidiaModules
+from ci.core.naming import NVIDIA_VERSION, PROJECT_NAME, build_user
+from ci.kernel.modules import field
+from ci.upstream.archives import NVIDIA_COMMIT, NVIDIA_PATCH, nvidia_archive
+from ci.upstream.licenses import nvidia_notice
 
 MODULES: Final[tuple[str, ...]] = ("nvidia", "nvidia-uvm")
-
-
-# Read fields from the exact staged file to avoid resolving modules for the running host.
-# https://manpages.debian.org/trixie/kmod/modinfo.8.en.html#OPTIONS
-def field(module: Path, name: str) -> str:
-    return subprocess.check_output(["modinfo", "-F", name, module], text=True).strip()
 
 
 # NVIDIA requires a matching toolchain. Its GCC compatibility probe can disagree for Clang, so

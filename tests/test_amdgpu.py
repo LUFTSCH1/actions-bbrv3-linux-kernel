@@ -5,7 +5,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from ci import amdgpu
+from ci.core import artifacts
+from ci.kernel import amdgpu
 
 
 # Exercise the split with a small dependency graph. Module moves must preserve signed bytes and
@@ -18,7 +19,7 @@ class AmdgpuPackage(unittest.TestCase):
         self.root: Path = directory / "image"
         self.abi: str = "7.4.0-test"
         self.modules: Path = self.root / "lib/modules" / self.abi
-        self.drm: Path = self.modules / amdgpu.DRM
+        self.drm: Path = self.modules / artifacts.DRM
         self.driver: Path = self.drm / "amd/amdgpu/amdgpu.ko"
         self.driver.parent.mkdir(parents=True)
         self.driver.write_bytes(b"gpu")

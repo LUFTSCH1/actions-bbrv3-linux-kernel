@@ -36,4 +36,4 @@ esac
 # Hand off to the same version resolver used by the planner. The workflow passes its frozen
 # manifest.
 # https://docs.kernel.org/kbuild/llvm.html#the-llvm-argument
-exec python3 -m ci.llvm --install "$@"
+exec python3 -m ci.jobs.llvm --install "$@"

@@ -58,10 +58,10 @@ QEMU 直接加载内核和测试用 initramfs，在来宾里运行最小 OCI 容
 
 ### 生成密钥
 
-在配有 Git、GnuPG 2.4、OpenSSL 3.5 或更高版本的可信 Linux 主机上，从项目目录外调用 [密钥生成脚本](../ci/new-keys.sh)。使用一个全新的目录。
+在配有 Git、GnuPG 2.4、OpenSSL 3.5 或更高版本的可信 Linux 主机上，从项目目录外调用 [密钥生成脚本](../ci/scripts/new-keys.sh)。使用一个全新的目录。
 
 ```sh
-KEYGEN=/path/to/linux-kernel-bbrv3-server/ci/new-keys.sh
+KEYGEN=/path/to/linux-kernel-bbrv3-server/ci/scripts/new-keys.sh
 cd "$HOME" &&
 sh "$KEYGEN" kvmnet-signing &&
 cd ./kvmnet-signing
@@ -101,7 +101,7 @@ gh variable set MLDSA_PUBLIC_SHA256 --env signing --repo "$REPO" --body "$PQ_PIN
 
 每次正式发布时，[签名任务](../.github/workflows/release.yml)读取 `signing` 环境的三个变量，与实际签名密钥逐一核对。任一不符即停止。工作流从本次导出的 `archive.asc` 计算 SHA-256，从 OpenPGP 主密钥读取到期时间，无需另设变量。
 
-[软件源首页](https://luftsch1.github.io/linux-kernel-bbrv3-server/#signing-keys)列出当前公钥下载链接、文件摘要、完整指纹和到期时间。每版 [Release 正文](../ci/release.md)从该版签名清单读取相同字段，三份公钥随 `verification.tar` 一同发布。无需手工发布公钥或编辑页面。
+[软件源首页](https://luftsch1.github.io/linux-kernel-bbrv3-server/#signing-keys)列出当前公钥下载链接、文件摘要、完整指纹和到期时间。每版 [Release 正文](../ci/publish/templates/release.md)从该版签名清单读取相同字段，三份公钥随 `verification.tar` 一同发布。无需手工发布公钥或编辑页面。
 
 ### 首次发布与自动构建
 
@@ -122,7 +122,7 @@ gh variable set ENABLE_RELEASES --repo "$REPO" --body true
 
 ## Release 正文与软件源
 
-[Release 模板](../ci/release.md)按格式和架构列出离线包直链。每个架构提供 7 个 DEB、7 个 RPM 和 1 个 APK。两个架构共 30 个包，另附 3 个文件。启动日志仅保存在 Actions。
+[Release 模板](../ci/publish/templates/release.md)按格式和架构列出离线包直链。每个架构提供 7 个 DEB、7 个 RPM 和 1 个 APK。两个架构共 30 个包，另附 3 个文件。启动日志仅保存在 Actions。
 
 | 文件 | 用途 |
 | --- | --- |
@@ -132,11 +132,11 @@ gh variable set ENABLE_RELEASES --repo "$REPO" --body true
 
 [GitHub 自动生成的两份源码快照](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases#about-releases)只包含项目仓库。内核与驱动的对应源码见 `source.tar`。
 
-[渲染程序](../ci/release.py)将文档链接固定到本次构建的提交，通过 [`gh release create --notes-file -`](https://cli.github.com/manual/gh_release_create#options) 发布。试跑和正式发布使用同一模板。保留正文末尾的两条 HTML 注释，供到期提醒和构建去重使用。
+[渲染程序](../ci/publish/downloads.py)将文档链接固定到本次构建的提交，通过 [`gh release create --notes-file -`](https://cli.github.com/manual/gh_release_create#options) 发布。试跑和正式发布使用同一模板。保留正文末尾的两条 HTML 注释，供到期提醒和构建去重使用。
 
 部署前检查当前分支的最新提交是否仍与构建计划一致。部署和创建 Release 前分别读取最新正式版，拒绝较旧的 Linux 版本或未递增的修订号。`force=true` 也遵守这两条规则。若同名标签已存在，GitHub [会忽略指定的目标提交](https://docs.github.com/en/rest/releases/releases#create-a-release)。两个阶段都会核对该标签指向的提交，发现冲突即停止，保留原标签。
 
-[部署后检查](../ci/pages.py)通过 Pages 返回的 HTTPS 地址下载首页、对应源码及目录页、安装脚本、许可证、公钥、清单和签名、包管理索引及全部软件包。最多并发下载 4 个文件，总下载预算为 10 分钟。每个地址须直接返回 HTTP 200，文件摘要须与本轮发布一致。仅重试未通过的文件。全部通过后创建 Release。
+[部署后检查](../ci/jobs/pages.py)通过 Pages 返回的 HTTPS 地址下载首页、对应源码及目录页、安装脚本、许可证、公钥、清单和签名、包管理索引及全部软件包。最多并发下载 4 个文件，总下载预算为 10 分钟。每个地址须直接返回 HTTP 200，文件摘要须与本轮发布一致。仅重试未通过的文件。全部通过后创建 Release。
 
 Pages 部署成功后，站点已对外可见。若归档失败，先核查站点、草稿和标签。尚无更新版本时可[重跑失败的任务](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs#re-running-failed-jobs-in-a-workflow)。若部署前分支已更新，或运行提示计划过旧，请从最新提交新建运行。
 
@@ -151,7 +151,7 @@ Pages 只保留当前版本。客户端若看到旧索引中包路径返回 404�
 1. 把仓库变量 `ENABLE_RELEASES` 设为 `false`，等待正在发布的任务完成。取出最近一次完整备份，在仓库外执行下列命令。目标目录必须尚不存在。
 
    ```sh
-   KEYGEN=/path/to/linux-kernel-bbrv3-server/ci/new-keys.sh
+   KEYGEN=/path/to/linux-kernel-bbrv3-server/ci/scripts/new-keys.sh
    cd "$HOME" &&
    sh "$KEYGEN" --renew kvmnet-signing kvmnet-renewed
    ```
@@ -181,14 +181,14 @@ Pages 只保留当前版本。客户端若看到旧索引中包路径返回 404�
 
 - 试构建、手动发布和定时轮询[共用一个队列](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency#example-queueing-multiple-pending-runs)。一次执行一轮，最多另有 100 轮等待。新轮询不会替换排队中的手动任务。部署前仍核对默认分支头、标签与上一正式版，过期计划会停止。
 - 官方 Actions 跟踪维护者的[主版本标签](https://docs.github.com/en/actions/how-tos/create-and-publish-actions/release-and-maintain-actions)。同一主版本可随标签更新。标签可移动，[安全性与固定提交不同](https://docs.github.com/en/actions/reference/security/secure-use)。依赖主版本升级由 Dependabot 提议，签名凭据只传给正式签名步骤。
-- [检测程序](../ci/plan.py) 只跟踪 [kernel.org](https://www.kernel.org/releases.json) 的 `latest_stable.version`。新发布的正式版即使仍标为 `mainline` 也会入选。LTS 和 RC 的更新不会触发构建。字段缺失、版本无效、明细不符或版本回退时，停止本轮发布，等待下次轮询。源码版本 `7.4` 对应包版本 `7.4.0`。
+- [检测程序](../ci/upstream/planning.py) 只跟踪 [kernel.org](https://www.kernel.org/releases.json) 的 `latest_stable.version`。新发布的正式版即使仍标为 `mainline` 也会入选。LTS 和 RC 的更新不会触发构建。字段缺失、版本无效、明细不符或版本回退时，停止本轮发布，等待下次轮询。源码版本 `7.4` 对应包版本 `7.4.0`。
 - 跟踪 [Google 的 `v3`](https://github.com/google/bbr/blob/v3/README.md) 与最新的日期分支或标签。识别 `bbr-v3-YYYY-MM-DD-NN` 和 `bbrv3-YYYY-MM-DD` 两种命名，同日按序号排序。同名分支和标签指向不同提交时两者都参与检测。剥离附注标签后，先在已获取的历史中排除其他候选的祖先，再按提交时间选择。旧日期分支和实验分支不参与检测。
 - 受监测的 Google 引用、Linux 版本或构建配方变化会触发构建。配方覆盖 `LICENSE`、`ci/`、`config/`、`packaging/`、`patches/`、`setup/` 和发布工作流。版本附加递增秒级修订号，同一个 Linux 版本换补丁也会更新 ABI。`force=true` 可重新构建相同输入。
-- 试构建和正式发布仅在确定要编译内核时[解析 LLVM](../ci/llvm.py)。以 [LLVM 最新正式发布](https://github.com/llvm/llvm-project/releases/latest)为准，自动跟进新主版本，排除草稿和预发布版本。六个任务使用[同一个正式标签和工具链来源](#llvm-版本与构建中断)。LLVM 更新本身不触发构建。
+- 试构建和正式发布仅在确定要编译内核时[解析 LLVM](../ci/upstream/llvm.py)。以 [LLVM 最新正式发布](https://github.com/llvm/llvm-project/releases/latest)为准，自动跟进新主版本，排除草稿和预发布版本。六个任务使用[同一个正式标签和工具链来源](#llvm-版本与构建中断)。LLVM 更新本身不触发构建。
 - `plan` 在 `ubuntu-latest` 上记录本轮 Ubuntu 版本（`llvm.ubuntu`）。六个编译任务按同一版本使用 [GitHub 的原生镜像](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)，amd64 使用 `ubuntu-<版本>`，arm64 使用 `ubuntu-<版本>-arm`。这样即使 `latest` 正在分批切换，也能避免混用不同代的 Ubuntu 构建环境。
-- [准备源码](../ci/source.py) 按 [kernel.org 签名说明](https://www.kernel.org/signature.html) 验证解压后的 tar，校验签名者完整主密钥指纹。公钥依次从 WKD、[kernel.org 开发者公钥库](https://korg.docs.kernel.org/pgpkeys.html#importing-keys) 和 Ubuntu 公钥服务器查找。通过 HTTPS 获取 Google 仓库，按完整提交 ID 固定版本，并验证[补丁基线](#补丁基线)可从目标 Linux 标签追溯。Google 提交不强制验证 GPG 签名。
+- [准备源码](../ci/jobs/source.py) 按 [kernel.org 签名说明](https://www.kernel.org/signature.html) 验证解压后的 tar，校验签名者完整主密钥指纹。公钥依次从 WKD、[kernel.org 开发者公钥库](https://korg.docs.kernel.org/pgpkeys.html#importing-keys) 和 Ubuntu 公钥服务器查找。通过 HTTPS 获取 Google 仓库，按完整提交 ID 固定版本，并验证[补丁基线](#补丁基线)可从目标 Linux 标签追溯。Google 提交不强制验证 GPG 签名。
 - `source` 任务核对 Google 变更范围，在临时 Git 索引中统一 BBR 的注册名和构建目标，再与 Linux 稳定版做三方合并。合并结果必须改动 `tcp_bbr.c`。省略的文件必须与转换后的目标内容一致。最终差异保存在 `bbr.patch`，供全部构建任务共用。
-- [编译](../ci/build.py) 和 [打包](../ci/package.py) 无发布密钥。[download-artifact v8](https://github.com/actions/download-artifact/releases/tag/v8.0.0) 在传输摘要不符时终止任务。`manifest.json` 和六份构建记录中的 `source_sha256` 列出 Linux 压缩包、分离签名和 `bbr.patch` 的摘要。解包前和签名前分别重算。签名任务核对原始计划、Google 提交、签名者、构建矩阵和签名前的包摘要，再用 `kernel.config` 与启动日志复核[构建署名](kernel.md#构建署名与二进制清理)、[工具链与内存记录](kernel.md#编译器与内存)。只有部署任务持有 Pages 写权限，只有最后归档任务持有 Release 写权限。
+- [编译](../ci/kernel/build.py) 和 [打包](../ci/packaging/native.py) 无发布密钥。[download-artifact v8](https://github.com/actions/download-artifact/releases/tag/v8.0.0) 在传输摘要不符时终止任务。`manifest.json` 和六份构建记录中的 `source_sha256` 列出 Linux 压缩包、分离签名和 `bbr.patch` 的摘要。解包前和签名前分别重算。签名任务核对原始计划、Google 提交、签名者、构建矩阵和签名前的包摘要，再用 `kernel.config` 与启动日志复核[构建署名](kernel.md#构建署名与二进制清理)、[工具链与内存记录](kernel.md#编译器与内存)。只有部署任务持有 Pages 写权限，只有最后归档任务持有 Release 写权限。
 - Alpine 构建任务交付未签名的 APK。签名任务核对构建清单和包的 SHA-256 后，仅在 `apk adbsign` 首次签名时允许读取未签名输入。随后用仓库公钥验包，再生成签名索引。遇到 `UNTRUSTED signature` 时，按日志中的步骤区分签名、验包和索引错误。客户端必须保持验签。
 - 仅将本工作流创建的正式版本标为 latest。请保留正文中的构建标记。下一次调度会重新检查未归档的更新。
 
@@ -196,7 +196,7 @@ Pages 只保留当前版本。客户端若看到旧索引中包路径返回 404�
 
 DEB 和 RPM 每种架构各有七个包，分别为内核镜像、[AMD 计算模块](amdgpu.md)、[NVIDIA 计算模块](nvidia.md)、三者各自的跟踪包以及共享的 DRM 核心模块。两种架构共 28 个常规包，另有 2 个 APK。普通安装只拉取内核及其跟踪包。
 
-[命名规则](../ci/naming.py)对两个架构和三种格式统一生效。以下文件名使用示例版本和摘要。
+[命名规则](../ci/core/naming.py)对两个架构和三种格式统一生效。以下文件名使用示例版本和摘要。
 
 ```text
 linux-image-amd64-7.3.10-1797700000-luft-linux-bbrv3-server-a1b2c3d4e5f6.deb
@@ -204,7 +204,7 @@ linux-meta-x86_64-7.3.10-1797700000-luft-linux-bbrv3-server-a1b2c3d4e5f6.rpm
 linux-image-aarch64-7.3.10-1797700000-luft-linux-bbrv3-server-a1b2c3d4e5f6.apk
 ```
 
-- 末尾 12 位取自 Linux 版本、所跟踪的 Google 引用及其完整对象 ID 和构建配方摘要的 SHA-256。LLVM 版本单独记录，不参与更新判断和短摘要计算。仅修改 README 或 `docs/` 不触发重编。`ci/release.md` 属于构建配方。强制重编相同输入时，短摘要不变，数字修订号递增。
+- 末尾 12 位取自 Linux 版本、所跟踪的 Google 引用及其完整对象 ID 和构建配方摘要的 SHA-256。LLVM 版本单独记录，不参与更新判断和短摘要计算。仅修改 README 或 `docs/` 不触发重编。`ci/publish/templates/release.md` 属于构建配方。强制重编相同输入时，短摘要不变，数字修订号递增。
 - `manifest.json` 中的 `identity` 是上面的 64 位十六进制摘要，`commit` 是项目提交，`google_tip` 是实际使用的 Google 提交。Google 源码在独立 Git 对象库中处理。验证文件内容使用已签名的 `SHA256SUMS`。
 - Release 标签为 `v<内核版本>-<修订号>-luft-linux-bbrv3-server-<12 位摘要>`。DEB 和 RPM 的 `uname -r` 使用去掉 `v` 的值。Alpine 在其后追加 `-kvmnet`，[mkinitfs](https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L15-L25) 据此识别固定的启动文件名。
 - 软件源遵循各包管理器的文件命名规则。`builds[].packages` 记录从仓库相对路径到 Release 附件名的映射。两个架构的 APK 在软件源中分目录存放，归档时文件名附带架构。附件和对应的仓库包字节相同。
@@ -233,15 +233,15 @@ linux-image-aarch64-7.3.10-1797700000-luft-linux-bbrv3-server-a1b2c3d4e5f6.apk
 
 发布前核对[许可证与对应源码](licensing.md)。签名任务用 `git archive` 从计划指定的提交生成项目源码包。Pages 的 `source/` 与 Release 的 `source.tar` 提供相同的源码、补丁、最终配置和模块清单，均可按 `SHA256SUMS` 验证。源码占用站点空间，不随包安装。保留完整的 Release，避免旧版对应源码随 Pages 更新而失去下载入口。
 
-升级驱动或改变模块拆分时，根据源文件头和构建清单复核 [DEB 版权文件](https://www.debian.org/doc/debian-policy/ch-docs.html#copyright-information)、[RPM 分包许可](https://docs.fedoraproject.org/en-US/legal/license-field/) 和 [APK 许可表达式](https://github.com/alpinelinux/abuild/blob/master/APKBUILD.5.scd)。[通知收集脚本](../ci/licenses.py)保留上游注释，不能替代新增依赖的许可审查。
+升级驱动或改变模块拆分时，根据源文件头和构建清单复核 [DEB 版权文件](https://www.debian.org/doc/debian-policy/ch-docs.html#copyright-information)、[RPM 分包许可](https://docs.fedoraproject.org/en-US/legal/license-field/) 和 [APK 许可表达式](https://github.com/alpinelinux/abuild/blob/master/APKBUILD.5.scd)。[通知收集脚本](../ci/upstream/licenses.py)保留上游注释，不能替代新增依赖的许可审查。
 
 ## 补丁基线
 
 Google 可能从 Linux 网络开发分支的普通提交开始维护补丁。准备源码时，流水线只拉取目标 Linux 标签的近期提交历史，遍历包含已合并分支的提交图，再沿 Google 分支的第一父提交链向前检查最多 128 个提交，寻找最近的共同提交。找不到基线、遇到未经确认的合并或 Google 版本已全部进入上游时，停止发布。
 
-[2026 年 9 月的 Google 补丁](https://github.com/google/bbr/compare/c1c3d01e3a9038d3e8f497e773e1f7b5d6b8212a...674859761ded9f32690c7bdaf22ef585531452ed)单独提供 `TCP_CONG_BBR3`。[源码准备](../ci/source.py)使用 [Git 临时索引](https://git-scm.com/docs/git-update-index#_using_cacheinfo_or_info_only)生成两棵临时树。基线取已验签的 Linux `tcp_bbr.c`，目标取 Google 的完整 v3 实现，只改公开注册名。保留上游许可、版本和内部符号。Kconfig 沿用 `TCP_CONG_BBR`、`DEFAULT_BBR` 和 `DEFAULT_TCP_CONG="bbr"`，保留 v3 帮助文本。Kbuild 保留原生 `tcp_bbr.o` 和 Linux 的其他编译规则。原始提交与分支保持不变。
+[2026 年 9 月的 Google 补丁](https://github.com/google/bbr/compare/c1c3d01e3a9038d3e8f497e773e1f7b5d6b8212a...674859761ded9f32690c7bdaf22ef585531452ed)单独提供 `TCP_CONG_BBR3`。[源码准备](../ci/upstream/bbr.py)使用 [Git 临时索引](https://git-scm.com/docs/git-update-index#_using_cacheinfo_or_info_only)生成两棵临时树。基线取已验签的 Linux `tcp_bbr.c`，目标取 Google 的完整 v3 实现，只改公开注册名。保留上游许可、版本和内部符号。Kconfig 沿用 `TCP_CONG_BBR`、`DEFAULT_BBR` 和 `DEFAULT_TCP_CONG="bbr"`，保留 v3 帮助文本。Kbuild 保留原生 `tcp_bbr.o` 和 Linux 的其他编译规则。原始提交与分支保持不变。
 
-[三方合并规则](../ci/ports.py)处理以下相邻改动。
+[三方合并规则](../ci/upstream/ports.py)处理以下相邻改动。
 
 | 文件 | 保留的 Linux 改动 | 合入的 Google 改动 |
 | --- | --- | --- |
@@ -252,7 +252,7 @@ Google 可能从 Linux 网络开发分支的普通提交开始维护补丁。准
 
 ## Python 检查
 
-运行脚本使用 Python 3.11 及以上版本的标准库。[清单类型](../ci/models.py)描述任务间的 JSON 字段。新增字段时同步修改生成端、消费端和[测试样本](../tests/fixtures.py)。
+运行脚本使用 Python 3.11 及以上版本的标准库。[清单类型](../ci/core/models.py)描述任务间的 JSON 字段。新增字段时同步修改生成端、消费端和[测试样本](../tests/fixtures.py)。
 
 在项目根目录运行与 [Checks](../.github/workflows/check.yml) 相同的检查。开发工具由 pipx 隔离安装。
 
@@ -268,18 +268,18 @@ sh tests/check.sh
 
 ## 本地复现与冲突处理
 
-在与 `ubuntu-latest` 对应的干净 Ubuntu 原生 x86_64 或 aarch64 构建机上准备 Git、curl、GnuPG、Python 3.11+、sudo 和 Docker。每次编译使用独立的干净检出目录，避免复用生成树。[构建依赖脚本](../ci/install-build-tools.sh)从 Ubuntu 安装通用依赖，再按计划安装 LLVM。
+在与 `ubuntu-latest` 对应的干净 Ubuntu 原生 x86_64 或 aarch64 构建机上准备 Git、curl、GnuPG、Python 3.11+、sudo 和 Docker。每次编译使用独立的干净检出目录，避免复用生成树。[构建依赖脚本](../ci/scripts/install-build-tools.sh)从 Ubuntu 安装通用依赖，再按计划安装 LLVM。
 
 ```sh
 (
 set -eu
-python3 -m ci.plan
+python3 -m ci.jobs.plan
 arch=$(uname -m)
-sh ci/install-build-tools.sh "$arch" --manifest work/plan.json
+sh ci/scripts/install-build-tools.sh "$arch" --manifest work/plan.json
 sh tests/boot.sh --preflight "$arch"
 sh tests/check.sh
-python3 -m ci.source
-python3 -m ci.build deb
+python3 -m ci.jobs.source
+python3 -m ci.jobs.build deb
 )
 ```
 
@@ -296,8 +296,8 @@ APK 的 `.ko.gz` 在打包所用的 Alpine 容器环境中用 `kmod` 生成依�
 重放已发布版本时，跳过重新规划和生成补丁。
 
 1. 按[验签说明](signing.md#验证下载)核对 `verification.tar` 和 `source.tar`，检出清单中的项目提交。在 `llvm.ubuntu` 对应版本的 Ubuntu 上操作。
-2. 将 `verification.tar` 中的 `manifest.json` 和 `source.tar` 中的 `linux-<版本>.tar.xz`、`linux-<版本>.tar.sign`、`bbr.patch` 放在 `out/source/` 下。DEB 和 RPM 还需 `open-gpu-kernel-modules-<版本>.tar.gz`。[解包前检查](../ci/build.py)会核对 Linux 归档、分离签名和补丁的摘要。
-3. 用 `sh ci/install-build-tools.sh "$(uname -m)" --manifest out/source/manifest.json` 安装原版工具链，再执行预检和 `python3 -m ci.build deb` 等构建命令。若原版使用 APT，旧修订可能已被上游移除。本地默认[构建署名](kernel.md#构建署名与二进制清理)为 `local-build`，签名密钥由本轮构建生成。
+2. 将 `verification.tar` 中的 `manifest.json` 和 `source.tar` 中的 `linux-<版本>.tar.xz`、`linux-<版本>.tar.sign`、`bbr.patch` 放在 `out/source/` 下。DEB 和 RPM 还需 `open-gpu-kernel-modules-<版本>.tar.gz`。[解包前检查](../ci/kernel/build.py)会核对 Linux 归档、分离签名和补丁的摘要。
+3. 用 `sh ci/scripts/install-build-tools.sh "$(uname -m)" --manifest out/source/manifest.json` 安装原版工具链，再执行预检和 `python3 -m ci.jobs.build deb` 等构建命令。若原版使用 APT，旧修订可能已被上游移除。本地默认[构建署名](kernel.md#构建署名与二进制清理)为 `local-build`，签名密钥由本轮构建生成。
 
 ### LLVM 版本与构建中断
 
@@ -312,7 +312,7 @@ APK 的 `.ko.gz` 在打包所用的 Alpine 容器环境中用 `kmod` 生成依�
 
 [apt.llvm.org 按分支更新](https://blog.llvm.org/2017/03/some-news-about-aptllvmorg.html)。例如，`llvm-toolchain-resolute-23` 跟踪 LLVM 23 稳定分支。上游[递增补丁版本号](https://github.com/llvm/llvm-project/commit/e3402e4cd501672ff251ab6f628e225720c3b893)后，软件源就可能发布下一版本的快照。即使版本号相同，分支也可能已有正式标签之后的提交。
 
-在与计划任务相同的 Ubuntu 版本上运行 `python3 -m ci.llvm --latest`，查看本轮可能选用的版本、提交及归档摘要或 APT 修订。此命令不会安装工具。
+在与计划任务相同的 Ubuntu 版本上运行 `python3 -m ci.jobs.llvm --latest`，查看本轮可能选用的版本、提交及归档摘要或 APT 修订。此命令不会安装工具。
 
 | 现象 | 处理 |
 | --- | --- |
@@ -322,19 +322,19 @@ APK 的 `.ko.gz` 在打包所用的 Alpine 容器环境中用 `kmod` 生成依�
 
 ### AMD 驱动更新
 
-AMDGPU 和 KFD 来自同一份 Linux 源码，随内核更新。每个常规构建先用 QEMU 强制验签并加载 AMDGPU，再[分离 DRM 模块](../ci/amdgpu.py)，保留原路径。两种 GPU 驱动都精确依赖同一修订的 `linux-drm-<ABI>` 或 `kvmnet-drm-<ABI>`，其中只有 `drm.ko` 和许可文件。签名任务复查 `boot-amdgpu.log` 中的内核版本和检查结果。
+AMDGPU 和 KFD 来自同一份 Linux 源码，随内核更新。每个常规构建先用 QEMU 强制验签并加载 AMDGPU，再[分离 DRM 模块](../ci/kernel/amdgpu.py)，保留原路径。两种 GPU 驱动都精确依赖同一修订的 `linux-drm-<ABI>` 或 `kvmnet-drm-<ABI>`，其中只有 `drm.ko` 和许可文件。签名任务复查 `boot-amdgpu.log` 中的内核版本和检查结果。
 
 若出现跨包依赖错误，检查 `modules.dep` 和 NVIDIA 模块的 `modinfo -F depends`。普通服务器需要的依赖保留在基础包，两种 GPU 共用的依赖放入 DRM 包。改动后分别验证基础包、两种单独选装和同时选装。
 
 ### NVIDIA 驱动更新
 
-[驱动版本](../ci/naming.py)、[上游提交和源包 SHA-256](../ci/source.py)属于构建配方。更新时核对 [NVIDIA 官方发布](https://github.com/NVIDIA/open-gpu-kernel-modules/tags)、固件和用户态包的可用性，同步修改版本、提交、摘要和安装示例。源包只下载一次，编译和归档前分别核对摘要。GitHub 重新生成归档导致字节变化时，先对照固定提交的文件树再更新摘要。
+[驱动版本](../ci/core/naming.py)、[上游提交和源包 SHA-256](../ci/upstream/archives.py)属于构建配方。更新时核对 [NVIDIA 官方发布](https://github.com/NVIDIA/open-gpu-kernel-modules/tags)、固件和用户态包的可用性，同步修改版本、提交、摘要和安装示例。源包只下载一次，编译和归档前分别核对摘要。GitHub 重新生成归档导致字节变化时，先对照固定提交的文件树再更新摘要。
 
-[模块构建](../ci/nvidia.py)使用完整的 [Kbuild 导出符号表](https://docs.kernel.org/kbuild/modules.html)和同一套 LLVM。资源管理器单独编译，从本轮的 `sch_pie` 编译记录中提取 [x86](https://github.com/torvalds/linux/blob/v7.4/arch/x86/Makefile) 或 [arm64](https://github.com/torvalds/linux/blob/v7.4/arch/arm64/Makefile) 分支保护选项，并保留内核处理空指针检查和有符号溢出的选项。
+[模块构建](../ci/kernel/nvidia.py)使用完整的 [Kbuild 导出符号表](https://docs.kernel.org/kbuild/modules.html)和同一套 LLVM。资源管理器单独编译，从本轮的 `sch_pie` 编译记录中提取 [x86](https://github.com/torvalds/linux/blob/v7.4/arch/x86/Makefile) 或 [arm64](https://github.com/torvalds/linux/blob/v7.4/arch/arm64/Makefile) 分支保护选项，并保留内核处理空指针检查和有符号溢出的选项。
 
 [UVM 补丁](../patches/nvidia/uvm-620.85.02.patch)让显存块和点对点映射复用同一份页面记录。补丁随源包归档。升级驱动时检查上游是否已修复，再决定移除补丁和应用步骤，或针对新版本重新验证。不要跳过应用失败的补丁。
 
-安装阶段核对模块集合、版本、ABI、依赖，再用本轮内核证书[验证剥离后的模块签名](../ci/verify-modules.sh)。发布签名任务不执行驱动源码。四个常规构建中任一项不兼容都会停止发布。升级驱动前须给使用旧跟踪包的节点安排维护窗口。
+安装阶段核对模块集合、版本、ABI、依赖，再用本轮内核证书[验证剥离后的模块签名](../ci/scripts/verify-modules.sh)。发布签名任务不执行驱动源码。四个常规构建中任一项不兼容都会停止发布。升级驱动前须给使用旧跟踪包的节点安排维护窗口。
 
 ### BBR 移植冲突
 

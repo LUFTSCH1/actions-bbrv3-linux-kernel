@@ -10,10 +10,13 @@ from unittest.mock import patch
 
 from fixtures import SOURCE
 
-from ci import licenses, repository
-from ci.models import SourceManifest
-from ci.naming import ARCHES, FORMATS
-from ci.source import NVIDIA_PATCH, NVIDIA_SOURCE, git
+from ci.core import artifacts
+from ci.core.models import SourceManifest
+from ci.core.naming import ARCHES, FORMATS
+from ci.publish import site
+from ci.upstream import licenses
+from ci.upstream.archives import NVIDIA_PATCH, NVIDIA_SOURCE
+from ci.upstream.bbr import git
 
 
 # Verify the license text and notices against the actual split, including the separately packaged
@@ -85,8 +88,8 @@ class CorrespondingSource(unittest.TestCase):
             commit: str = git(project, "rev-parse", "HEAD").strip()
             plan: SourceManifest = {**SOURCE, "commit": commit}
             Path("untracked").write_text("local file")
-            repository.ASSETS.mkdir()
-            repository.SITE.mkdir()
+            artifacts.ASSETS.mkdir()
+            artifacts.SITE.mkdir()
             sources: list[str] = [
                 *plan["source_sha256"],
                 NVIDIA_SOURCE,
@@ -95,30 +98,30 @@ class CorrespondingSource(unittest.TestCase):
                 *(f"{fmt}-{arch}-modules.txt" for fmt in FORMATS for arch in ARCHES),
             ]
             for name in sources:
-                (repository.ASSETS / name).write_text(name)
+                (artifacts.ASSETS / name).write_text(name)
             with patch.dict(os.environ, GITHUB_SHA=commit):
                 with self.assertRaisesRegex(ValueError, "release plan"):
-                    repository.stage_sources(SOURCE)
-                repository.stage_sources(plan)
-            site: Path = repository.SITE / "source"
+                    site.stage_sources(SOURCE)
+                site.stage_sources(plan)
+            source_dir: Path = artifacts.SITE / "source"
             for name in [*sources, "project-source.tar.gz"]:
                 self.assertEqual(
-                    (site / name).read_bytes(), (repository.ASSETS / name).read_bytes()
+                    (source_dir / name).read_bytes(), (artifacts.ASSETS / name).read_bytes()
                 )
-                self.assertIn(f'href="{name}"', (site / "index.html").read_text())
-            with tarfile.open(site / "project-source.tar.gz") as archive:
+                self.assertIn(f'href="{name}"', (source_dir / "index.html").read_text())
+            with tarfile.open(source_dir / "project-source.tar.gz") as archive:
                 self.assertIn("project/LICENSE", archive.getnames())
                 self.assertNotIn("project/untracked", archive.getnames())
             # A truncated archive or an omitted patch must stop signing even if every
             # package and native index is present.
             # https://github.com/torvalds/linux/blob/v7.4/LICENSES/preferred/GPL-2.0#L153-L189
             self.assertEqual(
-                set(repository.source_checksums(plan)),
+                set(site.source_checksums(plan)),
                 {f"source/{name}" for name in [*sources, "project-source.tar.gz"]},
             )
-            (site / "bbr.patch").write_bytes(b"")
+            (source_dir / "bbr.patch").write_bytes(b"")
             with self.assertRaisesRegex(ValueError, "source/bbr.patch"):
-                repository.source_checksums(plan)
-            (site / "bbr.patch").unlink()
+                site.source_checksums(plan)
+            (source_dir / "bbr.patch").unlink()
             with self.assertRaises(FileNotFoundError):
-                repository.source_checksums(plan)
+                site.source_checksums(plan)

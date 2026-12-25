@@ -39,7 +39,7 @@ class Checkout(TypedDict):
     object_format: str
 
 
-# Optional keys can be absent in JSON. ci.llvm.validate enforces that exactly one provider is
+# Optional keys can be absent in JSON. ci.upstream.llvm.validate enforces that exactly one provider is
 # present.
 # https://docs.python.org/3.11/library/typing.html#typing.NotRequired
 class LLVM(TypedDict):

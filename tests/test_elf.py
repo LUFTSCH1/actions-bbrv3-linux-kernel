@@ -11,10 +11,11 @@ from unittest.mock import patch
 
 from fixtures import BBR3, LLVM_PIN, generated_config
 
-from ci import build, llvm
-from ci.models import Arch, PackageFormat, Toolchain
-from ci.naming import FORMATS
-from ci.validation import check_config
+from ci.core.models import Arch, PackageFormat, Toolchain
+from ci.core.naming import FORMATS
+from ci.kernel import build, modules
+from ci.kernel.validation import check_config
+from ci.upstream import llvm
 
 
 # Use the same file list for ELF inspection and detached signature verification. The base
@@ -25,20 +26,20 @@ class ElfTests(unittest.TestCase):
         tree: Path = Path(self.enterContext(tempfile.TemporaryDirectory()))
         tools: Path = tree / "tools"
         payload: Path = tree / "payload"
-        modules: list[Path] = [payload / f"{name}.ko" for name in ("veth", "amdgpu", "drm")]
+        files: list[Path] = [payload / f"{name}.ko" for name in ("veth", "amdgpu", "drm")]
         for fmt in FORMATS:
             with (
                 self.subTest(fmt=fmt),
-                patch("ci.build.check_modules", return_value=modules) as inspect,
-                patch("ci.build.subprocess.run") as verify,
+                patch("ci.kernel.modules.check_modules", return_value=files) as inspect,
+                patch("ci.kernel.modules.subprocess.run") as verify,
             ):
-                build.check_staged_modules(payload, tools, tree, fmt)
+                modules.check_staged_modules(payload, tools, tree, fmt)
                 inspect.assert_called_once_with(payload, tools, tree.parent, fmt)
                 if fmt == "apk":
                     verify.assert_not_called()
                 else:
                     verify.assert_called_once_with(
-                        ["sh", "ci/verify-modules.sh", tree, tree, *modules], check=True
+                        ["sh", "ci/scripts/verify-modules.sh", tree, tree, *files], check=True
                     )
 
     # With separate Kbuild output, use the source extractor and the output certificate. A
@@ -48,17 +49,18 @@ class ElfTests(unittest.TestCase):
     def test_external_signature_failure_stops_staging(self) -> None:
         tree: Path = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (tree / "source").symlink_to(tree.parent, target_is_directory=True)
-        modules: list[Path] = [tree / "nvidia.ko", tree / "nvidia-uvm.ko"]
+        files: list[Path] = [tree / "nvidia.ko", tree / "nvidia-uvm.ko"]
         with (
-            patch("ci.build.check_modules", return_value=modules),
+            patch("ci.kernel.modules.check_modules", return_value=files),
             patch(
-                "ci.build.subprocess.run", side_effect=subprocess.CalledProcessError(1, "sh")
+                "ci.kernel.modules.subprocess.run",
+                side_effect=subprocess.CalledProcessError(1, "sh"),
             ) as verify,
             self.assertRaises(subprocess.CalledProcessError),
         ):
-            build.check_staged_modules(tree / "nvidia", tree / "tools", tree, "rpm")
+            modules.check_staged_modules(tree / "nvidia", tree / "tools", tree, "rpm")
         verify.assert_called_once_with(
-            ["sh", "ci/verify-modules.sh", tree / "source", tree, *modules], check=True
+            ["sh", "ci/scripts/verify-modules.sh", tree / "source", tree, *files], check=True
         )
 
     # Measure selected ELF sections independently of DWARF growth. Native object tests require the
@@ -69,7 +71,7 @@ class ElfTests(unittest.TestCase):
             "vmlinux  :\nsection     size        addr\n.text  1048576 0\n"
             ".debug_info 9876543 10\n.BTF 512 20\n.data 256 30\n.bss 16 40\n"
         )
-        with patch("ci.build.subprocess.check_output", return_value=output):
+        with patch("ci.kernel.build.subprocess.check_output", return_value=output):
             self.assertEqual(
                 build.section_sizes(Path("kernel"), llvm.bin_dir(LLVM_PIN["version"])),
                 {".text": 1048576, ".BTF": 512, ".data": 256, ".bss": 16},
@@ -180,7 +182,7 @@ class ElfTests(unittest.TestCase):
             check=True,
         )
         with self.assertRaisesRegex(ValueError, "Unstripped"):
-            build.check_modules(tree, tools, tree, "deb")
+            modules.check_modules(tree, tools, tree, "deb")
         subprocess.run([tools / "llvm-strip", *build.MODULE_STRIP.split(), module], check=True)
         raw: bytes = module.read_bytes()
         self.assertRegex(raw, rb"file=(?:\./)?probe\.c\x00")
@@ -193,12 +195,12 @@ class ElfTests(unittest.TestCase):
         # https://github.com/torvalds/linux/blob/v7.4/scripts/Makefile.modinst#L145-L156
         if fmt == "apk":
             with self.assertRaisesRegex(ValueError, "Unexpected module format"):
-                build.check_modules(tree, tools, tree, fmt)
+                modules.check_modules(tree, tools, tree, fmt)
             module.unlink()
             module = tree / "probe.ko.gz"
             module.write_bytes(gzip.compress(raw))
         staged: bytes = module.read_bytes()
-        self.assertEqual(build.check_modules(tree, tools, tree, fmt), [module])
+        self.assertEqual(modules.check_modules(tree, tools, tree, fmt), [module])
         self.assertEqual(module.read_bytes(), staged)
         if fmt != "apk":
             # A mapped driver can still include an unmapped kernel header. Exercise the
@@ -206,10 +208,10 @@ class ElfTests(unittest.TestCase):
             # https://docs.kernel.org/kbuild/reproducible-builds.html#absolute-filenames
             module.write_bytes(raw + os.fsencode(tree / "include/linux/module.h"))
             with self.assertRaisesRegex(ValueError, "Build path"):
-                build.check_modules(tree, tools, tree, fmt)
+                modules.check_modules(tree, tools, tree, fmt)
             # A blind strip defaults to --strip-all, which breaks module loading.
             # https://llvm.org/docs/CommandGuide/llvm-strip.html#description
             module.write_bytes(raw)
             subprocess.run([tools / "llvm-strip", module], check=True)
             with self.assertRaisesRegex(ValueError, "Missing module"):
-                build.check_modules(tree, tools, tree, fmt)
+                modules.check_modules(tree, tools, tree, fmt)

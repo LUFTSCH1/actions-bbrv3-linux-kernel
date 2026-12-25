@@ -6,7 +6,7 @@ import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 
-from ci.transfer import CURL_HTTPS, download_input
+from ci.core.transfer import CURL_HTTPS, download_input
 
 
 # Parse machine-readable VALIDSIG only after gpg succeeds. The last OpenPGP field identifies the

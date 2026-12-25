@@ -1,12 +1,12 @@
 # 内核配置与验证
 
-每个架构分别构建 DEB、RPM 和 APK。[构建程序](../ci/build.py)在独立源码树中运行 `make alldefconfig`，通过 [`KCONFIG_ALLCONFIG`](https://docs.kernel.org/kbuild/kconfig.html#environment-variables) 传入合并后的配置。构建时忽略外层 Make 传入的选项、[外部输出目录](https://docs.kernel.org/kbuild/kbuild.html#kbuild-output)和自定义配置路径。
+每个架构分别构建 DEB、RPM 和 APK。[构建程序](../ci/kernel/build.py)在独立源码树中运行 `make alldefconfig`，通过 [`KCONFIG_ALLCONFIG`](https://docs.kernel.org/kbuild/kconfig.html#environment-variables) 传入合并后的配置。构建时忽略外层 Make 传入的选项、[外部输出目录](https://docs.kernel.org/kbuild/kbuild.html#kbuild-output)和自定义配置路径。
 
 合并后的配置和最终的 `.config` 各自只允许每个选项出现一次。构建和签名前都核对架构和显式配置，内置与模块严格区分。按 [Linux 合并脚本](https://github.com/torvalds/linux/blob/v7.4/scripts/kconfig/merge_config.sh#L317-L360)的规则，显式关闭的选项在最终配置中可写成 `# CONFIG_… is not set` 或省略。
 
 安装前请先看[内核模块与驱动取舍](drivers.md)，对照系统盘、网卡和应用依赖。下文说明各项配置的选择依据和验证方法。
 
-[通用配置](../config/guest.config) · [网络](../config/network.config) · [防火墙与负载均衡](../config/netfilter.config) · [x86_64](../config/x86_64.config) · [aarch64](../config/aarch64.config) · [常规配置](../config/host.config) · [小内存配置](../config/apk.config) · [配置检查](../ci/kconfig.py) · [构建与启动检查](../ci/validation.py)
+[通用配置](../config/guest.config) · [网络](../config/network.config) · [防火墙与负载均衡](../config/netfilter.config) · [x86_64](../config/x86_64.config) · [aarch64](../config/aarch64.config) · [常规配置](../config/host.config) · [小内存配置](../config/apk.config) · [配置检查](../ci/kernel/kconfig.py) · [构建与启动检查](../ci/kernel/validation.py)
 
 ## 裁剪依据
 
@@ -25,7 +25,7 @@ DEB 和 RPM 支持 [kdump](https://docs.kernel.org/admin-guide/kdump/kdump.html)
 
 ## 编译器与内存
 
-每次确定需要构建后，[解析器](../ci/llvm.py)选择 [LLVM 最新正式版](https://github.com/llvm/llvm-project/releases/latest)。六个任务使用同一版本的 [Clang、LLD 与 LLVM 工具](https://docs.kernel.org/kbuild/llvm.html)，[统一锁定源码提交和双架构归档摘要或 APT 修订](release.md#llvm-版本与构建中断)。LLVM 单独更新不会触发内核构建。
+每次确定需要构建后，[解析器](../ci/upstream/llvm.py)选择 [LLVM 最新正式版](https://github.com/llvm/llvm-project/releases/latest)。六个任务使用同一版本的 [Clang、LLD 与 LLVM 工具](https://docs.kernel.org/kbuild/llvm.html)，[统一锁定源码提交和双架构归档摘要或 APT 修订](release.md#llvm-版本与构建中断)。LLVM 单独更新不会触发内核构建。
 
 CPU 指令集基线不随构建机变化。ARM64 采用 4 KiB 页。内核保留 BTF 供 CO-RE 探针使用。
 
@@ -48,7 +48,7 @@ CPU 指令集基线不随构建机变化。ARM64 采用 4 KiB 页。内核保留
 | arm64 DEB、RPM | 保留全局 `-O2` |
 | 两种架构的 APK | 将上述路径以及收包、GRO、TCP、fq、kTLS、WireGuard、AES-GCM 和 ChaCha20-Poly1305 的部分 C 文件从 `-Os` 提到 `-O2` |
 
-[优化列表](../ci/validation.py)仅覆盖 C 文件。[构建程序](../ci/build.py)在临时树中追加 [Kbuild 逐文件选项](https://docs.kernel.org/kbuild/makefiles.html#compilation-flags)，保留原有汇编、架构选项和安全缓解措施，复核 `.cmd` 记录的编译命令。BBR 文件由本次补丁确定。上游移走可选目标时，构建日志会提示跳过该项，其余代码仍按全局设置编译。单独重放 `bbr.patch` 不含这些优化。
+[优化列表](../ci/kernel/validation.py)仅覆盖 C 文件。[构建程序](../ci/kernel/build.py)在临时树中追加 [Kbuild 逐文件选项](https://docs.kernel.org/kbuild/makefiles.html#compilation-flags)，保留原有汇编、架构选项和安全缓解措施，复核 `.cmd` 记录的编译命令。BBR 文件由本次补丁确定。上游移走可选目标时，构建日志会提示跳过该项，其余代码仍按全局设置编译。单独重放 `bbr.patch` 不含这些优化。
 
 - 保持通用 CPU 基线。[QEMU CPU 模型](https://www.qemu.org/docs/master/system/i386/cpu.html)可能隐藏宿主指令。x86 允许 AES-NI，arm64 允许 AES 和 PMULL。内核依实际特性选择实现，保留无加密扩展时的通用路径。`/proc/crypto` 显示注册的驱动，不能证明某个进程用了该驱动。
 - [kTLS](https://docs.kernel.org/networking/tls.html) 需要应用在握手后主动启用。若要让网卡处理记录，还须支持对应的[设备卸载](https://docs.kernel.org/networking/tls-offload.html)。用户态 TLS、代理和 QUIC 使用各自的密码库，内核优化不会自动加速它们。WireGuard 使用 ChaCha20-Poly1305。

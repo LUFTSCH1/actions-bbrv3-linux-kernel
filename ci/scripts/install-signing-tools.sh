@@ -19,9 +19,9 @@ sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
 algorithms=$(openssl list -signature-algorithms)
 printf '%s\n' "$algorithms" | grep -w ML-DSA-65
 rpm --version
-# Preload the exact image used by ci.repository before any signing secrets are available.
+# Preload the exact image used by ci.jobs.sign before any signing secrets are available.
 # A client branch change must never select a different signer.
 # https://docs.python.org/3.11/using/cmdline.html#cmdoption-c
 # https://docs.docker.com/reference/cli/docker/image/pull/#pull-an-image-from-docker-hub
-writer=$(python3 -c 'from ci.package import ALPINE; print(ALPINE)')
+writer=$(python3 -c 'from ci.core.artifacts import ALPINE; print(ALPINE)')
 docker pull "$writer"

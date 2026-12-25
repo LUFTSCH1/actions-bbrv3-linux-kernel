@@ -13,7 +13,8 @@ from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
-from ci import metadata, transfer
+from ci.core import http as metadata
+from ci.core import transfer
 
 # Model the response and the clock locally. The retry suite must not sleep or contact upstream
 # endpoints.
@@ -55,7 +56,7 @@ class StreamedInputs(unittest.TestCase):
                         raise subprocess.CalledProcessError(28, args)
                     return subprocess.CompletedProcess(args, 0, stdout=code)
 
-                with patch("ci.transfer.subprocess.run", side_effect=curl):
+                with patch("ci.core.transfer.subprocess.run", side_effect=curl):
                     if code == b"200" and data:
                         transfer.download_input(URL, target)
                         self.assertEqual(target.read_bytes(), data)
@@ -84,7 +85,7 @@ def response_error(code: int, after: str | None = None) -> HTTPError:
 class MetadataReads(unittest.TestCase):
     def test_short_retry_after_and_interrupted_download(self) -> None:
         busy: HTTPError = response_error(429, "5")
-        with patch("ci.metadata.urlopen") as fetch, patch("ci.metadata.time.sleep") as sleep:
+        with patch("ci.core.http.urlopen") as fetch, patch("ci.core.http.time.sleep") as sleep:
             fetch.side_effect = [busy, IncompleteRead(b"partial"), io.BytesIO(b'{"ok":true}')]
             self.assertEqual(metadata.read_json(URL, Authorization="test"), {"ok": True})
             self.assertTrue(busy.closed)
@@ -98,7 +99,7 @@ class MetadataReads(unittest.TestCase):
     # asctime. The examples and grammar are in RFC 9110 section 5.6.7.
     # https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.7
     def test_http_date_and_decimal_cooldowns(self) -> None:
-        with patch("ci.metadata.time.time", return_value=784111772):
+        with patch("ci.core.http.time.time", return_value=784111772):
             for value in (
                 "Sun, 06 Nov 1994 08:49:37 GMT",
                 "Sunday, 06-Nov-94 08:49:37 GMT",
@@ -119,7 +120,7 @@ class MetadataReads(unittest.TestCase):
     # One second later the same two-digit year must be read in the preceding century.
     # https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.7
     def test_obsolete_date_uses_rolling_century(self) -> None:
-        with patch("ci.metadata.time.time", return_value=1793954972):
+        with patch("ci.core.http.time.time", return_value=1793954972):
             for value in ("Sunday, 06-Nov-72 08:49:32 GMT", "Friday, 06-Nov-76 08:49:32 GMT"):
                 with self.subTest(value=value):
                     error = response_error(503, value)
@@ -138,8 +139,8 @@ class MetadataReads(unittest.TestCase):
         for error in (URLError(TimeoutError()), ConnectionResetError(), response_error(503)):
             with (
                 self.subTest(error=error),
-                patch("ci.metadata.urlopen", side_effect=error) as fetch,
-                patch("ci.metadata.time.sleep") as sleep,
+                patch("ci.core.http.urlopen", side_effect=error) as fetch,
+                patch("ci.core.http.time.sleep") as sleep,
             ):
                 with self.assertRaises(type(error)):
                     metadata.fetch(URL)
@@ -165,8 +166,8 @@ class MetadataReads(unittest.TestCase):
                 self.addCleanup(error.close)
             with (
                 self.subTest(error=error),
-                patch("ci.metadata.urlopen", side_effect=error) as fetch,
-                patch("ci.metadata.time.sleep") as sleep,
+                patch("ci.core.http.urlopen", side_effect=error) as fetch,
+                patch("ci.core.http.time.sleep") as sleep,
             ):
                 with self.assertRaises(URLError):
                     metadata.fetch(URL)

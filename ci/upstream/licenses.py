@@ -6,9 +6,10 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Final
 
-from ci.models import PackageFormat
-from ci.naming import homepage, package_names
-from ci.source import NVIDIA_COMMIT
+from ci.core.artifacts import ROOT
+from ci.core.models import PackageFormat
+from ci.core.naming import homepage, package_names
+from ci.upstream.archives import NVIDIA_COMMIT
 
 # Scope MIT to project work. Keep Linux's own licence text and syscall exception together with
 # upstream notices.
@@ -16,7 +17,7 @@ from ci.source import NVIDIA_COMMIT
 # https://docs.kernel.org/process/license-rules.html#kernel-licensing
 # https://docs.kernel.org/process/license-rules.html#exceptions
 
-PROJECT: Final[Path] = Path(__file__).resolve().parents[1] / "LICENSE"
+PROJECT: Final[Path] = ROOT / "LICENSE"
 LINUX_FILES: Final[tuple[str, ...]] = (
     "LICENSES/preferred/GPL-2.0",
     "LICENSES/exceptions/Linux-syscall-note",

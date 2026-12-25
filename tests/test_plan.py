@@ -6,12 +6,19 @@ from typing import Final
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
-from ci.kernel_org import load_key, valid_signer
-from ci.llvm import SIGNERS as LLVM_SIGNERS
-from ci.models import PackageFormat, Plan
-from ci.naming import kernel_abi, package_version, release_id
-from ci.plan import PreviousRelease, google_refs, last_release, plan, stable, version_key
-from ci.source import SIGNERS
+from ci.core.models import PackageFormat, Plan
+from ci.core.naming import kernel_abi, package_version, release_id
+from ci.upstream.archives import SIGNERS
+from ci.upstream.kernel_org import load_key, valid_signer
+from ci.upstream.llvm import SIGNERS as LLVM_SIGNERS
+from ci.upstream.planning import (
+    PreviousRelease,
+    google_refs,
+    last_release,
+    plan,
+    stable,
+    version_key,
+)
 
 # Use fixed-length object IDs for simulated references so no test depends on the local repository
 # format.
@@ -190,7 +197,7 @@ class Planning(unittest.TestCase):
     # reset the monotonic version check.
     # https://docs.github.com/en/rest/releases/releases#get-the-latest-release
     @patch.dict(os.environ, GH_TOKEN="test")
-    @patch("ci.plan.read_json")
+    @patch("ci.upstream.planning.read_json")
     def test_release_marker_round_trip(self, read_json: Mock) -> None:
         build: Plan = plan("7.3.10", {"v3": SHA}, "recipe", None, 100)
         read_json.return_value = {
@@ -203,7 +210,7 @@ class Planning(unittest.TestCase):
             last_release("owner/repo")
 
     @patch.dict(os.environ, GH_TOKEN="test")
-    @patch("ci.plan.read_json")
+    @patch("ci.upstream.planning.read_json")
     def test_only_a_missing_release_allows_bootstrap(self, read_json: Mock) -> None:
         for status in (401, 403, 404, 429, 500):
             with self.subTest(status=status):
@@ -223,7 +230,7 @@ class Planning(unittest.TestCase):
     # The filename uses a long key ID, all checks and HKPS requests use the full fingerprint.
     # https://korg.docs.kernel.org/pgpkeys.html#importing-keys
     # https://www.gnupg.org/documentation/manuals/gnupg/Specify-a-User-ID.html
-    @patch("ci.kernel_org.subprocess.run")
+    @patch("ci.upstream.kernel_org.subprocess.run")
     def test_kernel_key_lookup_checks_each_source(self, run: Mock) -> None:
         key: str = next(iter(SIGNERS))
         name: str = f"{key[-16:]}.asc"

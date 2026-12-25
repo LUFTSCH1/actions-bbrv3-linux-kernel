@@ -8,9 +8,9 @@ from unittest.mock import patch
 
 from fixtures import BBR3, LLVM_PIN, SOURCE, generated_config
 
-from ci import build
-from ci.naming import FORMATS, kernel_abi
-from ci.validation import check_config
+from ci.core.naming import FORMATS, kernel_abi
+from ci.kernel import build
+from ci.kernel.validation import check_config
 
 
 # Simulate calling the native build from a different make project. The child owns its output
@@ -32,9 +32,9 @@ class NativeBuildTests(unittest.TestCase):
         }
         with (
             patch.dict(os.environ, unrelated, TMPDIR="kept"),
-            patch("ci.build.llvm.build_tools", return_value=Path("/opt/llvm/bin")),
-            patch("ci.build.os.sched_getaffinity", return_value={0, 4}),
-            patch("ci.build.subprocess.run") as run,
+            patch("ci.kernel.build.llvm.build_tools", return_value=Path("/opt/llvm/bin")),
+            patch("ci.kernel.build.os.sched_getaffinity", return_value={0, 4}),
+            patch("ci.kernel.build.subprocess.run") as run,
         ):
             for arch in build.ARCH:
                 for fmt in FORMATS:
@@ -76,10 +76,10 @@ class NativeBuildTests(unittest.TestCase):
                     flags = tools["network_cflags"]
                     with (
                         patch.object(kernel, "make") as make,
-                        patch("ci.build.tune_network"),
-                        patch("ci.build.check_network_commands") as commands,
+                        patch("ci.kernel.build.tune_network"),
+                        patch("ci.kernel.build.check_network_commands") as commands,
                         patch(
-                            "ci.build.network_text_sizes",
+                            "ci.kernel.build.network_text_sizes",
                             side_effect=[dict.fromkeys(flags, 2), dict.fromkeys(flags, 3)],
                         ),
                     ):
@@ -117,8 +117,8 @@ class NativeBuildTests(unittest.TestCase):
                     release.write_text("wrong")
                     with (
                         patch.object(kernel, "make") as make,
-                        patch("ci.build.check_staged_modules") as verify,
-                        patch("ci.build.index_modules") as index,
+                        patch("ci.kernel.build.check_staged_modules") as verify,
+                        patch("ci.kernel.build.index_modules") as index,
                     ):
                         with self.assertRaisesRegex(ValueError, "kernel ABI"):
                             kernel.stage(root)

@@ -10,10 +10,11 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Final
 
-from ci.downloads import SITE_FILES
-from ci.models import ReleaseManifest
-from ci.source import digest
-from ci.transfer import CURL_HTTPS
+from ci.core.artifacts import ASSETS, digest
+from ci.core.models import ReleaseManifest
+from ci.core.transfer import CURL_HTTPS
+from ci.jobs import job_parser
+from ci.publish.downloads import SITE_FILES
 
 
 # Match setup/install.sh's HTTPS base syntax. Do not publish an installation URL with a query,
@@ -125,4 +126,5 @@ def verify(base: str, files: dict[str, str]) -> None:
 
 
 if __name__ == "__main__":
-    verify(base_url(), published_files(Path("assets")))
+    job_parser(__doc__).parse_args()
+    verify(base_url(), published_files(ASSETS))

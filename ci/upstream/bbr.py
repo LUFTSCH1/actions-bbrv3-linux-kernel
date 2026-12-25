@@ -1,7 +1,5 @@
-"""Verify kernel.org's tarball, then transplant Google's TCP changes once."""
+"""Transplant the selected Google changes onto the verified Linux tree."""
 
-import hashlib
-import json
 import os
 import re
 import subprocess
@@ -11,37 +9,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Final
 
-from ci.kernel_org import signed_tar
-from ci.models import BBR, BuildPlan, SourceManifest
-from ci.naming import NVIDIA_VERSION
-from ci.plan import GOOGLE, version_key
-from ci.ports import bbr_config, bbr_makefile, bbr_source, resolve_overlap
-from ci.transfer import download_input
+from ci.core.models import BBR
+from ci.upstream.planning import GOOGLE, version_key
+from ci.upstream.ports import bbr_config, bbr_makefile, bbr_source, resolve_overlap
 
-# Pin kernel.org release principals by primary fingerprint. The mailbox selects a WKD lookup. It
-# does not authorize a new signer.
-# https://www.kernel.org/category/signatures.html#important-fingerprints
-# https://www.kernel.org/category/signatures.html#using-the-web-key-directory
-SIGNERS: Final[dict[str, str]] = {
-    "ABAF11C65A2970B130ABE3C479BE3E4300411886": "torvalds",
-    "647F28654894E3BD457199BE38DBBDC86092693E": "gregkh",
-    "E27E5D8A3403A2EF66873BBCDEA66FF797772CDC": "sashal",
-}
 # Bound the Google history to 128 commits as a review budget. Exhaustion must stop the port.
 # https://git-scm.com/docs/git-log.html#_commit_limiting
 HISTORY_DEPTH: Final[int] = 128
-# Pin the source commit and compressed archive digest. GitHub can regenerate archives, so review
-# changed bytes even for the same tree.
-# https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/README.md#L16-L22
-# https://docs.github.com/en/repositories/working-with-files/using-files/downloading-source-code-archives#stability-of-source-code-archives
-# Keep the compute driver in the reviewed recipe. Its firmware and user space
-# must match the complete driver version, including the patch component.
-NVIDIA_COMMIT: Final[str] = "f6913565e860631c94879f463d0f3e0a7e7da9e2"
-NVIDIA_SHA256: Final[str] = "9080b037628855914531017babc5e66d04ce77cf32383fd11ce20de7c53daecb"
-NVIDIA_SOURCE: Final[str] = f"open-gpu-kernel-modules-{NVIDIA_VERSION}.tar.gz"
-NVIDIA_PATCH: Final[Path] = (
-    Path(__file__).resolve().parents[1] / "patches/nvidia" / f"uvm-{NVIDIA_VERSION}.patch"
-)
+
+
 # Google adds a second implementation. Map it to the existing Linux build target before computing
 # any patch.
 # https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/Makefile#L45-L50
@@ -59,45 +35,6 @@ ALLOWED: Final[re.Pattern[str]] = re.compile(
 )
 
 
-# Stream large inputs and bind the exact compressed bytes. All runners compare these digests
-# before extracting files.
-# https://docs.python.org/3.11/library/hashlib.html#hashlib.file_digest
-def digest(path: Path) -> str:
-    with path.open("rb") as handle:
-        return hashlib.file_digest(handle, "sha256").hexdigest()
-
-
-# Check the exact reviewed NVIDIA archive digest again at each consumption point. A filename alone
-# cannot attest to its contents.
-# https://docs.github.com/en/repositories/working-with-files/using-files/downloading-source-code-archives#stability-of-source-code-archives
-# https://docs.python.org/3.11/library/hashlib.html#hashlib.file_digest
-def nvidia_archive(directory: Path) -> Path:
-    archive: Path = directory / NVIDIA_SOURCE
-    if digest(archive) != NVIDIA_SHA256:
-        raise ValueError("NVIDIA source differs from the pinned archive")
-    return archive
-
-
-# Use the upstream archive spelling even for an x.y release. The normalized x.y.0 is only for
-# package versions.
-# https://www.kernel.org/category/releases.html#releases-faq
-def linux_archive(directory: Path, manifest: SourceManifest) -> Path:
-    version_key(manifest["linux"])
-    return directory / f"linux-{manifest['linux']}.tar.xz"
-
-
-# Keep the same tar, detached signature and effective diff together across all six artifact
-# downloads.
-# https://github.com/actions/upload-artifact/blob/cf430e030ddbb5b0abf93d22962f4752f3646cd9/README.md#L80-L100
-# https://docs.python.org/3.11/library/hashlib.html#hashlib.file_digest
-def source_hashes(archive: Path) -> dict[str, str]:
-    """Bind the verified tarball and effective port to the full build matrix."""
-    return {
-        path.name: digest(path)
-        for path in (archive, archive.with_suffix(".sign"), archive.with_name("bbr.patch"))
-    }
-
-
 # Run Git without a shell. Decode metadata only, since a patch can carry arbitrary bytes.
 # https://docs.python.org/3.11/library/subprocess.html#subprocess.check_output
 def git_bytes(root: Path | str, *args: str) -> bytes:
@@ -109,17 +46,6 @@ def git_bytes(root: Path | str, *args: str) -> bytes:
 # https://docs.python.org/3.11/library/subprocess.html#subprocess.check_output
 def git(root: Path | str, *args: str) -> str:
     return git_bytes(root, *args).decode("utf-8")
-
-
-# Fetch from the matching kernel.org major directory and require a valid signature over the
-# uncompressed tar.
-# https://www.kernel.org/category/signatures.html#using-gnupg-to-verify-kernel-signatures
-def download(plan: BuildPlan, dest: Path) -> tuple[Path, str]:
-    major, _, _ = version_key(plan["linux"])
-    name: str = f"linux-{plan['linux']}.tar"
-    base: str = f"https://cdn.kernel.org/pub/linux/kernel/v{major}.x"
-    signer: str = signed_tar(base, name, dest, SIGNERS)
-    return dest / (name + ".xz"), signer
 
 
 # Use the mainline history for a final x.y and the stable history for x.y.z tags. Only the signed
@@ -363,49 +289,3 @@ def algorithm(root: Path) -> BBR:
     if bbr_source(code) != code:
         raise ValueError("Expected the native BBR v3 registration")
     return {"file": source.name, "name": "bbr"}
-
-
-# Build the common source bundle once. Reject an unexpected NVIDIA archive before touching the
-# source checkout.
-# https://docs.github.com/en/repositories/working-with-files/using-files/downloading-source-code-archives#stability-of-source-code-archives
-# https://curl.se/docs/manpage.html#--proto
-def main() -> None:
-    plan: BuildPlan = json.loads(Path("work/plan.json").read_text())
-    target: Path = Path("out/source")
-    target.mkdir(parents=True, exist_ok=True)
-    archive, signer = download(plan, target)
-    download_input(
-        f"https://codeload.github.com/NVIDIA/open-gpu-kernel-modules/tar.gz/{NVIDIA_COMMIT}",
-        target / NVIDIA_SOURCE,
-    )
-    nvidia_archive(target)
-    tree: Path = Path("work/linux")
-    tree.mkdir()
-    subprocess.run(["tar", "-xJf", archive, "--strip-components=1", "-C", tree], check=True)
-    tip: str = resolve_google(tree, plan["google"])
-    print("Selected Google BBR tip:", tip, flush=True)
-    base: str = verified_base(tree, tip, plan["linux"])
-    # Scope manual ports by Linux series and the exact Google tip. Record original commit IDs plus
-    # the digest of what the builders actually apply.
-    # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idoutputs
-    # https://docs.python.org/3.11/library/hashlib.html#hashlib.file_digest
-    series: str = ".".join(plan["version"].split(".")[:2])
-    port: Path = Path("patches") / series / f"{tip}.patch"
-    diff: Path = target / "bbr.patch"
-    bbr: BBR = transplant(tree, base, tip, diff, port)
-    manifest: SourceManifest = {
-        **plan,
-        "linux_signer": signer,
-        "google_base": base,
-        "google_tip": tip,
-        "bbr": bbr,
-        "source_sha256": source_hashes(archive),
-        "port": str(port) if port.is_file() else None,
-    }
-    data: str = json.dumps(manifest, indent=2)
-    (target / "manifest.json").write_text(data + "\n", encoding="utf-8")
-    print(data)
-
-
-if __name__ == "__main__":
-    main()

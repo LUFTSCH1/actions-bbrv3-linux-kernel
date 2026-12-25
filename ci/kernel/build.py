@@ -1,8 +1,5 @@
-"""Native build, configuration contract and QEMU boot gate."""
+"""Configure and build one native kernel and stage its boot files."""
 
-import argparse
-import gzip
-import json
 import os
 import re
 import shutil
@@ -12,32 +9,23 @@ from email.utils import formatdate
 from pathlib import Path
 from typing import Final
 
-from ci import amdgpu, llvm, nvidia
-from ci.kconfig import config_inputs, config_values
-from ci.licenses import kernel_notices
-from ci.models import (
+from ci.core.models import (
     BBR,
-    AmdgpuModules,
     Arch,
-    BuildResult,
     NetworkSizes,
     NvidiaModules,
     PackageFormat,
     SourceManifest,
     Toolchain,
 )
-from ci.naming import FORMATS, PROJECT_NAME, build_user, kernel_abi, native_arch, package_files
-from ci.package import ALPINE, package
-from ci.source import algorithm, digest, linux_archive, source_hashes
-from ci.validation import (
-    BOOT_RAM_MIB,
-    KERNEL_SECTIONS,
-    boot_samples,
-    check_build_result,
-    check_config,
-    network_cflags,
-    network_text_delta,
-)
+from ci.core.naming import PROJECT_NAME, build_user, kernel_abi
+from ci.kernel import nvidia
+from ci.kernel.kconfig import config_inputs, config_values
+from ci.kernel.modules import check_staged_modules, index_modules
+from ci.kernel.validation import KERNEL_SECTIONS, check_config, network_cflags, network_text_delta
+from ci.upstream import llvm
+from ci.upstream.archives import linux_archive, source_hashes
+from ci.upstream.bbr import algorithm
 
 # Use the bootable x86 bzImage and uncompressed arm64 Image. The latter must be loadable without a
 # decompressor in firmware. Both image rules already invoke objcopy -S and remove .comment.
@@ -64,66 +52,6 @@ ARCH: Final[dict[Arch, tuple[str, str]]] = {
 # https://gabi.xinuos.com/elf/03-sheader.html#special-sections
 # https://llvm.org/docs/Extensions.html#sht-llvm-addrsig-section-address-significance-table
 MODULE_STRIP: Final[str] = "--strip-debug --remove-section=.comment --remove-section=.llvm_addrsig"
-
-
-# The inventory and packaging gate must agree on the suffix Kbuild installs. Alpine enables
-# automatic gzip compression. The signed server profiles ship plain ELF modules.
-# https://github.com/torvalds/linux/blob/v7.4/kernel/module/Kconfig#L340-L390
-MODULE_SUFFIX: Final[dict[PackageFormat, str]] = {"apk": ".ko.gz", "deb": ".ko", "rpm": ".ko"}
-
-
-# Use section headers to distinguish metadata from string literals in code. Read Alpine's
-# gzip payload in memory and never rewrite a signed module. Check the actual staged modules,
-# including the shared DRM and both compute drivers, before splitting or packaging them.
-# https://github.com/torvalds/linux/blob/v7.4/scripts/Makefile.modinst#L145-L156
-# https://docs.python.org/3.11/library/gzip.html#gzip.decompress
-# https://llvm.org/docs/CommandGuide/llvm-readelf.html#options
-def check_modules(directory: Path, tools: Path, work: Path, fmt: PackageFormat) -> list[Path]:
-    files: list[Path] = sorted(directory.rglob("*.ko*"))
-    if not files:
-        raise ValueError(f"No installed modules in {directory}")
-    prefix: bytes = os.fsencode(work.resolve()) + b"/"
-    for path in files:
-        if not path.name.endswith(MODULE_SUFFIX[fmt]):
-            raise ValueError(f"Unexpected module format: {path}")
-        data: bytes = path.read_bytes()
-        if fmt == "apk":
-            data = gzip.decompress(data)
-        if prefix in data:
-            raise ValueError(f"Build path in {path}")
-        headers: bytes = subprocess.check_output(
-            [tools / "llvm-readelf", "--wide", "--sections", "-"], input=data
-        )
-        # Linux requires a symbol table. Our modules also carry metadata and a build ID.
-        # Relocation names vary with the target section, so test resolution on real objects
-        # instead of requiring a .rela.text section in data-only modules.
-        # https://github.com/torvalds/linux/blob/v7.4/kernel/module/main.c#L2094-L2118
-        # https://github.com/torvalds/linux/blob/v7.4/kernel/module/main.c#L2195-L2215
-        # https://github.com/torvalds/linux/blob/v7.4/Makefile#L1229-L1231
-        # https://github.com/torvalds/linux/blob/v7.4/kernel/module/main.c#L1633-L1653
-        names: set[str] = set(re.findall(r"^ *\[ *\d+\] +(\.\S+)", headers.decode(), re.M))
-        missing: set[str] = {".symtab", ".modinfo", ".note.gnu.build-id"} - names
-        if missing:
-            raise ValueError(f"Missing module sections in {path}: {sorted(missing)}")
-        extra: set[str] = {name for name in names if name.startswith((".debug", ".zdebug"))}
-        extra.update(names & {".comment", ".llvm_addrsig"})
-        if extra:
-            raise ValueError(f"Unstripped sections in {path}: {sorted(extra)}")
-    return files
-
-
-# Verify the same installed objects we inspected, before a split can hide a missing signature.
-# CONFIG_MODULE_SIG_ALL asks Kbuild to sign at install time. A trailer alone does not prove the
-# signature is valid, and external sign-file failures can be nonfatal. APK deliberately ships
-# unsigned gzip modules. Separate output trees keep the extractor in source and the key in certs.
-# https://docs.kernel.org/admin-guide/module-signing.html#signed-modules-and-stripping
-# https://github.com/torvalds/linux/blob/v7.4/scripts/Makefile.modinst#L99-L110
-# https://docs.kernel.org/kbuild/kbuild.html#kbuild-output
-def check_staged_modules(directory: Path, tools: Path, tree: Path, fmt: PackageFormat) -> None:
-    files: list[Path] = check_modules(directory, tools, tree.parent, fmt)
-    if fmt != "apk":
-        source: Path = tree / "source" if (tree / "source").is_symlink() else tree
-        subprocess.run(["sh", "ci/verify-modules.sh", source, tree, *files], check=True)
 
 
 # Require exactly one native object mapping before asking Kconfig to build BBR in. A stale second
@@ -236,42 +164,6 @@ def network_text_sizes(tree: Path, tools: Path, flags: Iterable[str]) -> dict[st
         if sizes[source] <= 0:
             raise ValueError(f"No native text in {obj}")
     return sizes
-
-
-# Index the staged tree against its System.map and explicit ABI. The running build host may have a
-# different kernel.
-# https://manpages.debian.org/trixie/kmod/depmod.8.en.html#OPTIONS
-# https://docs.kernel.org/kbuild/kbuild.html#install-mod-path
-def index_modules(root: Path, symbols: Path, abi: str, fmt: PackageFormat) -> None:
-    if fmt != "apk":
-        subprocess.run(["depmod", "-b", root, "-F", symbols, abi], check=True)
-        return
-
-    # The runner may lack zlib support. Index the gzip modules with Alpine's own kmod and
-    # resolve a real dependency chain in show-only mode without loading host modules.
-    # https://github.com/torvalds/linux/blob/v7.4/kernel/module/Kconfig#L346-L398
-    # https://manpages.debian.org/trixie/kmod/modprobe.8.en.html#OPTIONS
-    modules: Path = root / "lib/modules" / abi
-    subprocess.run(
-        [
-            "docker",
-            "run",
-            "--rm",
-            "-v",
-            f"{modules.resolve()}:/lib/modules/{abi}",
-            "-v",
-            f"{symbols.resolve()}:/System.map:ro",
-            ALPINE,
-            "sh",
-            "-ec",
-            "apk add --no-cache kmod\n"
-            '/sbin/depmod -a -F /System.map "$1"\n'
-            '/sbin/modprobe -S "$1" --show-depends sch_fq_pie',
-            "index-modules",
-            abi,
-        ],
-        check=True,
-    )
 
 
 # This job builds in one fresh source tree. Other make invocations can export O=, M= or a
@@ -489,119 +381,3 @@ def elf_sections(binary: Path, tools: Path) -> dict[str, int]:
 def section_sizes(tree: Path, tools: Path) -> dict[str, int]:
     sections: dict[str, int] = elf_sections(tree / "vmlinux", tools)
     return {k: v for k, v in sections.items() if k in KERNEL_SECTIONS}
-
-
-# Kbuild lists the built-in modules separately. Inventory loadable files after the package
-# split so compressed names, out-of-tree modules and the shared DRM owner match the payloads.
-# https://docs.kernel.org/kbuild/kbuild.html#modules-builtin
-# https://docs.kernel.org/kbuild/modules.html#module-installation
-def module_inventory(root: Path, abi: str, fmt: PackageFormat) -> str:
-    relative: Path = Path("lib/modules" if fmt == "apk" else "usr/lib/modules") / abi
-    base: Path = root / relative
-    groups: dict[str, list[str]] = {"builtin": (base / "modules.builtin").read_text().splitlines()}
-    owners: dict[str, Path] = {"image": base}
-    if fmt != "apk":
-        for name in ("drm", "amdgpu", "nvidia"):
-            owners[name] = root.parent / name / relative
-    for name, directory in owners.items():
-        groups[name] = [
-            p.relative_to(directory).as_posix()
-            for p in directory.rglob(f"*{MODULE_SUFFIX[fmt]}")
-            if p.is_file()
-        ]
-    if not all(groups.values()):
-        raise ValueError("Empty kernel module inventory group")
-    return "".join(f"{role}\t{path}\n" for role, paths in groups.items() for path in sorted(paths))
-
-
-# Use the runner's architecture and the frozen manifest. Do not rediscover or mix upstream sources
-# in a matrix worker.
-# https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idstrategymatrix
-# https://docs.kernel.org/kbuild/llvm.html#the-llvm-argument
-def main() -> None:
-    parser: argparse.ArgumentParser = argparse.ArgumentParser()
-    parser.add_argument("format", choices=FORMATS)
-    fmt: PackageFormat = parser.parse_args().format
-    arch: Arch = native_arch()
-    src: Path = Path("out/source")
-    plan: SourceManifest = json.loads((src / "manifest.json").read_text())
-    tree: Path = Path("work/linux-build")
-    root: Path = Path("work/root")
-    dest: Path = Path("out") / f"{fmt}-{arch}"
-    dest.mkdir(parents=True)
-    unpack(src, tree, plan)
-    try:
-        image, toolchain, comparison, driver = build(src, tree, root, plan, arch, fmt)
-    finally:
-        if (tree / ".config").is_file():
-            shutil.copyfile(tree / ".config", dest / "kernel.config")
-    abi: str = kernel_abi(plan, fmt)
-    # Require evidence for the same fixed guest memory budget we report before packaging.
-    # https://www.qemu.org/docs/master/system/invocation.html#hxtool-0
-    ram: int = BOOT_RAM_MIB[fmt]
-    subprocess.run(
-        [
-            "sh",
-            "tests/boot.sh",
-            image,
-            arch,
-            str(ram),
-            abi,
-            plan["bbr"]["name"],
-            dest / "boot.log",
-            root,
-            fmt,
-        ],
-        check=True,
-    )
-    samples: dict[str, dict[str, int]] = boot_samples(dest, arch, fmt, abi, plan["bbr"]["name"])
-    # Test the in-tree GPU first, then split out the optional modules and regenerate indexes for
-    # the lean base. No base dependency may point into the detached tree.
-    # https://manpages.debian.org/trixie/kmod/depmod.8.en.html#OPTIONS
-    # https://docs.kernel.org/kbuild/kbuild.html#modules-order
-    amd: AmdgpuModules | None = None
-    if fmt != "apk":
-        amd = amdgpu.split(root, abi)
-        # Validate the base index after splitting. RPM regenerates it at install.
-        index_modules(root, tree / "System.map", abi, fmt)
-    kernel_notices(tree, root, fmt, abi)
-    # Check the full filename set and hash the unsigned bytes. The signing job recomputes these
-    # measurements before importing keys.
-    # https://docs.python.org/3.11/library/hashlib.html#hashlib.file_digest
-    # https://github.com/actions/upload-artifact/blob/cf430e030ddbb5b0abf93d22962f4752f3646cd9/README.md#L253-L273
-    size: int = sum(p.stat().st_size for p in root.rglob("*") if p.is_file())
-    package(root, dest, plan, arch, fmt)
-    (dest / "modules.txt").write_text(module_inventory(root, abi, fmt))
-    files: dict[str, str] = package_files(plan, fmt, arch)
-    if set(files) != {p.name for p in dest.glob(f"*.{fmt}")}:
-        raise ValueError(f"Unexpected {fmt} filenames, expected {list(files)}")
-    result: BuildResult = {
-        "identity": plan["identity"],
-        "abi": abi,
-        "format": fmt,
-        "arch": arch,
-        "source_sha256": plan["source_sha256"],
-        "unsigned_sha256": {name: digest(dest / name) for name in files},
-        "modules_sha256": digest(dest / "modules.txt"),
-        "toolchain": toolchain,
-        "boot_memory_kib": samples["max"],
-        "sections_bytes": section_sizes(tree, llvm.build_tools(plan["llvm"])),
-        "ram_mib": ram,
-        "payload_bytes": size,
-        "image_bytes": image.stat().st_size,
-    }
-    if comparison:
-        result["network_text_bytes"] = comparison
-    if driver:
-        result["nvidia"] = driver
-    if amd:
-        result["amdgpu"] = amd
-    if "qemu64" in samples:
-        result["qemu64_memory_kib"] = samples["qemu64"]
-    check_build_result(result)
-    (dest / "result.json").write_text(json.dumps(result, indent=2) + "\n")
-    print(result)
-
-
-if __name__ == "__main__":
-    main()

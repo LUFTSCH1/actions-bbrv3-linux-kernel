@@ -12,12 +12,13 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
 
-from ci import release
-from ci.downloads import PAYLOADS, PUBLIC_KEYS, SIGNATURES, VERIFICATION, upload_paths
-from ci.models import Checkout, Plan
-from ci.naming import ARCHES, FORMATS, package_files
-from ci.plan import PreviousRelease, checkout, google_refs, last_release, plan, recipe
-from ci.source import digest, git, resolve_google
+from ci.core.artifacts import digest
+from ci.core.models import Checkout, Plan
+from ci.core.naming import ARCHES, FORMATS, package_files
+from ci.jobs import release
+from ci.publish.downloads import PAYLOADS, PUBLIC_KEYS, SIGNATURES, VERIFICATION, upload_paths
+from ci.upstream.bbr import git, resolve_google
+from ci.upstream.planning import PreviousRelease, checkout, google_refs, last_release, plan, recipe
 
 
 # Choose each test repository's storage format explicitly so global Git defaults cannot hide a
@@ -70,7 +71,7 @@ class GitFormats(unittest.TestCase):
                     work: Path = project / fmt
                     work.mkdir()
                     with (
-                        patch("ci.source.GOOGLE", str(bundle)),
+                        patch("ci.upstream.bbr.GOOGLE", str(bundle)),
                         patch.dict(os.environ, GIT_DEFAULT_HASH="sha256"),
                     ):
                         self.assertEqual(resolve_google(work, refs), tip)
@@ -94,7 +95,7 @@ class GitFormats(unittest.TestCase):
                     self.assertEqual(recipe(), previous)
                 for name in (
                     "LICENSE",
-                    "ci/build.py",
+                    "ci/kernel/build.py",
                     "config/network.config",
                     "packaging/apk/daily",
                     "patches/7.4/fix.patch",
@@ -138,7 +139,7 @@ class GitFormats(unittest.TestCase):
             self.assertEqual(refs["v3"], parent)
             work: Path = Path(tmp) / "checkout"
             work.mkdir()
-            with patch("ci.source.GOOGLE", str(bundle)):
+            with patch("ci.upstream.bbr.GOOGLE", str(bundle)):
                 self.assertEqual(resolve_google(work, refs), child)
 
     # A rerun keeps the event SHA. Simulate both a later push and two builds of one
@@ -156,8 +157,8 @@ class GitFormats(unittest.TestCase):
                 EXPECTED_PLAN=json.dumps({**inputs, "commit": commit}),
                 GH_TOKEN="test",
             ),
-            patch("ci.release.last_release", return_value=None) as latest,
-            patch("ci.release.read_json", return_value={"object": {"sha": commit}}) as read,
+            patch("ci.jobs.release.last_release", return_value=None) as latest,
+            patch("ci.jobs.release.read_json", return_value={"object": {"sha": commit}}) as read,
         ):
             # A pre-existing tag can silently override --target. Check it on both
             # sides of deployment and distinguish missing refs from API failures.
@@ -258,10 +259,10 @@ class GitFormats(unittest.TestCase):
             tempfile.TemporaryDirectory() as tmp,
             chdir(tmp),
             patch.dict(os.environ, GITHUB_REPOSITORY="owner/repo", GH_TOKEN="test"),
-            patch("ci.release.read_json") as read,
-            patch("ci.release.checkout", return_value=project),
-            patch("ci.release.last_release", return_value=None) as latest,
-            patch("ci.release.subprocess.run") as run,
+            patch("ci.jobs.release.read_json") as read,
+            patch("ci.jobs.release.checkout", return_value=project),
+            patch("ci.jobs.release.last_release", return_value=None) as latest,
+            patch("ci.jobs.release.subprocess.run") as run,
         ):
             path: Path = Path("assets/manifest.json")
             path.parent.mkdir()
@@ -359,11 +360,11 @@ class GitFormats(unittest.TestCase):
             )
             self.assertNotIn("boot.log", body)
             with (
-                patch("ci.plan.read_json", return_value=data),
+                patch("ci.upstream.planning.read_json", return_value=data),
                 patch.dict(os.environ, GH_TOKEN="test"),
             ):
                 with (
-                    patch("ci.plan.time.time", return_value=1893456000),
+                    patch("ci.upstream.planning.time.time", return_value=1893456000),
                     patch("builtins.print") as warn,
                 ):
                     previous: PreviousRelease | None = last_release("owner/repo")

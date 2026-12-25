@@ -1,12 +1,10 @@
 """Split the signed, in-tree DRM modules from the regular server image."""
 
 from pathlib import Path
-from typing import Final
 
-from ci.models import AmdgpuModules
-from ci.nvidia import field
-
-DRM: Final[Path] = Path("kernel/drivers/gpu/drm")
+from ci.core.artifacts import DRM
+from ci.core.models import AmdgpuModules
+from ci.kernel.modules import field
 
 
 # Inspect depmod output before splitting. Reject new dependencies that would make the base package

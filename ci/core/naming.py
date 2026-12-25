@@ -5,7 +5,7 @@ import platform
 import re
 from typing import Final
 
-from ci.models import Arch, PackageFormat, Plan
+from ci.core.models import Arch, PackageFormat, Plan
 
 # Keep the archive origin stable across forks. APT requires confirmation of Release identity
 # changes. Only the package homepage follows the checkout that produced the build.
