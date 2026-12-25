@@ -1,21 +1,71 @@
-"""Only transient read failures should delay build planning."""
+"""Exercise upstream metadata retries and streamed release inputs without a network."""
 
 import io
 import ssl
+import subprocess
+import tempfile
 import unittest
 from email.message import Message
 from http.client import IncompleteRead
+from pathlib import Path
 from typing import Final
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
-from ci import metadata
+from ci import metadata, transfer
 
 # Model the response and the clock locally. The retry suite must not sleep or contact upstream
 # endpoints.
 # https://docs.python.org/3.11/library/unittest.mock.html#unittest.mock.patch
 URL: Final[str] = "https://example.invalid/releases/latest"
+
+
+# Exercise curl exit status and HTTP status separately. A failed or empty request must leave
+# a pre-existing destination untouched and remove any staging file.
+# https://curl.se/docs/manpage.html#--write-out
+# https://docs.python.org/3.11/library/subprocess.html#subprocess.run
+class StreamedInputs(unittest.TestCase):
+    def test_download_replaces_only_on_complete_response(self) -> None:
+        for code, data in (
+            (b"200", b"release"),
+            (b"200", b""),
+            (b"206", b"part"),
+            (b"204", None),
+            (b"", b"part"),
+        ):
+            with self.subTest(code=code, data=data), tempfile.TemporaryDirectory() as tmp:
+                target = Path(tmp) / "linux.tar.xz"
+                target.write_bytes(b"old")
+
+                def curl(
+                    args: list[str | Path], check: bool, stdout: int
+                ) -> subprocess.CompletedProcess[bytes]:
+                    self.assertTrue(check)
+                    self.assertEqual(stdout, subprocess.PIPE)
+                    self.assertEqual(args[:2], ["curl", "--disable"])
+                    self.assertEqual(args[args.index("--proto") + 1], "=https")
+                    self.assertEqual(args[-1], URL)
+                    for flag in ("--connect-timeout", "--speed-time", "--retry-max-time"):
+                        self.assertGreater(int(str(args[args.index(flag) + 1])), 0)
+                    stage = Path(args[args.index("--output") + 1])
+                    if data is not None:
+                        stage.write_bytes(data)
+                    if not code:
+                        raise subprocess.CalledProcessError(28, args)
+                    return subprocess.CompletedProcess(args, 0, stdout=code)
+
+                with patch("ci.transfer.subprocess.run", side_effect=curl):
+                    if code == b"200" and data:
+                        transfer.download_input(URL, target)
+                        self.assertEqual(target.read_bytes(), data)
+                    else:
+                        with self.assertRaises(
+                            ValueError if code else subprocess.CalledProcessError
+                        ):
+                            transfer.download_input(URL, target)
+                        self.assertEqual(target.read_bytes(), b"old")
+                self.assertEqual(list(Path(tmp).iterdir()), [target])
 
 
 # Preserve the header as text so zero padding and obsolete HTTP dates reach the parser intact.

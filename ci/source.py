@@ -16,6 +16,7 @@ from ci.models import BBR, BuildPlan, SourceManifest
 from ci.naming import NVIDIA_VERSION
 from ci.plan import GOOGLE, version_key
 from ci.ports import bbr_config, bbr_makefile, bbr_source, resolve_overlap
+from ci.transfer import download_input
 
 # Pin kernel.org release principals by primary fingerprint. The mailbox selects a WKD lookup. It
 # does not authorize a new signer.
@@ -373,19 +374,9 @@ def main() -> None:
     target: Path = Path("out/source")
     target.mkdir(parents=True, exist_ok=True)
     archive, signer = download(plan, target)
-    subprocess.run(
-        [
-            "curl",
-            "-fsSL",
-            "--proto",
-            "=https",
-            "--retry",
-            "4",
-            "-o",
-            target / NVIDIA_SOURCE,
-            f"https://codeload.github.com/NVIDIA/open-gpu-kernel-modules/tar.gz/{NVIDIA_COMMIT}",
-        ],
-        check=True,
+    download_input(
+        f"https://codeload.github.com/NVIDIA/open-gpu-kernel-modules/tar.gz/{NVIDIA_COMMIT}",
+        target / NVIDIA_SOURCE,
     )
     nvidia_archive(target)
     tree: Path = Path("work/linux")

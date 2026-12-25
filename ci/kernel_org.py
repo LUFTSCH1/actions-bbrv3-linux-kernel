@@ -6,6 +6,8 @@ import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 
+from ci.transfer import CURL_HTTPS, download_input
+
 
 # Parse machine-readable VALIDSIG only after gpg succeeds. The last OpenPGP field identifies the
 # primary key even when a signing subkey was used.
@@ -42,10 +44,8 @@ def load_key(gpg: list[str], home: Path, fingerprint: str, owner: str) -> bool:
     url: str = f"https://git.kernel.org/pub/scm/docs/kernel/pgpkeys.git/plain/keys/{name}"
     path: str = str(home / name)
     download: list[str] = [
-        "curl",
-        "-fsSL",
-        "--proto",
-        "=https",
+        *CURL_HTTPS,
+        "--location",
         "--max-time",
         "20",
         "-o",
@@ -68,20 +68,7 @@ def signed_tar(
     # https://curl.se/docs/manpage.html#--proto
     for suffix in (".xz", ".sign"):
         url: str = f"{base}/{name}{suffix}"
-        subprocess.run(
-            [
-                "curl",
-                "-fsSL",
-                "--proto",
-                "=https",
-                "--retry",
-                "4",
-                "-o",
-                dest / (name + suffix),
-                url,
-            ],
-            check=True,
-        )
+        download_input(url, dest / (name + suffix))
     archive: Path = dest / (name + ".xz")
     signature: Path = dest / (name + ".sign")
     # The optional checksum binds the compressed LLVM download to the plan. The maintainer

@@ -171,7 +171,7 @@ class Toolchain(unittest.TestCase):
     def test_mismatched_archive_stops_before_unpacking(self) -> None:
         with (
             tempfile.TemporaryDirectory() as tmp,
-            patch("ci.kernel_org.subprocess.run"),
+            patch("ci.kernel_org.download_input"),
             patch("ci.kernel_org.subprocess.Popen") as unpack,
         ):
             (Path(tmp) / "llvm.tar.xz").write_bytes(b"different archive")
@@ -185,7 +185,7 @@ class Toolchain(unittest.TestCase):
     def test_no_pinned_key_stops_before_decompression(self) -> None:
         with (
             tempfile.TemporaryDirectory() as tmp,
-            patch("ci.kernel_org.subprocess.run"),
+            patch("ci.kernel_org.download_input"),
             patch("ci.kernel_org.load_key", return_value=False),
             patch("ci.kernel_org.subprocess.Popen") as unpack,
         ):

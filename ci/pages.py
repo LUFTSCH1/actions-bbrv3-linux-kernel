@@ -13,6 +13,7 @@ from typing import Final
 from ci.downloads import SITE_FILES
 from ci.models import ReleaseManifest
 from ci.source import digest
+from ci.transfer import CURL_HTTPS
 
 
 # Match setup/install.sh's HTTPS base syntax. Do not publish an installation URL with a query,
@@ -74,13 +75,7 @@ def matches_download(url: str, pin: str, deadline: float) -> bool:
         target = Path(tmp) / "download"
         result = subprocess.run(
             [
-                "curl",
-                "--disable",
-                "--proto",
-                "=https",
-                "--fail",
-                "--silent",
-                "--show-error",
+                *CURL_HTTPS,
                 "--connect-timeout",
                 "10",
                 "--max-time",
