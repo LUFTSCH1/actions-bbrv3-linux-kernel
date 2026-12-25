@@ -8,7 +8,7 @@ from email.utils import formatdate
 from pathlib import Path
 
 from ci.models import Plan
-from ci.naming import PACKAGE, homepage, package_version
+from ci.naming import PACKAGE, build_user, homepage, package_version
 
 
 # Emit one binary package per call. The project owner and release serial supply stable contact and
@@ -18,8 +18,7 @@ from ci.naming import PACKAGE, homepage, package_version
 def binary_control(
     root: Path, plan: Plan, arch: str, name: str, depends: str, synopsis: str
 ) -> Path:
-    owner: str = os.environ.get("GITHUB_REPOSITORY_OWNER", "local-build")
-    maintainer: str = f"{PACKAGE} <{owner}@users.noreply.github.com>"
+    maintainer: str = f"{PACKAGE} <{build_user()}@users.noreply.github.com>"
     version: str = package_version(plan, "deb")
     # Debian changelog entries require a numeric zone. Compress the installed packaging changelog
     # with level nine and omit the gzip clock.

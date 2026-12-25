@@ -17,6 +17,7 @@ from ci.naming import (
     NVIDIA_PACKAGE,
     NVIDIA_VERSION,
     PACKAGE,
+    PROJECT_NAME,
     homepage,
     kernel_abi,
     package_version,
@@ -319,10 +320,19 @@ def rpm(root: Path, meta: Path, dest: Path, plan: Plan, arch: Arch) -> None:
             arch,
             "--define",
             "_rpmformat 4",
+            # RPM otherwise records gethostname() and wall time. Match the logical Kbuild host
+            # and release epoch for every subpackage, including direct rpmbuild test runs.
+            # https://github.com/rpm-software-management/rpm/blob/rpm-6.1.0-release/docs/man/rpmbuild-config.5.scd#L147-L161
+            # https://github.com/rpm-software-management/rpm/blob/rpm-4.20.1-release/build/build.c#L38-L70
+            "--define",
+            f"_buildhost {PROJECT_NAME}",
+            "--define",
+            "use_source_date_epoch_as_buildtime 1",
             "--define",
             f"_topdir {top}",
             spec,
         ],
+        env=dict(os.environ, SOURCE_DATE_EPOCH=str(plan["serial"])),
         check=True,
     )
     for path in (top / "RPMS").glob("*/*.rpm"):

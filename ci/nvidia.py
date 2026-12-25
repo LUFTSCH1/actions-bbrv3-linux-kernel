@@ -1,13 +1,14 @@
 """Build only the open compute modules against a fully linked native kernel."""
 
 import os
+import re
 import subprocess
 from pathlib import Path
 from typing import Final
 
 from ci.licenses import nvidia_notice
 from ci.models import NvidiaModules
-from ci.naming import NVIDIA_VERSION
+from ci.naming import NVIDIA_VERSION, PROJECT_NAME, build_user
 from ci.source import NVIDIA_COMMIT, NVIDIA_PATCH, nvidia_archive
 
 MODULES: Final[tuple[str, ...]] = ("nvidia", "nvidia-uvm")
@@ -100,6 +101,14 @@ def verify(directory: Path, reference: Path, abi: str) -> None:
             raise ValueError(f"Wrong driver version, ABI or signature: {name}")
     if "nvidia" not in field(directory / "nvidia-uvm.ko", "depends").split(","):
         raise ValueError("Missing NVIDIA UVM dependency")
+    # A vendor makefile change must not silently restore whoami and hostname. Check the final
+    # resource manager string, which is independent of Kbuild's vermagic and modinfo fields.
+    # https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/utils.mk#L558-L569
+    banner: re.Match[bytes] | None = re.search(
+        rb"nvidia id: [^\x00\r\n]+", (directory / "nvidia.ko").read_bytes()
+    )
+    if not banner or f"({build_user()}@{PROJECT_NAME})".encode() not in banner[0]:
+        raise ValueError("Unexpected NVIDIA build identity")
 
 
 # Build against the full kernel output and its symbol CRCs. Apply our reviewed UVM fix only to the
@@ -125,7 +134,30 @@ def build(source: Path, tree: Path, root: Path, abi: str, env: dict[str, str]) -
     # https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/README.md#L66-L73
     tools: Path = Path(env["LLVM"])
     check_compiler(tree, tools)
-    env = {**env, "IGNORE_CC_MISMATCH": "1"}
+    # The resource manager generates its own C version string. Supply the same owner, logical
+    # host and UTC epoch as Linux through the vendor's make defaults, scoped to this driver.
+    # https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/utils.mk#L109-L117
+    # https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/utils.mk#L558-L569
+    # https://manpages.debian.org/trixie/coreutils/date.1.en.html#DESCRIPTION
+    # https://manpages.debian.org/trixie/coreutils/date.1.en.html#EXAMPLES
+    env = dict(
+        env,
+        IGNORE_CC_MISMATCH="1",
+        NV_BUILD_USER=env["KBUILD_BUILD_USER"],
+        NV_BUILD_HOST=env["KBUILD_BUILD_HOST"],
+        DATE=f"LC_ALL=C date -u -d @{int(env['SOURCE_DATE_EPOCH'])}",
+    )
+    # NVIDIA compiles the resource manager with EXTRA_CFLAGS and the kernel interfaces with
+    # Kbuild. Map the driver root in both. For O=, also cover the separate source headers.
+    # https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/utils.mk#L84-L90
+    # https://docs.kernel.org/kbuild/reproducible-builds.html#absolute-filenames
+    # https://clang.llvm.org/docs/ClangCommandLineReference.html#cmdoption-clang-ffile-prefix-map
+    kernel: Path = tree / "source" if (tree / "source").is_symlink() else tree
+    driver_map: str = f"-ffile-prefix-map={driver.resolve()}=."
+    for key in ("KCFLAGS", "KAFLAGS"):
+        env[key] += f" {driver_map}"
+        if kernel != tree:
+            env[key] += f" -ffile-prefix-map={kernel.resolve()}=."
     make: list[str] = [
         "make",
         f"-j{len(os.sched_getaffinity(0))}",
@@ -137,7 +169,7 @@ def build(source: Path, tree: Path, root: Path, abi: str, env: dict[str, str]) -
     # not require the display engine.
     # https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/Makefile#L10-L44
     # https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/kernel-open/Makefile#L104-L126
-    extra: str = " ".join(resource_flags(tree))
+    extra: str = " ".join([*resource_flags(tree), driver_map])
     subprocess.run(
         [*make, f"EXTRA_CFLAGS={extra}", "kernel-open/nvidia/nv-kernel.o_binary"],
         cwd=driver,
@@ -148,8 +180,6 @@ def build(source: Path, tree: Path, root: Path, abi: str, env: dict[str, str]) -
     # default to the CI host.
     # https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/kernel-open/Makefile#L21-L67
     # https://docs.kernel.org/kbuild/modules.html#building-external-modules
-    # An out-of-tree kernel build has a source symlink in its output directory.
-    kernel: Path = tree / "source" if (tree / "source").is_symlink() else tree
     interface: list[str] = [
         *make,
         "-C",
@@ -163,14 +193,14 @@ def build(source: Path, tree: Path, root: Path, abi: str, env: dict[str, str]) -
     # Stage in updates/nvidia using Kbuild's own strip and signing order. Index at install time
     # when the matching base and DRM packages are present.
     # https://docs.kernel.org/kbuild/modules.html#install-mod-dir
-    # https://github.com/torvalds/linux/blob/v7.4/scripts/Makefile.modinst#L99-L125
+    # https://github.com/torvalds/linux/blob/v7.4/scripts/Makefile.modinst#L76-L125
+    # https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/kernel-open/Makefile#L117-L132
     target: Path = root.parent / "nvidia"
     subprocess.run(
         [
             *interface,
             "modules_install",
             "DEPMOD=true",
-            "INSTALL_MOD_STRIP=1",
             "INSTALL_MOD_DIR=updates/nvidia",
             f"INSTALL_MOD_PATH={target.resolve()}",
         ],

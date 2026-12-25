@@ -1,6 +1,7 @@
 """Native build, configuration contract and QEMU boot gate."""
 
 import argparse
+import gzip
 import json
 import os
 import re
@@ -24,7 +25,7 @@ from ci.models import (
     SourceManifest,
     Toolchain,
 )
-from ci.naming import FORMATS, PACKAGE, kernel_abi, native_arch, package_files
+from ci.naming import FORMATS, PROJECT_NAME, build_user, kernel_abi, native_arch, package_files
 from ci.package import ALPINE, package
 from ci.source import algorithm, digest, linux_archive, source_hashes
 from ci.validation import (
@@ -36,13 +37,75 @@ from ci.validation import (
 )
 
 # Use the bootable x86 bzImage and uncompressed arm64 Image. The latter must be loadable without a
-# decompressor in firmware.
+# decompressor in firmware. Both image rules already invoke objcopy -S and remove .comment.
+# Preserve their boot headers, runtime symbols and BTF. Never run strip on the final images.
+# https://github.com/torvalds/linux/blob/v7.4/arch/x86/boot/compressed/Makefile#L119-L121
+# https://github.com/torvalds/linux/blob/v7.4/arch/arm64/boot/Makefile#L17-L23
 # https://docs.kernel.org/arch/x86/boot.html#the-real-mode-kernel-header
 # https://docs.kernel.org/arch/arm64/booting.html#booting-aarch64-linux
 ARCH: Final[dict[Arch, tuple[str, str]]] = {
     "x86_64": ("x86_64", "arch/x86/boot/bzImage"),
     "aarch64": ("arm64", "arch/arm64/boot/Image"),
 }
+
+
+# Kbuild uses these options on the installed copy before signing or compression. After final
+# module linking, drop producer comments and Clang's link-time address-significance table.
+# Bare llvm-strip defaults to --strip-all and loses the symbol table required by the loader.
+# https://docs.kernel.org/kbuild/kbuild.html#install-mod-strip
+# https://github.com/torvalds/linux/blob/v7.4/scripts/package/builddeb#L35-L40
+# https://github.com/torvalds/linux/blob/v7.4/scripts/Makefile.modinst#L76-L125
+# https://docs.kernel.org/admin-guide/module-signing.html#signed-modules-and-stripping
+# https://llvm.org/docs/CommandGuide/llvm-strip.html#cmdoption-llvm-strip-strip-debug
+# https://llvm.org/docs/CommandGuide/llvm-strip.html#cmdoption-llvm-strip-remove-section
+# https://gabi.xinuos.com/elf/03-sheader.html#special-sections
+# https://llvm.org/docs/Extensions.html#sht-llvm-addrsig-section-address-significance-table
+MODULE_STRIP: Final[str] = "--strip-debug --remove-section=.comment --remove-section=.llvm_addrsig"
+
+
+# The inventory and packaging gate must agree on the suffix Kbuild installs. Alpine enables
+# automatic gzip compression. The signed server profiles ship plain ELF modules.
+# https://github.com/torvalds/linux/blob/v7.4/kernel/module/Kconfig#L340-L390
+MODULE_SUFFIX: Final[dict[PackageFormat, str]] = {"apk": ".ko.gz", "deb": ".ko", "rpm": ".ko"}
+
+
+# Use section headers to distinguish metadata from string literals in code. Read Alpine's
+# gzip payload in memory and never rewrite a signed module. Check the actual staged modules,
+# including the shared DRM and both compute drivers, before splitting or packaging them.
+# https://github.com/torvalds/linux/blob/v7.4/scripts/Makefile.modinst#L145-L156
+# https://docs.python.org/3.11/library/gzip.html#gzip.decompress
+# https://llvm.org/docs/CommandGuide/llvm-readelf.html#options
+def check_modules(directory: Path, tools: Path, work: Path, fmt: PackageFormat) -> None:
+    files: list[Path] = sorted(directory.rglob("*.ko*"))
+    if not files:
+        raise ValueError(f"No installed modules in {directory}")
+    prefix: bytes = os.fsencode(work.resolve()) + b"/"
+    for path in files:
+        if not path.name.endswith(MODULE_SUFFIX[fmt]):
+            raise ValueError(f"Unexpected module format: {path}")
+        data: bytes = path.read_bytes()
+        if fmt == "apk":
+            data = gzip.decompress(data)
+        if prefix in data:
+            raise ValueError(f"Build path in {path}")
+        headers: bytes = subprocess.check_output(
+            [tools / "llvm-readelf", "--wide", "--sections", "-"], input=data
+        )
+        # Linux requires a symbol table. Our modules also carry metadata and a build ID.
+        # Relocation names vary with the target section, so test resolution on real objects
+        # instead of requiring a .rela.text section in data-only modules.
+        # https://github.com/torvalds/linux/blob/v7.4/kernel/module/main.c#L2094-L2118
+        # https://github.com/torvalds/linux/blob/v7.4/kernel/module/main.c#L2195-L2215
+        # https://github.com/torvalds/linux/blob/v7.4/Makefile#L1229-L1231
+        # https://github.com/torvalds/linux/blob/v7.4/kernel/module/main.c#L1633-L1653
+        names: set[str] = set(re.findall(r"^ *\[ *\d+\] +(\.\S+)", headers.decode(), re.M))
+        missing: set[str] = {".symtab", ".modinfo", ".note.gnu.build-id"} - names
+        if missing:
+            raise ValueError(f"Missing module sections in {path}: {sorted(missing)}")
+        extra: set[str] = {name for name in names if name.startswith((".debug", ".zdebug"))}
+        extra.update(names & {".comment", ".llvm_addrsig"})
+        if extra:
+            raise ValueError(f"Unstripped sections in {path}: {sorted(extra)}")
 
 
 # Require exactly one native object mapping before asking Kconfig to build BBR in. A stale second
@@ -208,15 +271,28 @@ def build(
     # https://docs.kernel.org/kbuild/llvm.html#the-llvm-argument
     # https://docs.kernel.org/kbuild/reproducible-builds.html#timestamps
     # https://docs.kernel.org/kbuild/reproducible-builds.html#user-host
-    # Use one LLVM installation for Kconfig probes, kernel and module stripping.
+    # https://github.com/torvalds/linux/blob/v7.4/scripts/mkcompile_h#L8-L27
+    # The release serial already distinguishes rebuilds. Pin the UTS build counter to #1
+    # so intermediate links cannot change the banner. Use one LLVM installation throughout.
+    # https://github.com/torvalds/linux/blob/v7.4/init/Makefile#L24-L38
     tools: Path = llvm.build_tools(plan["llvm"])
+    # Map __FILE__ and DWARF for C and preprocessed assembly. Keep DWARF until pahole has
+    # produced the kernel's BTF. The external driver adds its own source directory below.
+    # https://docs.kernel.org/kbuild/reproducible-builds.html#absolute-filenames
+    # https://clang.llvm.org/docs/ClangCommandLineReference.html#cmdoption-clang-ffile-prefix-map
+    # https://github.com/torvalds/linux/blob/v7.4/Makefile#L1226-L1227
+    # https://github.com/torvalds/linux/blob/v7.4/scripts/gen-btf.sh#L5-L15
+    prefix_map: str = f"-ffile-prefix-map={tree.resolve()}=."
     env: dict[str, str] = dict(
         os.environ,
         ARCH=karch,
         LLVM=f"{tools}/",
         PATH=f"{tools}:{os.environ['PATH']}",
-        KBUILD_BUILD_USER=PACKAGE,
-        KBUILD_BUILD_HOST="github",
+        KCFLAGS=prefix_map,
+        KAFLAGS=prefix_map,
+        INSTALL_MOD_STRIP=MODULE_STRIP,
+        KBUILD_BUILD_USER=build_user(),
+        KBUILD_BUILD_HOST=PROJECT_NAME,
         KBUILD_BUILD_VERSION="1",
         KBUILD_BUILD_TIMESTAMP=formatdate(plan["serial"], usegmt=True),
         SOURCE_DATE_EPOCH=str(plan["serial"]),
@@ -280,7 +356,6 @@ def build(
     make(
         "modules_install",
         "DEPMOD=true",
-        "INSTALL_MOD_STRIP=1",
         f"INSTALL_MOD_PATH={root.resolve()}",
     )
     # Remove build-tree links only. Reject unexpected links before packaging and preserve Kbuild's
@@ -292,6 +367,7 @@ def build(
         (mods / name).unlink(missing_ok=True)
     if any(path.is_symlink() for path in root.rglob("*")):
         raise ValueError("Unexpected symlink in the module tree")
+    check_modules(mods, tools, tree.parent, fmt)
     index_modules(root, tree / "System.map", abi, fmt)
     # Alpine derives its boot names from a stable flavour. Other formats keep a separate image and
     # map per ABI for parallel installs.
@@ -307,6 +383,7 @@ def build(
     if fmt != "apk":
         shutil.copyfile(tree / "System.map", boot / f"System.map-{suffix}")
         driver = nvidia.build(src, tree, root, abi, env)
+        check_modules(root.parent / "nvidia", tools, tree.parent, fmt)
     return image, toolchain, comparison, driver
 
 
@@ -339,11 +416,10 @@ def module_inventory(root: Path, abi: str, fmt: PackageFormat) -> str:
     if fmt != "apk":
         for name in ("drm", "amdgpu", "nvidia"):
             owners[name] = root.parent / name / relative
-    suffix: str = ".ko.gz" if fmt == "apk" else ".ko"
     for name, directory in owners.items():
         groups[name] = [
             p.relative_to(directory).as_posix()
-            for p in directory.rglob(f"*{suffix}")
+            for p in directory.rglob(f"*{MODULE_SUFFIX[fmt]}")
             if p.is_file()
         ]
     if not all(groups.values()):

@@ -35,6 +35,19 @@ TAG: Final[re.Pattern[str]] = re.compile(
 )
 
 
+# Use the repository owner, never the runner login or the user who triggered this run. The
+# local default also supplies the Debian contact. Restrict this token before mkcompile_h and
+# NVIDIA interpolate it into C literals and shell recipes without escaping it.
+# https://docs.github.com/en/actions/reference/workflows-and-actions/variables#default-environment-variables
+# https://github.com/torvalds/linux/blob/v7.4/scripts/mkcompile_h#L8-L27
+# https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/utils.mk#L558-L569
+def build_user() -> str:
+    owner: str = os.environ.get("GITHUB_REPOSITORY_OWNER", "local-build")
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*", owner):
+        raise ValueError("Invalid repository owner for build metadata")
+    return owner
+
+
 # Use the repository that ran the build as the package homepage, including on forks.
 # https://docs.github.com/en/actions/reference/workflows-and-actions/variables#default-environment-variables
 def homepage() -> str:

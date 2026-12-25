@@ -14,7 +14,6 @@
 - 两种架构使用 250 Hz、[空闲时停止调度时钟](https://docs.kernel.org/timers/no_hz.html)和[延迟抢占](https://github.com/torvalds/linux/blob/master/kernel/Kconfig.preempt)。保留 [x86](https://docs.kernel.org/virt/kvm/x86/msr.html) 和 [arm64](https://docs.kernel.org/virt/kvm/arm/pvtime.html) 的被抢占时间记账，数据取决于宿主机。未统一调大 TCP 缓冲区、连接跟踪表或中断队列。
 - x86 保留半虚拟化自旋锁。裸机使用原生路径。KVM 提供[独占物理 CPU 提示](https://docs.kernel.org/virt/kvm/x86/cpuid.html)或只有一个可能的 CPU 时，[内核自行关闭 PV 自旋锁](https://github.com/torvalds/linux/blob/v7.4/arch/x86/kernel/kvm.c)。无需给所有机器追加 `nopvspin`。独占套餐名称不能证明宿主机提供了该提示。
 - [Steal Governor](https://docs.kernel.org/driver-api/steal-governor.html) 可在物理 CPU 争用时把负载集中到部分 vCPU。内核提供模块，安装程序不主动加载。该策略适合能协调同一宿主机上多台客户机的运营者，单台 VPS 启用可能损失并行度。
-- DEB 和 RPM 在剥离调试信息后使用本轮构建的 [ECDSA P-384 密钥](https://docs.kernel.org/admin-guide/module-signing.html)与 SHA-384 签署模块。APK 关闭内核模块签名，按 Alpine 的惯例用 gzip 压缩模块。三类包与仓库均按[发布签名方案](signing.md)验证。
 
 ### 崩溃转储
 
@@ -26,7 +25,7 @@ DEB 和 RPM 支持 [kdump](https://docs.kernel.org/admin-guide/kdump/kdump.html)
 
 每次确定需要构建后，[解析器](../ci/llvm.py)选择 [LLVM 最新正式版](https://github.com/llvm/llvm-project/releases/latest)。六个任务使用同一版本的 [Clang、LLD 与 LLVM 工具](https://docs.kernel.org/kbuild/llvm.html)，[统一锁定源码提交和双架构归档摘要或 APT 修订](release.md#llvm-版本与构建中断)。LLVM 单独更新不会触发内核构建。
 
-CPU 指令集基线不随构建机变化。ARM64 采用 4 KiB 页。内核保留 BTF 供 CO-RE 探针使用，模块剥离调试符号。
+CPU 指令集基线不随构建机变化。ARM64 采用 4 KiB 页。内核保留 BTF 供 CO-RE 探针使用。
 
 | 配置 | 全局优化 | 逻辑 CPU 上限 | 启动测试内存 |
 | --- | --- | ---: | ---: |
@@ -61,6 +60,14 @@ CPU 指令集基线不随构建机变化。ARM64 采用 4 KiB 页。内核保留
 - `sections_bytes` 记录 `vmlinux` 的主要 ELF 节。`image_bytes` 是启动镜像大小，`payload_bytes` 是打包前的文件总量。这些值不能直接换算成运行时内存。
 - 两种架构的 Alpine `network_text_bytes` 对比同一份源码和配置下各优化目标的 `.text` 与 `.text.*` 节，`delta` 是 `-O2` 总字节数减去 `-Os` 总字节数。ThinLTO 此时生成的是 LLVM 位码，常规包只比较最终镜像。
 - `boot_memory_kib` 取自双 vCPU 来宾完成网络检查后的 `/proc/meminfo`，包含可用内存、Slab、内核栈、页表和每 CPU 分配量。amd64 的 `qemu64_memory_kib` 另记单 vCPU 兼容性测试。测试用 initramfs 仍驻留在内存中，加入 `runc` 等工具会改变基线。比较时保持测试镜像、架构、配置、来宾内存和采样时机一致。
+
+### 构建署名与二进制清理
+
+`cat /proc/version` 可查看[构建署名](https://docs.kernel.org/kbuild/reproducible-builds.html#user-host)、Clang 与 LLD 版本。官方构建署名为 `LUFTSCH1@linux-kernel-bbrv3-server`。`KBUILD_BUILD_USER` 取自 Actions 的 [`GITHUB_REPOSITORY_OWNER`](https://docs.github.com/en/actions/reference/workflows-and-actions/variables#default-environment-variables)，本地未设置时使用 `local-build`。`KBUILD_BUILD_HOST` 使用项目名。NVIDIA 驱动沿用内核署名，RPM 的 `BUILDHOST` 使用同一项目名。三者的构建时间取自发布计划的 `serial`。
+
+- Kbuild 生成 [x86_64 bzImage](https://github.com/torvalds/linux/blob/v7.4/arch/x86/boot/compressed/Makefile#L119-L121) 和 [arm64 Image](https://github.com/torvalds/linux/blob/v7.4/arch/arm64/boot/Makefile#L17-L23) 时移除普通调试信息和 `.comment`。内核保留运行时符号和 BTF。
+- Kbuild 按 [`INSTALL_MOD_STRIP`](https://docs.kernel.org/kbuild/kbuild.html#install-mod-strip) 清理暂存目录中的模块，移除调试信息、`.comment` 和链接器使用的 `.llvm_addrsig`，保留符号表、重定位、`.modinfo` 和构建 ID。打包前逐个检查 ELF 节和构建目录残留。
+- DEB 和 RPM 使用本轮生成的 ECDSA P-384 密钥和 SHA-384，在清理后[签署模块](https://docs.kernel.org/admin-guide/module-signing.html#signed-modules-and-stripping)。APK 以 gzip 压缩模块，关闭模块签名。三种格式的软件包和仓库按[发布签名方案](signing.md)验证。
 
 ## Docker 与 Podman
 

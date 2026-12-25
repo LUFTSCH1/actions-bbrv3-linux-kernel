@@ -26,7 +26,7 @@ from fixtures import (
 
 from ci import build, licenses, llvm, package, repository
 from ci.models import BBR as BBRInfo
-from ci.models import LLVM, Arch, BuildResult, RepositoryManifest, Toolchain
+from ci.models import LLVM, Arch, BuildResult, PackageFormat, RepositoryManifest, Toolchain
 from ci.naming import (
     AMDGPU_PACKAGE,
     ARCHES,
@@ -34,6 +34,8 @@ from ci.naming import (
     NVIDIA_PACKAGE,
     NVIDIA_VERSION,
     PACKAGE,
+    PROJECT_NAME,
+    build_user,
     homepage,
     kernel_abi,
     native_arch,
@@ -69,12 +71,14 @@ def boot_files(fmt: str, abi: str) -> set[str]:
 SPLIT: Final[BBRInfo] = {"name": "bbr3", "file": "tcp_bbr3.c"}
 
 
-# Model the CRLF serial stream and memory sample that reach the signer.
+# Model the CRLF serial stream, /proc/version and memory sample that reach the signer.
+# https://github.com/torvalds/linux/blob/v7.4/init/version.c#L36-L39
 # https://docs.kernel.org/admin-guide/serial-console.html#linux-serial-console
 # https://man7.org/linux/man-pages/man5/proc_meminfo.5.html#DESCRIPTION
 def boot_log(abi: str) -> str:
     return (
-        "".join(f"{key}:    {value} kB\r\n" for key, value in MEMORY.items())
+        f"KVMNET-VERSION Linux version {abi} ({build_user()}@{PROJECT_NAME}) (Clang, LLD) #1\r\n"
+        + "".join(f"{key}:    {value} kB\r\n" for key, value in MEMORY.items())
         + f"KVMNET-OK {abi} bbr\r\n"
     )
 
@@ -470,6 +474,20 @@ class ConfigTests(unittest.TestCase):
                 broken: str = raw.replace(f"{tool}_VERSION=230108", f"{tool}_VERSION=230107")
                 check_config(broken, "aarch64", "apk", BBR3, LLVM_PIN)
 
+    # A fork must use its own owner. Local jobs must be independent of the login name and
+    # reject values unsafe in the C banner or the resource manager's make recipe.
+    # https://docs.github.com/en/actions/reference/workflows-and-actions/variables#default-environment-variables
+    # https://github.com/torvalds/linux/blob/v7.4/scripts/mkcompile_h#L8-L27
+    def test_build_user(self) -> None:
+        with patch.dict(os.environ, {"USER": "runner"}, clear=True):
+            self.assertEqual(build_user(), "local-build")
+            os.environ["GITHUB_REPOSITORY_OWNER"] = "Example-Org"
+            self.assertEqual(build_user(), "Example-Org")
+            for invalid in ("", "owner/repo", 'owner"', "owner\n", "$(USER)"):
+                os.environ["GITHUB_REPOSITORY_OWNER"] = invalid
+                with self.assertRaises(ValueError):
+                    build_user()
+
     # Check complete boot evidence and guest memory fields, including failures mixed into an
     # otherwise plausible log.
     # https://docs.kernel.org/admin-guide/serial-console.html#linux-serial-console
@@ -479,7 +497,9 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(check_boot(log, "kernel", "bbr"), MEMORY)
         for bad in (
             log.replace("MemAvailable", "Other"),
-            log.replace("bbr", "bbr3"),
+            log.replace("kernel bbr", "kernel bbr3"),
+            log.replace(f"({build_user()}@{PROJECT_NAME})", "(runner@build-vm)"),
+            log.replace("Linux version kernel", "Linux version old"),
             log + "Kernel panic - not syncing",
             "KVMNET-FAIL stage=fq status=1\n" + log,
         ):
@@ -510,7 +530,7 @@ class ConfigTests(unittest.TestCase):
             if not executable:
                 self.skipTest("requires Clang")
             tools = Path(executable).parent
-            for name in ("ld.lld", "llvm-size", "llvm-strip"):
+            for name in ("ld.lld", "llvm-size", "llvm-strip", "llvm-readelf"):
                 if not shutil.which(name, path=str(tools)):
                     self.skipTest(f"missing {name} alongside Clang")
         clang: Path = tools / "clang"
@@ -574,7 +594,70 @@ class ConfigTests(unittest.TestCase):
                     self.assertEqual(header[:6], b"\x7fELF\x02\x01")
                     self.assertEqual(int.from_bytes(header[18:20], "little"), machine)
                     self.assertGreater(build.section_sizes(tree, tools)[".text"], 0)
-                    subprocess.run([tools / "llvm-strip", "-g", "vmlinux"], cwd=tree, check=True)
+                    self.check_module_strip(tree, tools, base, fmt)
+
+    # Link a relocatable object with a real undefined reference, modinfo and a
+    # build ID. Exercise the release options on both ELF64 targets and on gzip
+    # input. Missing symbols and leaked build paths must fail before packaging.
+    # https://manpages.debian.org/trixie/lld-19/ld.lld-19.1.en.html#OPTIONS
+    # https://llvm.org/docs/CommandGuide/llvm-readelf.html#options
+    # https://llvm.org/docs/CommandGuide/llvm-strip.html#cmdoption-llvm-strip-remove-section
+    # https://clang.llvm.org/docs/ClangCommandLineReference.html#cmdoption-clang-ffile-prefix-map
+    # https://github.com/torvalds/linux/blob/v7.4/kernel/module/main.c#L2195-L2215
+    def check_module_strip(
+        self, tree: Path, tools: Path, base: list[str | Path], fmt: PackageFormat
+    ) -> None:
+        src: Path = tree / "probe.c"
+        src.write_text(
+            '__attribute__((section(".modinfo"))) const char name[] = "name=probe";\n'
+            'const char file[] = "file=" __FILE__;\n'
+            "extern int f(int); int init_module(void) {return f(42);}\n"
+        )
+        module: Path = tree / "probe.ko"
+        subprocess.run(
+            [*base, f"-ffile-prefix-map={tree}=.", "-c", src, "-o", tree / "probe.o"],
+            cwd=tree,
+            check=True,
+        )
+        subprocess.run(
+            [tools / "ld.lld", "-r", "--build-id=sha1", "probe.o", "-o", module],
+            cwd=tree,
+            check=True,
+        )
+        with self.assertRaisesRegex(ValueError, "Unstripped"):
+            build.check_modules(tree, tools, tree, "deb")
+        subprocess.run([tools / "llvm-strip", *build.MODULE_STRIP.split(), module], check=True)
+        raw: bytes = module.read_bytes()
+        self.assertRegex(raw, rb"file=(?:\./)?probe\.c\x00")
+        relocs: str = subprocess.check_output(
+            [tools / "llvm-readelf", "--relocations", "--wide", module], text=True
+        )
+        self.assertRegex(relocs, r"\bf\b")
+        # Alpine's inventory can only describe compressed modules. Reject an uncompressed
+        # object even when the ELF inside it would otherwise pass.
+        # https://github.com/torvalds/linux/blob/v7.4/scripts/Makefile.modinst#L145-L156
+        if fmt == "apk":
+            with self.assertRaisesRegex(ValueError, "Unexpected module format"):
+                build.check_modules(tree, tools, tree, fmt)
+            module.unlink()
+            module = tree / "probe.ko.gz"
+            module.write_bytes(gzip.compress(raw))
+        staged: bytes = module.read_bytes()
+        build.check_modules(tree, tools, tree, fmt)
+        self.assertEqual(module.read_bytes(), staged)
+        if fmt != "apk":
+            # A mapped driver can still include an unmapped kernel header. Exercise the
+            # path check independently of the ELF section names.
+            # https://docs.kernel.org/kbuild/reproducible-builds.html#absolute-filenames
+            module.write_bytes(raw + os.fsencode(tree / "include/linux/module.h"))
+            with self.assertRaisesRegex(ValueError, "Build path"):
+                build.check_modules(tree, tools, tree, fmt)
+            # A blind strip defaults to --strip-all, which breaks module loading.
+            # https://llvm.org/docs/CommandGuide/llvm-strip.html#description
+            module.write_bytes(raw)
+            subprocess.run([tools / "llvm-strip", module], check=True)
+            with self.assertRaisesRegex(ValueError, "Missing module"):
+                build.check_modules(tree, tools, tree, fmt)
 
     # Compare complete file sets so an unrelated helper, unit or configuration fails the test.
     # The tracker owns boot selection. Only GRUB users need the menu parser.
@@ -1033,6 +1116,12 @@ class NativePackageTests(unittest.TestCase):
         # https://rpm.org/docs/6.1.x/man/rpm.8#QUERY_OPTIONS
         guard: str = Path("packaging/preflight").read_text().strip()
         for archive in dest.glob("*.rpm"):
+            # Query the actual header. A misspelled --define silently leaves the host defaults.
+            # https://github.com/rpm-software-management/rpm/blob/rpm-6.1.0-release/docs/man/rpmbuild-config.5.scd#L147-L161
+            stamp: str = subprocess.check_output(
+                ["rpm", "-qp", "--qf", "%{BUILDHOST} %{BUILDTIME}", archive], text=True
+            )
+            self.assertEqual(stamp, f"{PROJECT_NAME} {PLAN['serial']}", archive.name)
             pre: str = subprocess.check_output(
                 ["rpm", "-qp", "--qf", "%{PREIN}", archive], text=True
             )

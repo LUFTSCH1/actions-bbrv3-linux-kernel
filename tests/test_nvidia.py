@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from ci import nvidia
-from ci.naming import NVIDIA_VERSION
+from ci.naming import NVIDIA_VERSION, PROJECT_NAME, build_user
 
 
 # Model an external-module build against the target tree. Keep the selected compiler and generated
@@ -30,6 +30,10 @@ class ComputeModules(unittest.TestCase):
             }
             if name != "sch_pie":
                 (self.directory / f"{name}.ko").touch()
+        # The resource manager stores a separate NUL-terminated identifier in nvidia.ko.
+        # https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/utils.mk#L558-L569
+        self.banner: bytes = f"nvidia id: NVIDIA ({build_user()}@{PROJECT_NAME})\x00".encode()
+        (self.directory / "nvidia.ko").write_bytes(self.banner)
         self.enterContext(patch.object(nvidia, "field", side_effect=self.field))
 
     def field(self, module: Path, name: str) -> str:
@@ -66,6 +70,18 @@ class ComputeModules(unittest.TestCase):
                 record.write_text("savedcmd := clang -mbranch-protection=none\n")
                 with self.assertRaisesRegex(ValueError, key):
                     nvidia.resource_flags(self.directory)
+
+    # Correct modinfo cannot vouch for the vendor string. Reject the default runner identity
+    # even if an unrelated string elsewhere includes the expected owner.
+    # https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/utils.mk#L109-L117
+    def test_driver_banner_requires_the_repository_identity(self) -> None:
+        for bad in (
+            b"",
+            b"nvidia id: NVIDIA (runner@vm)\x00" + self.banner.removeprefix(b"nvidia id: "),
+        ):
+            (self.directory / "nvidia.ko").write_bytes(bad)
+            with self.assertRaisesRegex(ValueError, "NVIDIA build identity"):
+                nvidia.verify(self.directory, self.reference, self.abi)
 
     # Permit only signed compute modules in the payload. Never post-process the signed bytes.
     # https://github.com/torvalds/linux/blob/v7.4/scripts/Makefile.modinst#L99-L110

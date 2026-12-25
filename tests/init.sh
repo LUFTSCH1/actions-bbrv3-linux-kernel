@@ -33,14 +33,22 @@ exec </dev/console >/dev/console 2>&1
 busybox mount -t proc proc /proc
 busybox mount -t sysfs sysfs /sys
 ln -sf /proc/self/fd/0 /dev/stdin
+# Report the running image's identity even with quiet on the command line. The build and
+# signing jobs check this line against the repository owner, logical host and exact ABI.
+# https://github.com/torvalds/linux/blob/v7.4/init/version.c#L36-L39
+# https://man7.org/linux/man-pages/man5/proc_version.5.html#DESCRIPTION
+# Firmware may leave the console mid-line. Start a new line before the serial marker.
+# https://docs.kernel.org/admin-guide/serial-console.html#linux-serial-console
+stage=kernel
+test "$(uname -r)" = "$(cat /abi)"
+version=$(cat /proc/version)
+printf '\nKVMNET-VERSION %s\n' "$version"
 # Distinguish the algorithm version from its registered name. Require version 3, then exercise the
 # same sysctl round trip an administrator uses.
 # https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/tcp_bbr3.c#L75
 # https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/tcp_bbr3.c#L2207
 # https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/tcp_bbr3.c#L2271
 # https://docs.kernel.org/networking/ip-sysctl.html#tcp-variables
-stage=kernel
-test "$(uname -r)" = "$(cat /abi)"
 test "$(cat /cc)" = bbr
 test "$(cat /sys/module/tcp_bbr/version)" = 3
 test "$(cat /proc/sys/net/ipv4/tcp_congestion_control)" = bbr

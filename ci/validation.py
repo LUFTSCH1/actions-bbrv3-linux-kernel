@@ -9,6 +9,7 @@ from typing import Final
 from ci.llvm import matches_revision
 from ci.llvm import validate as validate_llvm
 from ci.models import BBR, LLVM, Arch, PackageFormat, Toolchain
+from ci.naming import PROJECT_NAME, build_user
 
 # Our boot contract requires built-in root, console and networking support even in a minimal
 # guest. Check actual tristates, including dependencies selected indirectly.
@@ -362,6 +363,13 @@ def check_guest(log: str, marker: str) -> None:
 # https://man7.org/linux/man-pages/man5/proc_meminfo.5.html#DESCRIPTION
 def check_boot(log: str, abi: str, name: str) -> dict[str, int]:
     check_guest(log, f"KVMNET-OK {abi} {name}")
+    # Require the guest's /proc/version prefix. Keep the actual compiler and linker strings
+    # emitted by Linux for diagnosis. The kernel config records the toolchain separately.
+    # https://github.com/torvalds/linux/blob/v7.4/init/version.c#L36-L39
+    # https://docs.kernel.org/kbuild/reproducible-builds.html#user-host
+    prefix: str = f"KVMNET-VERSION Linux version {abi} ({build_user()}@{PROJECT_NAME}) ("
+    if not any(line.startswith(prefix) for line in log.splitlines()):
+        raise ValueError("Unexpected kernel build identity")
     # /proc/meminfo reports KiB. Keep the sample separate from image and package sizes.
     sample: dict[str, int] = {
         k: int(v) for k, v in re.findall(r"^(\w+):[ \t]+(\d+) kB\r?$", log, re.M)
