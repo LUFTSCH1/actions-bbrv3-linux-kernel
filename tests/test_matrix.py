@@ -723,7 +723,11 @@ class DebianPackageTests(unittest.TestCase):
                 ("postrm", ["upgrade", "7.4-2"], ""),
             ):
                 package.template("packaging/deb/hook", hook, ABI=abi, STAGE=stage)
-                hook.write_text(hook.read_text().replace("/boot/initrd.", f"{base}/initrd."))
+                hook.write_text(
+                    hook.read_text()
+                    .replace("/boot/initrd.", f"{base}/initrd.")
+                    .replace("/usr/lib/modules/", f"{base}/modules/")
+                )
                 result: subprocess.CompletedProcess[str] = subprocess.run(
                     [hook, *args], env={"PATH": tmp}, text=True, capture_output=True, check=True
                 )
@@ -742,6 +746,7 @@ class DebianPackageTests(unittest.TestCase):
             # without linux-base after dependencies have already been removed.
             # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-mscriptsinstact
             package.template("packaging/deb/hook", hook, ABI=abi, STAGE="postrm")
+            hook.write_text(hook.read_text().replace("/usr/lib/modules/", f"{base}/modules/"))
             links: Path = base / "linux-update-symlinks"
             links.write_text("#!/bin/sh\nexit 5\n")
             failed: subprocess.CompletedProcess[bytes] = subprocess.run(
@@ -756,6 +761,56 @@ class DebianPackageTests(unittest.TestCase):
             self.assertEqual(
                 result.stderr, f"linux-run-hooks image postrm {abi} {image} -- purge\n"
             )
+
+    # A failed uname must block removal before dispatch. Only purge retires depmod
+    # output, and the Debian postrm protocol allows a repeat after partial cleanup.
+    # https://manpages.debian.org/trixie/linux-base/linux-check-removal.1.en.html#DESCRIPTION
+    # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-removedetails
+    # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-idempotency
+    def test_image_removal_guards_and_index_cleanup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root: Path = Path(tmp)
+            abi: str = PLAN["abi"]
+            hook: Path = root / "hook"
+            called: Path = root / "trace"
+            for program in ("linux-run-hooks", "uname"):
+                script: Path = root / program
+                script.write_text(
+                    '#!/bin/sh\necho "$*" >> "$TRACE"\n'
+                    if program == "linux-run-hooks"
+                    else '#!/bin/sh\necho "$RUNNING"\nexit "$STATUS"\n'
+                )
+                script.chmod(0o755)
+            for tool in ("rm", "rmdir"):
+                (root / tool).symlink_to(f"/usr/bin/{tool}")
+            env: dict[str, str] = {"PATH": tmp, "TRACE": str(called)}
+            package.template("packaging/deb/hook", hook, ABI=abi, STAGE="prerm")
+            for running, status in ((abi, "0"), ("", "0"), ("stock", "2"), ("stock", "0")):
+                result = subprocess.run(
+                    [hook, "remove"],
+                    env={**env, "RUNNING": running, "STATUS": status},
+                    capture_output=True,
+                )
+                allowed: bool = running == "stock" and status == "0"
+                self.assertEqual(result.returncode == 0, allowed)
+                self.assertEqual(called.exists(), allowed)
+            package.template("packaging/deb/hook", hook, ABI=abi, STAGE="postrm")
+            hook.write_text(hook.read_text().replace("/usr/lib/modules/", f"{root}/"))
+            modules: Path = root / abi
+            modules.mkdir()
+            for index in (*package.DEPMOD_INDEXES, "local.bin"):
+                (modules / f"modules.{index}").touch()
+            subprocess.run([hook, "remove"], env=env, check=True)
+            self.assertTrue((modules / "modules.dep.bin").exists())
+            subprocess.run([hook, "purge"], env=env, check=True)
+            self.assertEqual(list(modules.iterdir()), [modules / "modules.local.bin"])
+            (modules / "modules.local.bin").unlink()
+            subprocess.run([hook, "purge"], env=env, check=True)
+            self.assertFalse(modules.exists())
+            modules.symlink_to(root, target_is_directory=True)
+            (root / "modules.dep").touch()
+            subprocess.run([hook, "purge"], env=env, check=True)
+            self.assertTrue((root / "modules.dep").exists())
 
     # Unpack native binaries and compare their actual control fields, license files, manuals and
     # maintainer modes with the staging contract.
@@ -774,6 +829,13 @@ class DebianPackageTests(unittest.TestCase):
             (root / "boot" / f"vmlinuz-{abi}").write_bytes(b"test fixture")
             package.tools(meta, "deb", abi)
             driver_fixture(root, abi, "deb")
+            # Target depmod owns mutable indexes. Kbuild owns its module metadata.
+            # https://docs.kernel.org/kbuild/kbuild.html#modules-builtin
+            # https://manpages.debian.org/trixie/kmod/depmod.8.en.html#DESCRIPTION
+            modules: Path = root / "usr/lib/modules" / abi
+            modules.mkdir(parents=True)
+            for suffix in (*package.DEPMOD_INDEXES, "order", "builtin", "builtin.modinfo"):
+                (modules / f"modules.{suffix}").touch()
             package.debian(root, meta, base, PLAN, arch)
             self.assertEqual(
                 {file.name for file in base.glob("*.deb")},
@@ -788,6 +850,11 @@ class DebianPackageTests(unittest.TestCase):
                 name: str = file.name.split("_", 1)[0]
                 data: Path = base / name
                 subprocess.run(["dpkg-deb", "-x", file, data], check=True)
+                if name == image:
+                    self.assertEqual(
+                        {p.name for p in (data / "usr/lib/modules" / abi).glob("modules.*")},
+                        {"modules.order", "modules.builtin", "modules.builtin.modinfo"},
+                    )
                 scripts: Path = base / f"{name}.control"
                 subprocess.run(["dpkg-deb", "-e", file, scripts], check=True)
                 preinst: Path = scripts / "preinst"

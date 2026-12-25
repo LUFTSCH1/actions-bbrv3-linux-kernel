@@ -87,6 +87,8 @@ Debian 和 Ubuntu 都使用本项目的 `stable/main`。[deb822](https://manpage
 
 镜像包按 [Debian 内核手册](https://kernel-team.pages.debian.net/kernel-handbook/ch-update-hooks.html#s-kernel-hooks) 调用系统钩子。Debian 13 由 [linux-run-hooks](https://manpages.debian.org/trixie/linux-base/linux-run-hooks.1.en.html#DESCRIPTION) 处理 `/etc/kernel` 和 `/usr/share/kernel`。缺少该工具时，按 [Ubuntu 24.04 的单目录接口](https://manpages.ubuntu.com/manpages/noble/man8/run-parts.8.html#synopsis) 调用 `/etc/kernel` 下对应阶段的钩子。
 
+镜像包保留 Kbuild 的 `modules.order`、`modules.builtin` 和 `modules.builtin.modinfo`。目标机在配置镜像或增删驱动时运行 [depmod](https://manpages.debian.org/trixie/kmod/depmod.8.en.html#DESCRIPTION) 生成索引。仅解包时没有 `modules.dep`。彻底清除镜像时只删除该 ABI 的已知索引，保留本地添加的模块。
+
 镜像包在配置和卸载时调用 [linux-update-symlinks](https://manpages.debian.org/trixie/linux-base/linux-update-symlinks.1.en.html#DESCRIPTION)，由系统维护内核和 initramfs 的主链接及 `.old` 链接。链接位置和是否启用由 `/etc/kernel-img.conf` 控制。确认下次启动项时请以 GRUB 菜单为准。
 
 安装或更新跟踪包以及更新原厂内核时，[dpkg 触发器](https://manpages.debian.org/trixie/dpkg-dev/deb-triggers.5.en.html#interest-noawait) 等待镜像配置和 `zz-update-grub` 完成。跟踪包核对项目内核、同一变体的最新原厂内核和两份 initramfs。已订阅 GPU 驱动时还会校验新 ABI 的模块。

@@ -28,13 +28,33 @@ from ci.naming import (
 # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-mkpkg.8.scd#L11-L29
 ALPINE: Final[str] = "alpine:3.23"
 
+# depmod rewrites these files on the target, including after GPU module changes.
+# Share one allowlist between the DEB purge hook and RPM ghosts. Leave Kbuild's
+# modules.order, modules.builtin and modules.builtin.modinfo in the image payload.
+# https://manpages.debian.org/trixie/kmod/depmod.8.en.html#DESCRIPTION
+# https://docs.kernel.org/kbuild/kbuild.html#modules-builtin
+# https://salsa.debian.org/kernel-team/linux/-/blob/debian/6.12.118-1/debian/templates/image.postrm.in#L18-30
+DEPMOD_INDEXES: Final[tuple[str, ...]] = (
+    "alias",
+    "alias.bin",
+    "builtin.alias.bin",
+    "builtin.bin",
+    "dep",
+    "dep.bin",
+    "devname",
+    "softdep",
+    "symbols",
+    "symbols.bin",
+    "weakdep",
+)
+
 
 # Substitute only explicit markers. Shell variables and RPM macros must survive expansion, and
 # Debian maintainer scripts must be executable.
 # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#introduction-to-package-maintainer-scripts
 # https://rpm.org/docs/latest/manual/spec.html#macros
 def template(source: str, dest: Path, **values: str | Path | int) -> None:
-    text: str = Path(source).read_text()
+    text: str = Path(source).read_text().replace("@DEPMOD_INDEXES@", " ".join(DEPMOD_INDEXES))
     for name, value in values.items():
         text = text.replace(f"@{name}@", str(value))
     dest.write_text(text, newline="\n")
@@ -155,6 +175,12 @@ def debian(root: Path, meta: Path, dest: Path, plan: Plan, arch: str) -> None:
     amd, amd_tracking = gpu_payload(root, "deb", abi, "amdgpu")
     drm: str = f"linux-drm-{abi}"
     gpu_deps: str = f"{image} (= {version}), {drm} (= {version}), kmod"
+    # Keep the build-time dependency check, then drop its machine-generated
+    # indexes before computing Installed-Size and the dpkg file checksums.
+    # https://manpages.debian.org/trixie/dpkg-dev/deb-md5sums.5.en.html#DESCRIPTION
+    # https://www.debian.org/doc/debian-policy/ch-controlfields.html#installed-size
+    for index in DEPMOD_INDEXES:
+        (root / "usr/lib/modules" / abi / f"modules.{index}").unlink(missing_ok=True)
     # Preinst must be self-contained: the new tracker and its helpers are not available yet.
     # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#summary-of-ways-maintainer-scripts-are-called
     guard: str = Path("packaging/check-dkms").read_text()

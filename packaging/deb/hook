@@ -25,7 +25,13 @@ case "$stage:$1" in
         if [ -n "${2:-}" ]; then change=upgrade; fi
         linux-update-symlinks "$change" "$abi" "$image" ;;
     prerm:remove)
-        if [ "$(uname -r)" = "$abi" ]; then
+        # linux-check-removal permits noninteractive removal. On remote servers
+        # keep the running image even in that mode, including on a failed probe.
+        # https://manpages.debian.org/trixie/linux-base/linux-check-removal.1.en.html#DESCRIPTION
+        # https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#tag_19_09_01_03
+        running=$(uname -r)
+        test -n "$running"
+        if [ "$running" = "$abi" ]; then
             echo "Refusing to remove running kernel $abi" >&2
             exit 1
         fi ;;
@@ -61,4 +67,17 @@ fi
 # https://kernel-team.pages.debian.net/kernel-handbook/ch-update-hooks.html#s-kernel-hooks-initramfs
 if [ "$stage" = postinst ]; then
     test -s "/boot/initrd.img-$abi"
+fi
+# Follow Debian's image postrm after the native hooks. Remove only indexes
+# generated for this ABI, never local modules, unrelated .bin files or a
+# replacement directory reached through a symlink. A nonempty tree may remain.
+# https://salsa.debian.org/kernel-team/linux/-/blob/debian/6.12.118-1/debian/templates/image.postrm.in#L18-30
+# https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-removedetails
+# https://man7.org/linux/man-pages/man1/rmdir.1.html#DESCRIPTION
+modules="/usr/lib/modules/$abi"
+if [ "$stage:$1" = postrm:purge ] && [ ! -L "$modules" ] && [ -d "$modules" ]; then
+    for index in @DEPMOD_INDEXES@; do
+        rm -f "$modules/modules.$index"
+    done
+    rmdir "$modules" 2>/dev/null || :
 fi

@@ -16,7 +16,8 @@ conffiles=$(dpkg-query -W -f='${Conffiles}' "$pkg")
 # diverted path. A failed diversion lookup must not authorize the move.
 # https://www.gnu.org/software/coreutils/manual/html_node/stat-invocation.html
 # https://manpages.debian.org/trixie/dpkg/dpkg-divert.1.en.html#listpackage
-[ "$(stat -c '%u:%g:%a:%h' "$hook")" = 0:0:755:1 ] || exit 0
+attributes=$(stat -c '%u:%g:%a:%h' "$hook")
+[ "$attributes" = 0:0:755:1 ] || exit 0
 diversion=$(dpkg-divert --listpackage "$hook")
 [ -z "$diversion" ] || exit 0
 
@@ -26,7 +27,12 @@ diversion=$(dpkg-divert --listpackage "$hook")
 # https://manpages.debian.org/trixie/dpkg-dev/deb-md5sums.5.en.html#DESCRIPTION
 cd /
 digest=$(md5sum "${hook#/}")
-dpkg-query --control-show "$pkg" md5sums | grep -Fxq "$digest" || exit 0
+# A failed lookup can still emit a matching line. Without the full old
+# index leave the existing hook for dpkg's normal conffile handling.
+# https://manpages.debian.org/trixie/dpkg/dpkg-query.1.en.html#EXIT_STATUS
+# https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#tag_19_09_02_01
+sums=$(dpkg-query --control-show "$pkg" md5sums) || exit 0
+printf '%s\n' "$sums" | grep -Fxq "$digest" || exit 0
 
 # rm_conffile cannot migrate ordinary payload. Follow dpkg's staging convention
 # so abort-upgrade can restore the old hook and configure can retire the copy.

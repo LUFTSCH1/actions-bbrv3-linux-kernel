@@ -140,8 +140,7 @@ cp -a "@AMDGPU_META@/." "%{buildroot}/"
 # https://gitlab.com/redhat/centos-stream/rpms/kernel/-/blob/f5b2a5f2ae8040c6072382545d302a4a936cb53c/kernel.spec#L4187-4197
 # https://github.com/torvalds/linux/blob/v7.4/scripts/package/kernel.spec#L114-L136
 # https://rpm.org/docs/latest/manual/spec.html#ghost
-for index in alias alias.bin builtin.alias.bin builtin.bin dep dep.bin \
-             devname softdep symbols symbols.bin weakdep; do
+for index in @DEPMOD_INDEXES@; do
     file="/usr/lib/modules/%{abi}/modules.$index"
     rm -f "%{buildroot}$file"
     echo "%%ghost %%attr(0644,root,root) $file"

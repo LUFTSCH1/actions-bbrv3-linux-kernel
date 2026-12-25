@@ -457,7 +457,7 @@ run configure deb' ] || die 'Unexpected trigger sequence'
 #!/bin/sh
 case "$1" in
     -W) cat conffiles ;;
-    --control-show) cat md5sums ;;
+    --control-show) cat md5sums && [ ! -e bad-index ] ;;
     *) exit 1 ;;
 esac
 EOF
@@ -478,6 +478,12 @@ EOF
     sh preinst upgrade
     [ "$(cat "$hook")" = edited ] && [ ! -e "$hook.dpkg-remove" ] || die 'Moved local hook'
     echo original > "$hook"
+    # A matching partial read cannot authorize moving an administrator's hook.
+    # https://manpages.debian.org/trixie/dpkg/dpkg-query.1.en.html#EXIT_STATUS
+    touch bad-index
+    sh preinst upgrade
+    [ -e "$hook" ] && [ ! -e "$hook.dpkg-remove" ] || die 'Used an incomplete dpkg file index'
+    rm bad-index
     sh preinst upgrade
     [ ! -e "$hook" ] && [ -s "$hook.dpkg-remove" ] || die 'Missed ordinary hook'
     sh postrm abort-upgrade
