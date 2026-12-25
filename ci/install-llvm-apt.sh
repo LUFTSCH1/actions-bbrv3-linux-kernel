@@ -22,7 +22,11 @@ fingerprint=6084F3CF814B57C1CF12EFD515CF4D18AF4F7421
 tmp=$(mktemp -d /tmp/kvmnet-apt.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
 chmod 755 "$tmp"
-curl -fsSL --proto '=https' --retry 4 https://apt.llvm.org/llvm-snapshot.gpg.key \
+# Ignore ambient curl configuration and bound each small public-key transfer.
+# https://curl.se/docs/manpage.html#--disable
+# https://curl.se/docs/manpage.html#--connect-timeout
+# https://curl.se/docs/manpage.html#--max-time
+curl --disable -fsSL --proto '=https' --connect-timeout 15 --max-time 60 --retry 4 https://apt.llvm.org/llvm-snapshot.gpg.key \
     -o "$tmp/llvm.asc"
 # Override just the main list for these commands. Keep Ubuntu's sources.list.d enabled for base
 # dependencies and leave no permanent LLVM repository.

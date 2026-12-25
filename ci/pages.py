@@ -21,7 +21,15 @@ from ci.source import digest
 # https://www.rfc-editor.org/rfc/rfc3986#section-3
 def base_url() -> str:
     base: str = os.environ["PAGE_URL"].rstrip("/")
-    if ".." in base or not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?:/[a-zA-Z0-9._-]+)*", base):
+    # Keep the DNS label and dot-segment rules in sync with the standalone installer.
+    # https://www.rfc-editor.org/rfc/rfc1123#section-2.1
+    # https://www.rfc-editor.org/rfc/rfc3986#section-5.2.4
+    label = r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
+    if (
+        ".." in base
+        or "." in base.split("/")
+        or not re.fullmatch(rf"https://{label}(?:[.]{label})*(?:/[a-zA-Z0-9._-]+)*", base)
+    ):
         raise ValueError("Invalid Pages repository URL")
     return base
 

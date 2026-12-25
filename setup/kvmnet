@@ -55,7 +55,9 @@ check_host() {
         [ -z "$dkms_files" ] || die 'DKMS detected'
     fi
     if command -v dkms >/dev/null; then
-        dkms_modules=$(dkms status) || die 'Cannot inspect DKMS status'
+        # Do not let the probe consume input intended for the calling script.
+        # https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#tag_19_07_02
+        dkms_modules=$(dkms status </dev/null) || die 'Cannot inspect DKMS status'
         [ -z "$dkms_modules" ] || die 'DKMS detected'
     fi
     # Gate automatic setup on tested root filesystem and initramfs combinations. Other filesystems

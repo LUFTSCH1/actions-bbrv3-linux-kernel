@@ -1,4 +1,5 @@
 import hashlib
+import os
 import re
 import shutil
 import subprocess
@@ -6,7 +7,9 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from ci import pages
 from ci.naming import PACKAGE
 
 # Read exactly what a user copies, including continuation lines and here-documents.
@@ -39,7 +42,10 @@ case "$cmd" in
     dpkg) echo amd64 ;;
     dpkg-query) echo "linux-image-$RUNNING: /boot/vmlinuz-$RUNNING" ;;
     grubby) if [ "$FAULT" != empty ]; then echo "$PWD/boot/vmlinuz-$RUNNING"; fi ;;
-    curl) while [ "$1" != -o ]; do shift; done; printf key > "$2" ;;
+    # A probe inheriting stdin would consume the pin intended for read.
+    # https://manpages.debian.org/trixie/dash/dash.1.en.html#Redirections
+    dkms) if read -r line; then exit 19; fi ;;
+    curl) test "$1" = --disable; while [ "$1" != -o ]; do shift; done; printf key > "$2" ;;
     kvmnet)
         if [ "$1" = status ]; then echo "fallback=$STOCK"
         elif [ "$FAULT" = select ]; then exit 1
@@ -106,6 +112,7 @@ class Install(unittest.TestCase):
         standalone: bool = False,
         fault: str = "",
         pin: str = PIN,
+        base: str = "https://repo.invalid",
         running: str = "",
         status: str = "installed",
         remove: bool = False,
@@ -125,7 +132,7 @@ class Install(unittest.TestCase):
         args: list[str] = []
         if standalone:
             script = Path("setup/install.sh").read_text()
-            args = ["install.sh", "https://repo.invalid", pin, *options]
+            args = ["install.sh", base, pin, *options]
         elif remove:
             script = examples(Path("docs/recovery.md"))[-1][1]
         else:
@@ -264,6 +271,31 @@ class Install(unittest.TestCase):
                 if guide == "apt":
                     source = self.root / "etc/apt/sources.list.d/kvmnet.sources"
                     self.assertIn("Architectures: amd64\n", source.read_text())
+
+    # Drive both implementations with one URL set. Reject ambiguous inputs before
+    # downloading or editing the host's trust settings.
+    # https://www.rfc-editor.org/rfc/rfc3986#section-5.2.4
+    def test_pages_and_installer_agree_on_repository_urls(self) -> None:
+        for base in (
+            "https:///missing",
+            "https://-host.invalid",
+            "https://host_.invalid",
+            "https://host.invalid/a/./b",
+            "https://host.invalid/.",
+            "https://host.invalid/a//b",
+            "https://host.invalid/path\nmore",
+            "https://" + "x" * 64 + ".org",
+        ):
+            with self.subTest(base=base), patch.dict(os.environ, PAGE_URL=base):
+                with self.assertRaises(ValueError):
+                    pages.base_url()
+                self.assertNotEqual(self.invoke("apt", standalone=True, base=base), 0)
+                self.assertNotIn("curl ", self.calls)
+        url = "https://hub-2.example.org/a_b/.repo///"
+        with patch.dict(os.environ, PAGE_URL=url):
+            self.assertEqual(self.invoke("apt", standalone=True, base=url), 0, self.output)
+            source = self.root / "etc/apt/sources.list.d/kvmnet.sources"
+            self.assertIn(f"URIs: {pages.base_url()}/apt\n", source.read_text())
 
     def test_failed_host_probes(self) -> None:
         for guide, fault in (

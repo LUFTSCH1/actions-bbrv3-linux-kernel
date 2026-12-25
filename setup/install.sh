@@ -34,7 +34,10 @@ die() { echo "kvmnet: $*" >&2; exit 1; }
 uid=$(id -u)
 [ "$uid" = 0 ] || die 'Run as root'
 [ "$#" -ge 2 ] || die 'Expected URL and public key SHA-256'
-base=${1%/}
+# Match the deployment URL even if the caller includes extra trailing slashes.
+# https://www.rfc-editor.org/rfc/rfc3986#section-3.3
+base=$1
+while [ "$base" != "${base%/}" ]; do base=${base%/}; done
 pin=$2
 shift 2
 # Keep subscriptions on reinstallation. A new NVIDIA driver branch also needs matching user space,
@@ -75,8 +78,15 @@ case "$base" in
     *) die 'Use an HTTPS repository' ;;
 esac
 case "${base#https://}" in
-    *[!a-zA-Z0-9./_-]*|*..*) die 'Invalid repository URL' ;;
+    *[!a-zA-Z0-9./_-]*|*..*|*/./*|*/.) die 'Invalid repository URL' ;;
 esac
+# Mirror the Pages host and path policy. Empty authorities and dot segments
+# can resolve differently when curl and the package manager parse the same URL.
+# https://www.rfc-editor.org/rfc/rfc1123#section-2.1
+# https://www.rfc-editor.org/rfc/rfc3986#section-5.2.4
+label='[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?'
+printf '%s\n' "$base" | grep -Eq "^https://$label([.]$label)*(/[a-zA-Z0-9._-]+)*$" ||
+    die 'Invalid repository URL'
 [ "${#pin}" -eq 64 ] || die 'Expected a 64-digit SHA-256'
 case "$pin" in *[!a-fA-F0-9]*) die 'Invalid SHA-256' ;; esac
 # Limit the installer to the machine names used by the two tested release builds.
@@ -109,7 +119,9 @@ if [ -d /var/lib/dkms ]; then
     [ -z "$dkms_files" ] || die 'DKMS detected'
 fi
 if command -v dkms >/dev/null; then
-    dkms_modules=$(dkms status) || die 'Cannot inspect DKMS status'
+    # Do not let the probe consume input intended for the calling script.
+    # https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#tag_19_07_02
+    dkms_modules=$(dkms status </dev/null) || die 'Cannot inspect DKMS status'
     [ -z "$dkms_modules" ] || die 'DKMS detected'
 fi
 # Check the live mount table for a separate boot volume before writing boot files and use the
@@ -316,7 +328,11 @@ if [ "$family" = apk ]; then key=kvmnet.ec.pub; fi
 # https://curl.se/docs/manpage.html#--proto
 # https://curl.se/docs/manpage.html#--retry
 # https://manpages.debian.org/trixie/coreutils/sha256sum.1.en.html#DESCRIPTION
-curl -fsSL --proto '=https' --retry 3 "$base/keys/$key" -o "$tmp/key"
+# Ignore ambient curl configuration and bound each small public-key transfer.
+# https://curl.se/docs/manpage.html#--disable
+# https://curl.se/docs/manpage.html#--connect-timeout
+# https://curl.se/docs/manpage.html#--max-time
+curl --disable -fsSL --proto '=https' --connect-timeout 15 --max-time 60 --retry 3 "$base/keys/$key" -o "$tmp/key"
 (cd "$tmp" && printf '%s  key\n' "$pin" | sha256sum -c -) || die 'Public key SHA-256 mismatch'
 # Defer selection until all requested driver packages have been verified.
 # Publish complete files without replacing any existing state. The native

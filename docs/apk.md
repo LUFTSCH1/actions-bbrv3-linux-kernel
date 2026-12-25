@@ -15,7 +15,7 @@ umask 022
 registrations=
 modules=
 if [ -d /var/lib/dkms ]; then registrations=$(find /var/lib/dkms -name dkms.conf -print); fi
-if command -v dkms >/dev/null; then modules=$(dkms status); fi
+if command -v dkms >/dev/null; then modules=$(dkms status </dev/null); fi
 if [ -n "$registrations$modules" ]; then
     printf 'DKMS detected. Keep the distribution kernel.\n%s\n%s\n' "$registrations" "$modules" >&2
     exit 1
@@ -44,7 +44,7 @@ read -r PIN
 case "$PIN" in *[!0-9A-Fa-f]*) echo 'Invalid SHA-256.' >&2; exit 1 ;; esac
 key=$(mktemp)
 trap 'rm -f "$key"' EXIT
-curl -fsSL --proto '=https' --retry 3 "$BASE/keys/kvmnet.ec.pub" -o "$key"
+curl --disable -fsSL --proto '=https' --connect-timeout 15 --max-time 60 --retry 3 "$BASE/keys/kvmnet.ec.pub" -o "$key"
 printf '%s  %s\n' "$PIN" "$key" | sha256sum -c -
 mkdir -p /etc/apk/keys /etc/apk/repositories.d
 cp "$key" /etc/apk/keys/kvmnet.ec.pub
