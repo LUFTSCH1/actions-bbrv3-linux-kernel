@@ -163,6 +163,32 @@ class Install(unittest.TestCase):
         self.assertFalse(any((self.root / "scratch dir").iterdir()))
         return result.returncode
 
+    # The installer runs before the packaged selector can enforce its file checks.
+    # Even a dangling link must stop the transaction before fetching repository keys.
+    # https://manpages.debian.org/trixie/dash/dash.1.en.html#Builtins
+    def test_reject_redirected_policy_before_download(self) -> None:
+        self.state.write_text("not a directory\n")
+        self.assertNotEqual(self.invoke("apt", standalone=True), 0)
+        self.assertNotIn("curl ", self.calls)
+        self.state.unlink()
+        self.state.mkdir()
+        for guide, family in (("apt", "deb"), ("dnf", "rpm"), ("apk", "apk")):
+            (self.state / "family").write_text(family + "\n")
+            (self.state / "original").write_text(STOCK[guide] + "\n")
+            for name in ("family", "original", "selected"):
+                with self.subTest(guide=guide, name=name):
+                    path = self.state / name
+                    backup = self.root / name
+                    if path.exists():
+                        path.rename(backup)
+                    path.symlink_to(backup)
+                    self.assertNotEqual(self.invoke(guide, standalone=True), 0, self.output)
+                    self.assertNotIn("curl ", self.calls)
+                    self.assertTrue(path.is_symlink())
+                    path.unlink()
+                    if backup.exists():
+                        backup.rename(path)
+
     # A failure before selection must permit the next native first install.
     # A recorded restore and a file replaced during the transaction must survive.
     # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-idempotency

@@ -81,7 +81,8 @@ fresh=no
 # directory as the destination and silently leave the old selection in use.
 # https://man7.org/linux/man-pages/man2/rename.2.html#DESCRIPTION
 # https://manpages.debian.org/trixie/coreutils/mv.1.en.html#DESCRIPTION
-[ ! -L "$state" ] || die 'Unexpected boot policy symlink'
+# https://manpages.debian.org/trixie/dash/dash.1.en.html#Builtins
+[ ! -L "$state" ] && { [ ! -e "$state" ] || [ -d "$state" ]; } || die "Unexpected path at $state"
 for item in family original selected; do
     path=$state/$item
     [ ! -L "$path" ] && { [ ! -e "$path" ] || [ -f "$path" ]; } || die "Unexpected file at $path"

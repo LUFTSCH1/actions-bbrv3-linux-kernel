@@ -140,7 +140,15 @@ running=$(uname -r)
 # Preserve it on failure. Incomplete state is not a new install.
 # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-idempotency
 state=/etc/kvmnet
-[ ! -L "$state" ] || die 'Unexpected boot policy symlink'
+# This standalone entry point runs before kvmnet is installed. Enforce the same file
+# types before fetching keys or opening policy files. A FIFO could block cat indefinitely.
+# https://manpages.debian.org/trixie/dash/dash.1.en.html#Builtins
+# https://man7.org/linux/man-pages/man7/fifo.7.html#DESCRIPTION
+[ ! -L "$state" ] && { [ ! -e "$state" ] || [ -d "$state" ]; } || die "Unexpected path at $state"
+for item in family original selected; do
+    path=$state/$item
+    [ ! -L "$path" ] && { [ ! -e "$path" ] || [ -f "$path" ]; } || die "Unexpected file at $path"
+done
 recorded=
 original=$running
 if [ -e "$state/family" ]; then
