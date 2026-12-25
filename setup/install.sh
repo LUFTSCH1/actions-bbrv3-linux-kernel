@@ -25,8 +25,14 @@
 # https://pubs.opengroup.org/onlinepubs/9799919799/utilities/id.html#tag_20_59_04
 set -eu
 export LC_ALL=C
+# A relative TMPDIR must resolve below the caller even when the login
+# shell exports a directory search path. Keep cd out of that search.
+# https://manpages.debian.org/trixie/dash/dash.1.en.html#Builtins
+# https://manpages.debian.org/trixie/coreutils/mktemp.1.en.html#DESCRIPTION
+unset CDPATH
 die() { echo "kvmnet: $*" >&2; exit 1; }
-[ "$(id -u)" = 0 ] || die 'Run as root'
+uid=$(id -u)
+[ "$uid" = 0 ] || die 'Run as root'
 [ "$#" -ge 2 ] || die 'Expected URL and public key SHA-256'
 base=${1%/}
 pin=$2
@@ -75,7 +81,8 @@ esac
 case "$pin" in *[!a-fA-F0-9]*) die 'Invalid SHA-256' ;; esac
 # Limit the installer to the machine names used by the two tested release builds.
 # https://man7.org/linux/man-pages/man1/uname.1.html#DESCRIPTION
-case "$(uname -m)" in x86_64|aarch64) ;; *) die 'Unsupported CPU' ;; esac
+cpu=$(uname -m)
+case "$cpu" in x86_64|aarch64) ;; *) die 'Unsupported CPU' ;; esac
 # The SecureBoot byte follows four attribute bytes. Only a successful
 # read of zero permits an unsigned image to become the default.
 # https://uefi.org/specs/UEFI/2.10/03_Boot_Manager.html#globally-defined-variables
@@ -128,6 +135,21 @@ rootfs=$(awk '$2=="/" {fs=$3} END {print fs}' /proc/mounts)
 # https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L15-L25
 tracker=luft-linux-bbrv3-server
 running=$(uname -r)
+[ -n "$running" ] || die 'Unknown running release'
+# A recorded restore has a complete family/original pair and no selection.
+# Preserve it on failure. Incomplete state is not a new install.
+# https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-idempotency
+state=/etc/kvmnet
+[ ! -L "$state" ] || die 'Unexpected boot policy symlink'
+recorded=
+original=$running
+if [ -e "$state/family" ]; then
+    recorded=$(cat "$state/family")
+    original=$(cat "$state/original")
+    [ -n "$recorded" ] && [ -n "$original" ] || die 'Incomplete boot policy'
+elif [ -e "$state/original" ] || [ -e "$state/selected" ]; then
+    die 'Incomplete boot policy'
+fi
 # Select tested distributions by os-release ID. The native RPM implementation also requires grubby
 # to report a usable default before installation.
 # https://man7.org/linux/man-pages/man5/os-release.5.html#DESCRIPTION
@@ -137,11 +159,18 @@ running=$(uname -r)
 case "$ID" in
     debian|ubuntu)
         family=deb
+        # A native kernel needs the corresponding dpkg architecture. A substitution
+        # inside the source heredoc would hide a failed dpkg invocation.
+        # https://manpages.debian.org/trixie/dpkg/dpkg.1.en.html#ACTIONS
+        # https://manpages.debian.org/trixie/apt/sources.list.5.en.html#THE_DEB_AND_DEB-SRC_TYPES:_OPTIONS
+        arch=$(dpkg --print-architecture)
+        case "$cpu:$arch" in x86_64:amd64|aarch64:arm64) ;; *) die 'Unsupported dpkg architecture' ;; esac
         [ -s /boot/grub/grub.cfg ] || die 'GRUB 2 required' ;;
     fedora|rocky)
         family=rpm
         command -v grubby >/dev/null || die 'Install grubby first'
-        grubby --default-kernel >/dev/null || die 'Working grubby configuration required' ;;
+        default=$(grubby --default-kernel)
+        [ -s "$default" ] || die 'Working grubby configuration required' ;;
     # Alpine's small image deliberately omits both GPU stacks. Require the v3 index reader and the
     # trigger that builds the fixed-name initramfs.
     # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-repositories.5.scd#L41-L50
@@ -149,7 +178,8 @@ case "$ID" in
     alpine)
         [ -z "$driver" ] && [ "$amdgpu" = no ] || die 'GPU modules require DEB or RPM'
         family=apk
-        apk --version | grep -Eq 'apk-tools 3\.|apk-tools version 3\.' || die 'apk-tools 3 required'
+        apk_version=$(apk --version)
+        printf '%s\n' "$apk_version" | grep -Eq 'apk-tools 3\.|apk-tools version 3\.' || die 'apk-tools 3 required'
         [ -s /boot/grub/grub.cfg ] || [ -s /etc/update-extlinux.conf ] || die 'GRUB or Extlinux required'
         if [ -f /etc/mkinitfs/mkinitfs.conf ]; then
             disabled=$(set +u; . /etc/mkinitfs/mkinitfs.conf >/dev/null; printf %s "${disable_trigger:-}")
@@ -165,15 +195,16 @@ case "$ID" in
         # The other flavour may coexist on disk.
         # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-info.8.scd#L42-L46
         # https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L15-L29
-        original=$running
-        if [ -s /etc/kvmnet/family ]; then
-            original=$(cat /etc/kvmnet/original) || die 'Unknown kernel origin'
-        fi
         case "$original" in
             *-virt|*-lts) fallback=${original##*-} ;;
             *) die 'Unknown kernel origin' ;;
         esac
+        # An installed package can carry a broken trigger flag. Use the same
+        # status check as the post-commit hook before replacing Alpine's image.
+        # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-query.8.scd#L114-L123
         apk info -e "linux-$fallback" >/dev/null || die "Install linux-$fallback"
+        status=$(apk query --installed --fields status "linux-$fallback")
+        [ "$status" = 'Status: installed' ] || die "Check linux-$fallback before installing"
         [ -s "/boot/vmlinuz-$fallback" ] || die "Missing image $fallback"
         [ -s "/boot/initramfs-$fallback" ] || die "Missing /boot/initramfs-$fallback" ;;
     *) die "Unsupported distribution $ID" ;;
@@ -183,6 +214,7 @@ esac
 # https://man7.org/linux/man-pages/man5/proc_pid_mounts.5.html#DESCRIPTION
 # https://manpages.debian.org/trixie/dpkg/dpkg-query.1.en.html#OPTIONS
 # https://rpm.org/docs/6.1.x/man/rpm.8#QUERY_OPTIONS
+[ -z "$recorded" ] || [ "$recorded" = "$family" ] || die 'Distribution mismatch'
 case "$rootfs:$family" in
     ext[234]:*|xfs:*|btrfs:deb|btrfs:rpm) ;;
     *) die "Unsupported root filesystem $rootfs" ;;
@@ -190,10 +222,29 @@ esac
 if [ "$family" != apk ]; then
     [ -s "/boot/vmlinuz-$running" ] || die 'No matching local boot image'
     case "$running" in
-        *-"$tracker"-*) [ -s /etc/kvmnet/family ] || die 'Unknown kernel origin' ;;
+        *-"$tracker"-*)
+            # An original ABI may already have been pruned. Ask the installed
+            # selector which matching distribution version replaced it.
+            # https://kernel-team.pages.debian.net/kernel-handbook/ch-packaging.html#s-arch-dep
+            # https://rpm.org/docs/6.1.x/man/rpm.8#QUERY_OPTIONS
+            [ -n "$recorded" ] || die 'Unknown kernel origin'
+            policy=$(/usr/sbin/kvmnet status)
+            fallback=$(printf '%s\n' "$policy" | sed -n 's/^fallback=//p')
+            case "$fallback" in ''|*[!a-zA-Z0-9.+_-]*) die 'No distribution fallback' ;; esac
+            [ -s "/boot/vmlinuz-$fallback" ] || die 'Missing fallback image'
+            if [ "$family" = deb ]; then
+                initrd=/boot/initrd.img-$fallback
+            else
+                initrd=/boot/initramfs-$fallback.img
+            fi
+            [ -s "$initrd" ] || die 'Missing fallback initramfs' ;;
         *)
             if [ "$family" = deb ]; then
-                dpkg-query -S "/boot/vmlinuz-$running" | grep -q '^linux-image-' || die 'No distribution fallback'
+                owner=$(dpkg-query -S "/boot/vmlinuz-$running") || die 'No distribution fallback'
+                case "$owner" in
+                    linux-image-"$running":*|linux-image-"$running"-unsigned:*|linux-image-unsigned-"$running":*) ;;
+                    *) die 'No distribution fallback' ;;
+                esac
                 [ -s "/boot/initrd.img-$running" ] || die 'Missing fallback initramfs'
             else
                 rpm -q "kernel-core-$running" >/dev/null || die 'Expected stock kernel-core'
@@ -205,18 +256,51 @@ fi
 # unpacking, boot files and optional GPU payloads.
 # https://pubs.opengroup.org/onlinepubs/9799919799/utilities/df.html#tag_20_33_04
 # https://pubs.opengroup.org/onlinepubs/9799919799/utilities/df.html#tag_20_33_10
-free_kib() { df -Pk "$1" | awk 'END {print $4}'; }
+# Preserve a failed df status even on a partial report.
+# https://manpages.debian.org/trixie/dash/dash.1.en.html#Pipelines
+free_kib() {
+    report=$(df -Pk "$1") || return 1
+    printf '%s\n' "$report" | awk 'END {print $4}'
+}
 if [ "$family" = apk ]; then boot=32768; total=65536; else boot=65536; total=163840; fi
 if [ -n "$driver" ]; then total=262144; fi
 if [ "$amdgpu" = yes ]; then total=$((total + 98304)); fi
-[ "$(free_kib /boot)" -ge "$boot" ] && [ "$(free_kib /)" -ge "$total" ] || die 'Insufficient free space'
+boot_free=$(free_kib /boot)
+root_free=$(free_kib /)
+[ "$boot_free" -ge "$boot" ] && [ "$root_free" -ge "$total" ] || die 'Insufficient free space'
 # Stage key retrieval in a private temporary directory and clean it up on failure. Package
 # managers must be able to read the installed public files.
 # https://man7.org/linux/man-pages/man1/mktemp.1.html#DESCRIPTION
 # https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#trap
 umask 022
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+pending=
+# A failed first transaction must not look like an intentional restore to
+# subsequent native hooks. Remove only our links, never a prior policy or a
+# replacement installed by another process. Both links live on the same mount.
+# https://manpages.debian.org/trixie/coreutils/ln.1.en.html#DESCRIPTION
+# https://manpages.debian.org/trixie/dash/dash.1.en.html#Builtins
+# https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#trap
+cleanup() {
+    if [ -n "$pending" ]; then
+        if [ ! -s "$state/selected" ]; then
+            for entry in family original; do
+                # Compare the link identities, including across a replacement
+                # with identical contents. stat does not dereference a new symlink.
+                # https://manpages.debian.org/trixie/coreutils/stat.1.en.html#DESCRIPTION
+                [ -f "$state/$entry" ] || continue
+                if ours=$(stat -c '%d:%i' "$pending/$entry") &&
+                    current=$(stat -c '%d:%i' "$state/$entry") && [ "$ours" = "$current" ]; then
+                    rm -f "$state/$entry"
+                fi
+            done
+        fi
+        rm -rf "$pending"
+    fi
+    rm -rf "$tmp"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 key=archive.asc
 if [ "$family" = apk ]; then key=kvmnet.ec.pub; fi
 # Restrict redirects to HTTPS and retry transient transport failures. Check the downloaded key
@@ -226,15 +310,19 @@ if [ "$family" = apk ]; then key=kvmnet.ec.pub; fi
 # https://manpages.debian.org/trixie/coreutils/sha256sum.1.en.html#DESCRIPTION
 curl -fsSL --proto '=https' --retry 3 "$base/keys/$key" -o "$tmp/key"
 (cd "$tmp" && printf '%s  key\n' "$pin" | sha256sum -c -) || die 'Public key SHA-256 mismatch'
-# Record the initial release once. The package hooks use this state to defer first selection to
-# the explicit selection at the end of installation.
+# Defer selection until all requested driver packages have been verified.
+# Publish complete files without replacing any existing state. The native
+# selector commits the choice by writing selected on success.
 # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-idempotency
-mkdir -p /etc/kvmnet
-if [ ! -s /etc/kvmnet/family ]; then
-    printf '%s\n' "$family" > /etc/kvmnet/family
-    printf '%s\n' "$running" > /etc/kvmnet/original
+# https://manpages.debian.org/trixie/coreutils/ln.1.en.html#DESCRIPTION
+if [ -z "$recorded" ]; then
+    mkdir -p "$state"
+    pending=$(mktemp -d "$state/.install.XXXXXX")
+    printf '%s\n' "$running" > "$pending/original"
+    printf '%s\n' "$family" > "$pending/family"
+    ln "$pending/original" "$state/original"
+    ln "$pending/family" "$state/family"
 fi
-[ "$(cat /etc/kvmnet/family)" = "$family" ] || die 'Distribution mismatch'
 # Pass each tracker as a separate operand. Only DEB and RPM offer optional GPU trackers.
 # https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#set
 # https://www.debian.org/doc/debian-policy/ch-controlfields.html#package
@@ -255,7 +343,7 @@ Types: deb
 URIs: $base/apt
 Suites: stable
 Components: main
-Architectures: $(dpkg --print-architecture)
+Architectures: $arch
 Signed-By: /etc/apt/keyrings/kvmnet.asc
 EOF
         # Treat any failed refresh as fatal. Request a noninteractive install and refuse a solver
@@ -283,7 +371,14 @@ gpgkey=file:///etc/pki/rpm-gpg/KVMNET
 includepkgs=luft-linux-bbrv3-server,luft-linux-bbrv3-server-nvidia-*,luft-linux-bbrv3-server-amdgpu,kvmnet-image-*,kvmnet-drm-*,kvmnet-nvidia-*,kvmnet-amdgpu-*
 metadata_expire=1h
 EOF
-        dnf -y --refresh install "$@" ;;
+        # Require a fresh project index for this operation without changing
+        # distribution-wide behaviour during unrelated upgrades.
+        # Ask the solver for the best available version of each explicit tracker.
+        # https://dnf.readthedocs.io/en/latest/command_ref.html#install-examples
+        # https://dnf5.readthedocs.io/en/latest/dnf5.8.html#best-option-ref-label
+        # https://dnf.readthedocs.io/en/latest/conf_ref.html#skip-if-unavailable-label
+        # https://dnf5.readthedocs.io/en/latest/dnf5.conf.5.html#skip-if-unavailable-options-label
+        dnf -y --refresh --setopt=kvmnet.skip_if_unavailable=false --best install "$@" ;;
     # Install the named APK verification key and use a tagged v3 source so unrelated packages do
     # not select it by default.
     # https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk.8.scd#L465-L475
@@ -309,7 +404,8 @@ esac
 # https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/README.md#L16-L21
 # https://github.com/torvalds/linux/blob/v7.4/drivers/gpu/drm/amd/amdgpu/Kconfig#L3-L37
 if [ -n "$driver" ]; then
-    [ "$(cat /usr/share/kvmnet/nvidia-version)" = "$driver" ] || die 'Missing NVIDIA tracking package'
+    actual=$(cat /usr/share/kvmnet/nvidia-version) &&
+        [ "$actual" = "$driver" ] || die 'Missing NVIDIA tracking package'
 fi
 if [ "$amdgpu" = yes ]; then
     [ -s /usr/share/kvmnet/amdgpu-abi ] || die 'Missing AMDGPU tracking package'

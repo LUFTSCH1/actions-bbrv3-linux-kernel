@@ -126,7 +126,12 @@ EOF
             # tracker cannot be mistaken for the kernel tracker on either DNF generation.
             # https://dnf.readthedocs.io/en/latest/command_ref.html#repoquery-command
             # https://dnf5.readthedocs.io/en/latest/commands/repoquery.8.html#formatting-options
+            # Fail this refresh on an unavailable project source, even when
+            # the client distribution enables skipping in its global config.
+            # https://dnf.readthedocs.io/en/latest/conf_ref.html#skip-if-unavailable-label
+            # https://dnf5.readthedocs.io/en/latest/dnf5.conf.5.html#skip-if-unavailable-options-label
             dnf --setopt=reposdir=/tmp/repos --forcearch="$arch" -y --refresh \
+                --setopt="kvmnet-$arch.skip_if_unavailable=false" \
                 repoquery --available --queryformat="=%{name}-%{version}-%{release}.%{arch}=" > /tmp/available
             for name in luft-linux-bbrv3-server "luft-linux-bbrv3-server-nvidia-$DRIVER" \
                 luft-linux-bbrv3-server-amdgpu "kvmnet-image-$ABI" "kvmnet-nvidia-$ABI" \

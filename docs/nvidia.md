@@ -20,10 +20,11 @@
 重启前核对目标 ABI、依赖和固件目录。`modinfo -F firmware` 列出多款芯片的固件，只需匹配实际设备。
 
 ```sh
-abi=$(cat /usr/lib/kvmnet/abi)
-modinfo -k "$abi" -F version nvidia
-modinfo -k "$abi" -F firmware nvidia
-modprobe -S "$abi" --show-depends nvidia_uvm
+abi=$(cat /usr/lib/kvmnet/abi) &&
+test -n "$abi" &&
+modinfo -k "$abi" -F version nvidia &&
+modinfo -k "$abi" -F firmware nvidia &&
+modprobe -S "$abi" --show-depends nvidia_uvm &&
 sudo kvmnet status
 ```
 

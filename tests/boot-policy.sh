@@ -729,7 +729,7 @@ grep -qxF 'state=.' "$tmp/kvmnet"
 cp setup/lib/fallback.sh "$tmp"
 # Stop preflight before networking. Check the fallback and native trigger before any install.
 # https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L1-L10
-sed 's|/etc/kvmnet/|./|g; s|/usr/share/kvmnet/|./|g
+sed 's|^state=/etc/kvmnet$|state=.|; s|/usr/share/kvmnet/|./|g
     s|/boot/[^*]|.&|g; s| /boot ]| ./boot ]|g; s|/etc/|./|g; s|/proc/|./|g; s|/sys/|./|g
     s|/var/lib/dkms|./dkms-db|g; s|/\.dockerenv|./.dockerenv|g' setup/install.sh >> "$tmp/preflight"
 sed 's|/boot/|./boot/|g; s|/lib/modules/|./modules/|g' setup/lib/boot.sh > "$tmp/apk-boot.sh"
@@ -1013,7 +1013,25 @@ EOF
         sh kvmnet configure "$format"
         [ "$(cat family)" = "$format" ] && cmp running original || die 'Missing distribution state'
         [ "$(cat menu-target)" = "$abi $stock" ] && cmp abi selected || die 'Missing boot selection'
+        # Reject malformed targets and a failed state allocation before the
+        # loader changes. Preserve the previous record across a failed refresh.
+        # https://man7.org/linux/man-pages/man2/rename.2.html#DESCRIPTION
+        echo local > menu-target
+        mv selected previous-selection
+        mkdir selected
+        if sh kvmnet select 2>/dev/null; then die 'Accepted a directory as the selection'; fi
+        rmdir selected
+        ln -s previous-selection selected
+        if sh kvmnet select 2>/dev/null; then die 'Followed a redirected selection'; fi
+        rm selected
+        mv previous-selection selected
+        echo 'mktemp() { return 1; }' >> boot.sh
+        if sh kvmnet select 2>/dev/null; then die 'Selected before staging the record'; fi
+        grep -qx local menu-target && cmp abi selected || die 'Changed loader on failed staging'
         echo 'select_kernel() { return 1; }' > boot.sh
+        if sh kvmnet select 2>/dev/null; then die 'Ignored loader failure'; fi
+        cmp abi selected
+        for path in .select.*; do [ ! -e "$path" ] || die 'Leaked a staged selection'; done
         if sh kvmnet restore 2>/dev/null; then die 'Ignored restore failure'; fi
         cmp abi selected
         echo 'select_kernel() { echo "$*" > menu-target; }' > boot.sh

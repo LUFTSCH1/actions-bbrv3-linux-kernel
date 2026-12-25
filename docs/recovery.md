@@ -22,6 +22,7 @@ dpkg-query -W -f='${db:Status-Abbrev} ${binary:Package}\n' luft-linux-bbrv3-serv
 
 ```sh
 abi=$(cat /usr/lib/kvmnet/abi) &&
+test -n "$abi" &&
 apt-get -s purge luft-linux-bbrv3-server "linux-image-$abi"
 ```
 
@@ -76,7 +77,7 @@ kvmnet restore
 ### Debian 与 Ubuntu
 
 ```sh
-dpkg-query -W 'linux-image-*-luft-linux-bbrv3-server-*'
+dpkg-query -W 'linux-image-*-luft-linux-bbrv3-server-*' &&
 apt-get purge luft-linux-bbrv3-server
 ```
 
@@ -85,7 +86,7 @@ apt-get purge luft-linux-bbrv3-server
 ### Fedora 与 Rocky Linux
 
 ```sh
-rpm -qa 'kvmnet-image-*'
+rpm -qa 'kvmnet-image-*' &&
 dnf remove --noautoremove luft-linux-bbrv3-server
 ```
 
@@ -96,7 +97,20 @@ dnf remove --noautoremove luft-linux-bbrv3-server
 [apk 在卸载前脚本失败后仍会删除文件](https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/src/database.c#L3224-L3233)。卸载前核对 `uname -r` 以 `-virt` 或 `-lts` 结尾，并确认[默认启动项](apk.md#检查引导菜单)指向该原厂内核。
 
 ```sh
+(
+set -eu
+running=$(uname -r)
+case "$running" in
+    *-virt|*-lts) fallback=${running##*-} ;;
+    *) echo 'Boot linux-virt or linux-lts first.' >&2; exit 1 ;;
+esac
+test ! -s /etc/kvmnet/selected || { echo 'Run kvmnet restore first.' >&2; exit 1; }
+status=$(apk query --installed --fields status "linux-$fallback")
+test "$status" = 'Status: installed'
+test -s "/boot/vmlinuz-$fallback"
+test -s "/boot/initramfs-$fallback"
 apk del luft-linux-bbrv3-server
+)
 ```
 
 卸载时，Extlinux 的 `default=kvmnet` 会改回记录的原厂内核变体名，GRUB 的项目钩子随包清理。发行版的 `/boot` 触发器负责刷新菜单。如果禁用了触发器，重启前手动执行 `update-extlinux` 或 `update-grub`。核对菜单后移除 `/etc/apk/repositories.d/kvmnet.list` 和 `/etc/apk/keys/kvmnet.ec.pub`。

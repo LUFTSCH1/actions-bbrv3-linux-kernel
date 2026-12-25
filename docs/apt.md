@@ -12,30 +12,36 @@
 (
 set -eu
 umask 022
-if command -v dkms >/dev/null; then
-    modules=$(dkms status)
-    if [ -n "$modules" ]; then
-        printf 'DKMS detected. Keep the distribution kernel.\n%s\n' "$modules" >&2
-        exit 1
-    fi
+registrations=
+modules=
+if [ -d /var/lib/dkms ]; then registrations=$(find /var/lib/dkms -name dkms.conf -print); fi
+if command -v dkms >/dev/null; then modules=$(dkms status); fi
+if [ -n "$registrations$modules" ]; then
+    printf 'DKMS detected. Keep the distribution kernel.\n%s\n%s\n' "$registrations" "$modules" >&2
+    exit 1
 fi
+arch=$(dpkg --print-architecture)
+case "$arch" in amd64|arm64) ;; *) echo 'Unsupported dpkg architecture.' >&2; exit 1 ;; esac
 BASE=https://luftsch1.github.io/linux-kernel-bbrv3-server
 apt-get update --error-on=any
-apt-get install ca-certificates curl
+apt-get --no-remove install ca-certificates curl
 
 printf 'archive.asc SHA-256: '
 read -r PIN
+[ "${#PIN}" -eq 64 ] || { echo 'Expected a 64-digit SHA-256.' >&2; exit 1; }
+case "$PIN" in *[!0-9A-Fa-f]*) echo 'Invalid SHA-256.' >&2; exit 1 ;; esac
 key=$(mktemp)
 trap 'rm -f "$key"' EXIT
 curl -fsSL --proto '=https' --retry 3 "$BASE/keys/archive.asc" -o "$key"
 printf '%s  %s\n' "$PIN" "$key" | sha256sum -c -
 install -Dm644 "$key" /etc/apt/keyrings/kvmnet.asc
+mkdir -p /etc/apt/sources.list.d
 cat > /etc/apt/sources.list.d/kvmnet.sources <<EOF
 Types: deb
 URIs: $BASE/apt
 Suites: stable
 Components: main
-Architectures: $(dpkg --print-architecture)
+Architectures: $arch
 Signed-By: /etc/apt/keyrings/kvmnet.asc
 EOF
 

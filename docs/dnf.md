@@ -10,25 +10,30 @@ DNF 4 和 DNF 5 使用同一份配置。以 root 身份执行以下命令。提�
 (
 set -eu
 umask 022
-if command -v dkms >/dev/null; then
-    modules=$(dkms status)
-    if [ -n "$modules" ]; then
-        printf 'DKMS detected. Keep the distribution kernel.\n%s\n' "$modules" >&2
-        exit 1
-    fi
+registrations=
+modules=
+if [ -d /var/lib/dkms ]; then registrations=$(find /var/lib/dkms -name dkms.conf -print); fi
+if command -v dkms >/dev/null; then modules=$(dkms status); fi
+if [ -n "$registrations$modules" ]; then
+    printf 'DKMS detected. Keep the distribution kernel.\n%s\n%s\n' "$registrations" "$modules" >&2
+    exit 1
 fi
 BASE=https://luftsch1.github.io/linux-kernel-bbrv3-server
 dnf install ca-certificates grubby dracut
 command -v curl >/dev/null || dnf install curl
-grubby --default-kernel
+default=$(grubby --default-kernel)
+test -s "$default"
 
 printf 'archive.asc SHA-256: '
 read -r PIN
+[ "${#PIN}" -eq 64 ] || { echo 'Expected a 64-digit SHA-256.' >&2; exit 1; }
+case "$PIN" in *[!0-9A-Fa-f]*) echo 'Invalid SHA-256.' >&2; exit 1 ;; esac
 key=$(mktemp)
 trap 'rm -f "$key"' EXIT
 curl -fsSL --proto '=https' --retry 3 "$BASE/keys/archive.asc" -o "$key"
 printf '%s  %s\n' "$PIN" "$key" | sha256sum -c -
 install -Dm644 "$key" /etc/pki/rpm-gpg/KVMNET
+mkdir -p /etc/yum.repos.d
 cat > /etc/yum.repos.d/kvmnet.repo <<EOF
 [kvmnet]
 name=linux-kernel-bbrv3-server
@@ -41,13 +46,13 @@ includepkgs=luft-linux-bbrv3-server,luft-linux-bbrv3-server-nvidia-*,luft-linux-
 metadata_expire=1h
 EOF
 
-dnf --refresh install luft-linux-bbrv3-server
+dnf --refresh --setopt=kvmnet.skip_if_unavailable=false --best install luft-linux-bbrv3-server
 kvmnet status
 grubby --default-kernel
 )
 ```
 
-**已添加软件源**时，直接运行 `dnf --refresh install luft-linux-bbrv3-server`。
+**已添加软件源**时，直接运行 `dnf --refresh --setopt=kvmnet.skip_if_unavailable=false --best install luft-linux-bbrv3-server`。
 
 ## 重启与验证
 
@@ -64,10 +69,10 @@ rpm -q luft-linux-bbrv3-server kernel-core
 ## 更新
 
 ```sh
-dnf upgrade --refresh
+dnf upgrade --refresh --setopt=kvmnet.skip_if_unavailable=false
 ```
 
-确认已选装的 GPU 驱动与内核一起更新。升级后按[重启与验证](#重启与验证)检查。发行版内核沿用 DNF 的 `installonly_limit`。项目镜像按 ABI 单独命名，清理时保留正在运行的内核、待验证的新内核、可启动的发行版内核及各自的模块。
+安装与更新命令要求项目源[刷新成功](https://dnf5.readthedocs.io/en/latest/dnf5.conf.5.html#skip-if-unavailable-options-label)，仅对本次命令生效。确认已选装的 GPU 驱动与内核一起更新。升级后按[重启与验证](#重启与验证)检查。发行版内核沿用 DNF 的 `installonly_limit`。项目镜像按 ABI 单独命名，清理时保留正在运行的内核、待验证的新内核、可启动的发行版内核及各自的模块。
 
 只检查更新可用 [DNF 4 的 `dnf --refresh check-update luft-linux-bbrv3-server`](https://dnf.readthedocs.io/en/latest/command_ref.html#check-update-command) 或 [DNF 5 的 `dnf5 --refresh check-upgrade luft-linux-bbrv3-server`](https://dnf5.readthedocs.io/en/latest/commands/check-upgrade.8.html)。退出码 100 表示有更新，0 表示没有更新。
 
@@ -88,8 +93,9 @@ dnf upgrade --refresh
 与 [Linux 的 RPM 打包脚本](https://github.com/torvalds/linux/blob/master/scripts/package/kernel.spec) 一样，镜像包保留 `modules.order`、`modules.builtin` 等 Kbuild 文件。由 `depmod` 生成的索引按 [RPM 文件规则](https://rpm.org/docs/latest/manual/spec.html) 记为 `%ghost`，安装、增删驱动时在目标系统更新。仅解包检查时，缺少 `modules.dep` 属于预期行为。
 
 ```sh
-abi=$(cat /usr/lib/kvmnet/abi)
-rpm -q --licensefiles "kvmnet-image-$abi"
+abi=$(cat /usr/lib/kvmnet/abi) &&
+test -n "$abi" &&
+rpm -q --licensefiles "kvmnet-image-$abi" &&
 modprobe -S "$abi" --show-depends sch_fq_pie
 ```
 
@@ -105,11 +111,12 @@ GRUB 插件会先于 RPM 删除 `vmlinuz`、`config` 和 `System.map`。这三�
 
 ## 修复启动项
 
-登记失败时不要重启。先修复系统插件或空间问题，再重装对应的镜像包。以下命令适用于已安装跟踪包的系统。
+登记失败时不要重启。先修复系统插件或空间问题，再重装对应的镜像包和跟踪包。这样会重新执行镜像登记和启动选择，首次安装未写入启动策略时也能重试。软件源须仍提供该版本。以下命令适用于已安装跟踪包的系统。
 
 ```sh
-abi=$(cat /usr/lib/kvmnet/abi)
-dnf reinstall "kvmnet-image-$abi"
+abi=$(cat /usr/lib/kvmnet/abi) &&
+test -n "$abi" &&
+dnf --refresh --setopt=kvmnet.skip_if_unavailable=false reinstall "kvmnet-image-$abi" luft-linux-bbrv3-server &&
 grubby --info=ALL
 ```
 

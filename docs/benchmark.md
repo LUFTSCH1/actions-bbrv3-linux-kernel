@@ -13,6 +13,8 @@
 仅在受控网络测试。记录两端的 `iperf3 --version`，对端运行 `iperf3 -s`，只允许测试机访问。将 `peer` 设为对端 IP，每一轮使用独立目录。下面四次传输均不限速，若各跑满 1 Gbit/s，含预热的载荷合计约 16.5 GB。
 
 ```sh
+(
+set -eu
 out=$(mktemp -d)
 uname -a > "$out/kernel"
 for flows in 1 4
@@ -21,6 +23,7 @@ do
     iperf3 -c "$peer" -R -P "$flows" -O 3 -t 30 -J > "$out/receive-$flows.json"
 done
 printf '%s\n' "$out"
+)
 ```
 
 [iperf3](https://software.es.net/iperf/invoking.html) 正向测本机 TCP 发送，`-R` 由对端发送。分别记录接收端有效吞吐、发送端重传和每 GiB 消耗的 CPU 时间。用固定请求速率的独立客户端并行测业务 P50、P99 延迟，吞吐测试本身不提供请求延迟。

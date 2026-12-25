@@ -93,19 +93,21 @@ GPU 模块不随普通安装下载。KFD 编入 `amdgpu.ko`。仅安装 NVIDIA �
 
 ```sh
 if test -r /usr/share/kernel/kvmnet/kernel.release; then
-    abi=$(cat /usr/share/kernel/kvmnet/kernel.release)
+    abi=$(cat /usr/share/kernel/kvmnet/kernel.release) &&
     cfg=/boot/config-kvmnet
 else
-    abi=$(cat /usr/lib/kvmnet/abi)
+    abi=$(cat /usr/lib/kvmnet/abi) &&
     cfg=/boot/config-$abi
-fi
+fi &&
+test -n "$abi" &&
 grep -E '^CONFIG_(VIRTIO_BLK|SCSI_VIRTIO|VIRTIO_NET|EXT4_FS|DM_CRYPT|MEGARAID_SAS)=' "$cfg"
 ```
 
 对模块使用 [kmod](https://man7.org/linux/man-pages/man8/modprobe.8.html) 核对文件和依赖。以下命令只查询，不加载。Alpine 的 BusyBox 工具可能不支持版本参数，请使用 `kmod` 提供的命令。
 
 ```sh
-modinfo -k "$abi" -F filename dm_crypt
+test -n "${abi:-}" &&
+modinfo -k "$abi" -F filename dm_crypt &&
 modprobe -S "$abi" --show-depends dm_crypt
 ```
 

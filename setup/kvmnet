@@ -13,7 +13,8 @@ state=/etc/kvmnet
 . "$lib/boot.sh"
 # shellcheck source=setup/lib/fallback.sh
 . "$lib/fallback.sh"
-[ "$(id -u)" = 0 ] || die 'Run as root'
+uid=$(id -u)
+[ "$uid" = 0 ] || die 'Run as root'
 
 # Only automate an installation that owns a boot image for its running release. Alpine uses a
 # flavour suffix for that filename.
@@ -76,6 +77,15 @@ running=$(uname -r)
 [ -n "$running" ] || die 'Unknown running release'
 action=${1:-status}
 fresh=no
+# A redirected path could update a different policy, or make mv treat a
+# directory as the destination and silently leave the old selection in use.
+# https://man7.org/linux/man-pages/man2/rename.2.html#DESCRIPTION
+# https://manpages.debian.org/trixie/coreutils/mv.1.en.html#DESCRIPTION
+[ ! -L "$state" ] || die 'Unexpected boot policy symlink'
+for item in family original selected; do
+    path=$state/$item
+    [ ! -L "$path" ] && { [ ! -e "$path" ] || [ -f "$path" ]; } || die "Unexpected file at $path"
+done
 if [ "$action" != status ] && [ ! -e /.dockerenv ] && [ ! -d /proc/vz ]; then
     # A missing image can mean an unmounted /boot. Check the second fstab field
     # before treating the host as an offline tree. Only grep status 1 means no match.
@@ -91,7 +101,7 @@ if [ "$action" != status ] && [ ! -e /.dockerenv ] && [ ! -d /proc/vz ]; then
     fi
 fi
 if [ "$action" = configure ] && [ ! -e "$state/family" ]; then
-    [ ! -e "$state/original" ] || die 'Incomplete boot policy'
+    [ ! -e "$state/original" ] && [ ! -e "$state/selected" ] || die 'Incomplete boot policy'
     family=$2
     original=$running
     fresh=yes
@@ -99,6 +109,7 @@ if [ "$action" = configure ] && [ ! -e "$state/family" ]; then
 else
     family=$(cat "$state/family")
     original=$(cat "$state/original")
+    [ -n "$original" ] || die 'Missing distribution kernel origin'
     if [ "$action" = configure ]; then
         [ "$family" = "$2" ] || die 'Distribution mismatch'
         if [ ! -s "$state/selected" ]; then
@@ -126,6 +137,10 @@ else
     abi=$(cat "$lib/abi")
     active=$abi
 fi
+# The release is used in boot and module paths. Allow only a single nonempty
+# filename component from the packaged kernel release.
+# https://github.com/torvalds/linux/blob/v7.4/Makefile#L1450-L1457
+case "$abi" in ''|.*|*[!a-zA-Z0-9.+_-]*) die 'Invalid installed kernel release' ;; esac
 installed=$(kernels)
 # Keep discovery and ordering separate. A successful sort cannot certify
 # that the inventory filter read the architecture successfully.
@@ -171,6 +186,30 @@ check_driver() {
     modprobe -S "$1" --show-depends nvidia_uvm >/dev/null
 }
 
+# Stage complete records on the policy filesystem before touching the loader.
+# A write failure must not truncate selected and be mistaken for a restore.
+# Publish by same-filesystem rename after selection. A failed Alpine retry
+# only needs a fresh timestamp when the fallback is already selected.
+# https://man7.org/linux/man-pages/man1/mktemp.1.html#DESCRIPTION
+# https://man7.org/linux/man-pages/man2/rename.2.html#DESCRIPTION
+# https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-idempotency
+record_selection() (
+    set -eu
+    staging=$(mktemp -d "$state/.select.XXXXXX")
+    trap 'rm -rf "$staging"' EXIT
+    if [ "$fresh" = yes ]; then
+        printf '%s\n' "$original" > "$staging/original"
+        printf '%s\n' "$family" > "$staging/family"
+    fi
+    printf '%s\n' "$1" > "$staging/selected"
+    if [ "$#" -eq 2 ]; then select_kernel "$2" "$fallback"; fi
+    if [ "$fresh" = yes ]; then
+        mv "$staging/original" "$state/original"
+        mv "$staging/family" "$state/family"
+    fi
+    mv -f "$staging/selected" "$state/selected"
+)
+
 # In-place Alpine updates can leave a new kernel with an old initramfs. Run this
 # check only for an active policy. The selected file holds the ABI on success and
 # the vendor flavour while awaiting repair.
@@ -192,8 +231,11 @@ check_apk_refresh() {
         # Another failed attempt also rewrites the native suffix. Advance the
         # failure marker without selecting the fallback a second time.
         # https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L39-L46
-        if [ "$selected" != "$fallback" ]; then select_kernel "$fallback" "$fallback"; fi
-        printf '%s\n' "$fallback" > "$state/selected"
+        if [ "$selected" = "$fallback" ]; then
+            record_selection "$fallback"
+        else
+            record_selection "$fallback" "$fallback"
+        fi
         die "Keeping $fallback until the project initramfs is repaired"
     fi
     # Post-commit runs for unrelated changes too. End the hook without touching
@@ -215,12 +257,7 @@ select_project() {
     elif [ "$family" = apk ] && [ -s "$state/selected" ]; then
         check_apk_refresh
     fi
-    select_kernel "$active" "$fallback"
-    if [ "$fresh" = yes ]; then
-        printf '%s\n' "$original" > "$state/original"
-        printf '%s\n' "$family" > "$state/family"
-    fi
-    printf '%s\n' "$abi" > "$state/selected"
+    record_selection "$abi" "$active"
 }
 
 # Report recorded selections separately from the running kernel. A one-shot boot can differ.

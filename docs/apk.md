@@ -4,7 +4,7 @@
 
 适用于 Alpine 3.23 起的 x86_64 和 aarch64 磁盘安装，使用 apk-tools 3，引导器为 Extlinux 或 GRUB 2。最多 8 个逻辑 CPU，无显卡驱动。首次安装前从 `linux-virt` 或 `linux-lts` 启动，确认控制台能选择备用内核，已关闭 Secure Boot，且已启用 mkinitfs 触发器。[检查驱动与空间](#系统要求)
 
-[apk 的安装前脚本报错后仍可继续解包](https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/src/database.c#L2710-L2715)。下面的命令在 `apk add` 前检查 [DKMS 登记](drivers.md#如何核对自己的机器) 和 [mkinitfs 触发器](https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L3-L9)。
+[apk 的安装前脚本报错后仍可继续解包](https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/src/database.c#L2710-L2715)。下面的命令在 `apk add` 前检查 [DKMS 登记](drivers.md#如何核对自己的机器)、[备用内核](#系统要求)和 [mkinitfs 触发器](https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L3-L9)。
 
 以 root 身份执行以下命令。提示输入 `kvmnet.ec.pub SHA-256` 时，粘贴[公钥页](https://luftsch1.github.io/linux-kernel-bbrv3-server/#signing-keys)上 `kvmnet.ec.pub` 的 **文件 SHA-256**（64 位十六进制）。[首次信任](signing.md#首次信任)
 
@@ -26,11 +26,22 @@ if [ -f /etc/mkinitfs/mkinitfs.conf ]; then
         yes|YES|true|TRUE|1) echo 'Enable the mkinitfs trigger before installing.' >&2; exit 1 ;;
     esac
 fi
+running=$(uname -r)
+case "$running" in
+    *-virt|*-lts) fallback=${running##*-} ;;
+    *) echo 'Boot linux-virt or linux-lts first.' >&2; exit 1 ;;
+esac
+status=$(apk query --installed --fields status "linux-$fallback")
+test "$status" = 'Status: installed'
+test -s "/boot/vmlinuz-$fallback"
+test -s "/boot/initramfs-$fallback"
 BASE=https://luftsch1.github.io/linux-kernel-bbrv3-server
 apk add --no-cache ca-certificates curl
 
 printf 'kvmnet.ec.pub SHA-256: '
 read -r PIN
+[ "${#PIN}" -eq 64 ] || { echo 'Expected a 64-digit SHA-256.' >&2; exit 1; }
+case "$PIN" in *[!0-9A-Fa-f]*) echo 'Invalid SHA-256.' >&2; exit 1 ;; esac
 key=$(mktemp)
 trap 'rm -f "$key"' EXIT
 curl -fsSL --proto '=https' --retry 3 "$BASE/keys/kvmnet.ec.pub" -o "$key"
@@ -100,9 +111,10 @@ GRUB 选择与镜像和 initramfs 匹配的启动项。Extlinux 根据 `/usr/sha
 用待启动版本检查引导元数据。升级后，`uname -r` 仍显示正在运行的旧版本。
 
 ```sh
-abi=$(cat /usr/share/kernel/kvmnet/kernel.release)
-grep -Fx -- '-kvmnet' "/lib/modules/$abi/kernel-suffix"
-grep -Fx -- '-kvmnet' "/lib/modules/$abi/initramfs-suffix"
+abi=$(cat /usr/share/kernel/kvmnet/kernel.release) &&
+test -n "$abi" &&
+grep -Fx -- '-kvmnet' "/lib/modules/$abi/kernel-suffix" &&
+grep -Fx -- '-kvmnet' "/lib/modules/$abi/initramfs-suffix" &&
 test -s /boot/initramfs-kvmnet
 ```
 

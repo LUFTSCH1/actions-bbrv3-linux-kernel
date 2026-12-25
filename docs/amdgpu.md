@@ -17,9 +17,10 @@
 3. 按 [APT](apt.md#仓库安装) 或 [DNF](dnf.md#仓库安装) 加源，在安装命令的 `luft-linux-bbrv3-server` 后追加 `luft-linux-bbrv3-server-amdgpu`。使用 [Release 安装器](signing.md#使用-release-安装器)时，给 `install.sh` 加上 `--amdgpu`。混合节点可同时使用 [NVIDIA 选项](nvidia.md)。
 
 ```sh
-abi=$(cat /usr/lib/kvmnet/abi)
-modinfo -k "$abi" -F intree amdgpu
-modprobe -S "$abi" --show-depends amdgpu
+abi=$(cat /usr/lib/kvmnet/abi) &&
+test -n "$abi" &&
+modinfo -k "$abi" -F intree amdgpu &&
+modprobe -S "$abi" --show-depends amdgpu &&
 sudo kvmnet status
 ```
 
