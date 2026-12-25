@@ -41,6 +41,37 @@ SIGNING: Final[bool] = os.environ.get("KVMNET_TEST_SIGNING") == "1"
 # https://docs.python.org/3.11/library/os.html#os.environ
 # https://docs.python.org/3.11/library/subprocess.html#subprocess.run
 class SignaturePolicy(unittest.TestCase):
+    # Hide the parent from Git. The script must stop before creating GNUPGHOME even via
+    # a symlink into a checkout. Stub the provider probe so CI needs no real signing keys.
+    # https://git-scm.com/docs/git#Documentation/git.txt-GITCEILINGDIRECTORIES
+    # https://git-scm.com/docs/gitrepository-layout#_description
+    def test_key_destination_checks_physical_parents(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        repo = root / "repo"
+        (repo / "nested").mkdir(parents=True)
+        link = root / "link"
+        link.symlink_to(repo / "nested")
+        for cmd, body in (("openssl", "echo ML-DSA-65"), ("gpg", "exit 97"), ("gpgconf", ":")):
+            (root / cmd).write_text(f"#!/bin/sh\n{body}\n")
+            (root / cmd).chmod(0o755)
+        env = {"PATH": f"{root}:{os.environ['PATH']}", "GIT_CEILING_DIRECTORIES": str(repo)}
+        subprocess.run(["git", "init", "-q", repo], check=True, env=env)
+        for kind in ("checkout", "gitfile"):
+            if kind == "gitfile":
+                (repo / ".git").rename(root / "metadata")
+                (repo / ".git").write_text("gitdir: ../metadata\n")
+            with self.subTest(kind=kind):
+                target = link / kind
+                result = subprocess.run(
+                    ["sh", "ci/new-keys.sh", "--trial", target],
+                    capture_output=True,
+                    text=True,
+                    env=env,
+                )
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("inside a checkout", result.stderr)
+                self.assertFalse((target / "gnupg").exists())
+
     # Neither template should accept truncated pins, extra keys or unchecked markup.
     # https://www.rfc-editor.org/rfc/rfc9580.html#section-5.5.4
     # https://docs.python.org/3.11/library/re.html#re.fullmatch

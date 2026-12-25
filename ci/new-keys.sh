@@ -43,11 +43,27 @@ printf '%s\n' "$algorithms" | grep -qw ML-DSA-65 || {
 }
 # Require a new private directory outside a checkout, including nested repository paths. Never
 # reuse the operator's GnuPG home.
-# https://git-scm.com/docs/git-rev-parse.html#_options
+# https://git-scm.com/docs/git-rev-parse#Documentation/git-rev-parse.txt---git-dir
 # https://manpages.debian.org/trixie/gpg/gpg.1.en.html#GNUPGHOME
 mkdir -m 700 -- "$1"
 cd -P -- "$1"
-if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+# Git can stop discovery at a mount or GIT_CEILING_DIRECTORIES. Check physical parents
+# as well, including gitfiles in linked worktrees and submodules. Keep rev-parse for
+# bare repositories and explicitly configured Git directories.
+# https://git-scm.com/docs/git#Documentation/git.txt-GITCEILINGDIRECTORIES
+# https://git-scm.com/docs/gitrepository-layout#_description
+# https://manpages.debian.org/trixie/dash/dash.1.en.html#Builtins
+inside_repository() {
+    git rev-parse --git-dir >/dev/null 2>&1 && return 0
+    parent=$PWD
+    while :; do
+        if [ -e "$parent/.git" ] || [ -L "$parent/.git" ]; then return 0; fi
+        [ "$parent" != / ] || return 1
+        parent=${parent%/*}
+        parent=${parent:-/}
+    done
+}
+if inside_repository; then
     echo 'Refusing to store private keys inside a checkout' >&2
     exit 1
 fi
