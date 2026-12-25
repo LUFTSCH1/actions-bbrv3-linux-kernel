@@ -42,13 +42,15 @@ linux-image-aarch64-7.3.10-1797700000-luft-linux-bbrv3-server-a1b2c3d4e5f6.apk
 
 ## 站点布局与验签
 
-试构建和正式发布都要核对独立的计划任务输出。清单缺字段、跨阶段添加字段或含有重复键时，流程中止。\n\n签名前逐条核对 APT 索引中的包名、版本、架构、路径、大小和 SHA-256。RPM 元数据清单取自 `repomd.xml`。上传 Pages 前再次核对站点文件集合，拒绝缺失项、额外文件、符号链接和硬链接。部署后按同一构建清单逐个核对公网文件。
+在 Actions 中，[签名任务](../../ci/jobs/sign.py)通过 `EXPECTED_PLAN` 接收 `plan` 任务的输出，逐字段核对源码清单中的构建计划。仅本地试签可省略 `EXPECTED_PLAN`。计划不一致、清单缺少必填字段、含有其他阶段的字段或出现重复键时，签名中止。
+
+签名前逐条核对 APT 索引中的包名、版本、架构、路径、大小和 SHA-256。RPM 元数据清单取自 `repomd.xml`。上传 Pages 前再次核对站点文件集合，拒绝缺失项、额外文件、符号链接和硬链接。部署后按同一构建清单逐个核对公网文件。
 
 | 路径 | 验证方式 |
 | --- | --- |
 | `apt/dists/stable/` | APT 验证 InRelease 或 Release.gpg，再按索引校验两个架构的包。离线 DEB 通过双签名校验清单验证 |
 | `rpm/{x86_64,aarch64}/` | rpmsign 签署每个 RPM，主索引、文件清单和变更记录用 gzip 压缩，单独签署 `repodata/repomd.xml` |
-| `apk/{x86_64,aarch64}/` | apk-tools 3 对包与 Packages.adb 使用ECDSA P-384 签名 |
+| `apk/{x86_64,aarch64}/` | apk-tools 3 使用 ECDSA P-384 签署软件包和 `Packages.adb` |
 | `keys/` | `archive.asc` 供 APT、RPM 和发布清单使用，`kvmnet.ec.pub` 供 APK 使用，`kvmnet.mldsa.pub` 供发布清单使用 |
 | `manifest.json` 与 `SHA256SUMS` | 前者有 OpenPGP 签名。后者覆盖构建清单及其签名、公钥、软件包、安装脚本、许可证、源码归档和单独提供的源码文件，须同时验证 Ed25519 和 ML-DSA-65 |
 

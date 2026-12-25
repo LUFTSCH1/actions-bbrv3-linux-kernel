@@ -17,7 +17,11 @@
 
 按 [David Parnas 的模块划分准则](https://john.cs.olemiss.edu/~hcc/csci658/notes/localcopy/Parnas_Criteria_Decomposing.pdf#page=4)把会一起变动的规则放在一起。格式细节留在各打包器中。公共约定只能依赖标准库和本包，依赖方向参见 [Martin Fowler 的分层实践](https://martinfowler.com/bliki/PresentationDomainDataLayering.html)。使用 [PEP 8 推荐的绝对导入](https://peps.python.org/pep-0008/#imports)，导入模块时不启动任务。
 
-发布入口必须显式选择 `--preview`、`--check-deployment` 或 `--publish`。只有最后一种会创建 Release。\n\n测试按对应职责放入 `tests/` 下的同名包。例如，修改配置后先运行 `python3 -m unittest -v tests.kernel.test_config`。单独验证引导所需的文件放在 `tests/guest/`。文档按 Daniele Procida 的[文档分类方法](https://diataxis.fr/compass/)归入 `docs/install/`、`docs/maintainers/` 或 `docs/reference/`，并更新[索引](docs/README.md)。
+运行 `python3 -m ci.jobs.release` 时，必须显式选择 `--preview`、`--check-deployment` 或 `--publish`。只有 `--publish` 会创建 Release。
+
+测试放入 `tests/` 下与实现同名的包。修改内核配置后，先运行 `python3 -m unittest -v tests.kernel.test_config`。引导测试所需的文件放在 `tests/guest/`。
+
+文档按 Daniele Procida 的[文档分类方法](https://diataxis.fr/compass/)归入 `docs/install/`、`docs/maintainers/` 或 `docs/reference/`，并更新[索引](docs/README.md)。
 
 ## 在处理逻辑旁写明依据
 
