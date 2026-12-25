@@ -1,6 +1,5 @@
 """Build only the open compute modules against a fully linked native kernel."""
 
-import os
 import re
 import subprocess
 from pathlib import Path
@@ -115,7 +114,9 @@ def verify(directory: Path, reference: Path, abi: str) -> None:
 # exact driver archive it targets.
 # https://docs.kernel.org/kbuild/modules.html#module-versioning
 # https://github.com/NVIDIA/open-gpu-kernel-modules/blob/620.85.02/kernel-open/nvidia-uvm/uvm_devmem.h#L192-L249
-def build(source: Path, tree: Path, root: Path, abi: str, env: dict[str, str]) -> NvidiaModules:
+def build(
+    source: Path, tree: Path, root: Path, abi: str, env: dict[str, str], *, jobs: str
+) -> NvidiaModules:
     archive: Path = nvidia_archive(source)
     if not (tree / "Module.symvers").stat().st_size:
         raise ValueError("Missing kernel exports")
@@ -158,9 +159,11 @@ def build(source: Path, tree: Path, root: Path, abi: str, env: dict[str, str]) -
         env[key] += f" {driver_map}"
         if kernel != tree:
             env[key] += f" -ffile-prefix-map={kernel.resolve()}=."
+    # Use the kernel job's CPU affinity limit for both native make invocations.
+    # https://www.gnu.org/software/make/manual/html_node/Parallel.html
     make: list[str] = [
         "make",
-        f"-j{len(os.sched_getaffinity(0))}",
+        jobs,
         f"CC={tools}/clang",
         f"LD={tools}/ld.lld",
         f"OBJDUMP={tools}/llvm-objdump",

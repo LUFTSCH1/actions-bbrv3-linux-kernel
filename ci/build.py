@@ -274,139 +274,203 @@ def index_modules(root: Path, symbols: Path, abi: str, fmt: PackageFormat) -> No
     )
 
 
-# Pass a single miniconfig to alldefconfig and select the architecture using Kbuild's names.
+# This job builds in one fresh source tree. Other make invocations can export O=, M= or a
+# different Kconfig path. Do not inherit their command-line assignments or redirect our output.
+# Keep ordinary environment settings such as the executable search path and temporary directory.
+# https://www.gnu.org/software/make/manual/html_node/Options_002fRecursion.html
+# https://www.gnu.org/software/make/manual/html_node/MAKEFILES-Variable.html
+# https://github.com/torvalds/linux/blob/v7.4/Makefile#L135-L206
+# https://docs.kernel.org/kbuild/kbuild.html#kbuild-output
 # https://docs.kernel.org/kbuild/kconfig.html#environment-variables
-# https://docs.kernel.org/kbuild/kbuild.html#arch
-def build(
-    src: Path, tree: Path, root: Path, plan: SourceManifest, arch: Arch, fmt: PackageFormat
-) -> tuple[Path, Toolchain, NetworkSizes | None, NvidiaModules | None]:
-    karch, filename = ARCH[arch]
-    fragment: Path = tree.parent / "guest.config"
-    # Validate the complete request before Kconfig can collapse an override. Keep
-    # the appended TCP choices on separate lines even after a fragment lost its LF.
-    # https://github.com/torvalds/linux/blob/v7.4/scripts/kconfig/confdata.c#L538-L547
-    requested = config_inputs(arch, fmt).rstrip("\n") + "\n" + configure_bbr(tree, plan["bbr"])
-    config_values(requested)
-    fragment.write_text(requested)
-    abi: str = kernel_abi(plan, fmt)
-    # Use the trailing slash for a tool directory. Stamp every matrix target with the same release
-    # time and build identity instead of ephemeral runner details.
-    # https://docs.kernel.org/kbuild/llvm.html#the-llvm-argument
-    # https://docs.kernel.org/kbuild/reproducible-builds.html#timestamps
-    # https://docs.kernel.org/kbuild/reproducible-builds.html#user-host
-    # https://github.com/torvalds/linux/blob/v7.4/scripts/mkcompile_h#L8-L27
-    # The release serial already distinguishes rebuilds. Pin the UTS build counter to #1
-    # so intermediate links cannot change the banner. Use one LLVM installation throughout.
-    # https://github.com/torvalds/linux/blob/v7.4/init/Makefile#L24-L38
-    tools: Path = llvm.build_tools(plan["llvm"])
-    # Map __FILE__ and DWARF for C and preprocessed assembly. Keep DWARF until pahole has
-    # produced the kernel's BTF. The external driver adds its own source directory below.
-    # https://docs.kernel.org/kbuild/reproducible-builds.html#absolute-filenames
-    # https://clang.llvm.org/docs/ClangCommandLineReference.html#cmdoption-clang-ffile-prefix-map
-    # https://github.com/torvalds/linux/blob/v7.4/Makefile#L1226-L1227
-    # https://github.com/torvalds/linux/blob/v7.4/scripts/gen-btf.sh#L5-L15
-    prefix_map: str = f"-ffile-prefix-map={tree.resolve()}=."
-    env: dict[str, str] = dict(
-        os.environ,
-        ARCH=karch,
-        LLVM=f"{tools}/",
-        PATH=f"{tools}:{os.environ['PATH']}",
-        KCFLAGS=prefix_map,
-        KAFLAGS=prefix_map,
-        INSTALL_MOD_STRIP=MODULE_STRIP,
-        KBUILD_BUILD_USER=build_user(),
-        KBUILD_BUILD_HOST=PROJECT_NAME,
-        KBUILD_BUILD_VERSION="1",
-        KBUILD_BUILD_TIMESTAMP=formatdate(plan["serial"], usegmt=True),
-        SOURCE_DATE_EPOCH=str(plan["serial"]),
-        KCONFIG_ALLCONFIG=str(fragment.resolve()),
-        LOCALVERSION=abi[len(plan["version"]) :],
-        GIT_CEILING_DIRECTORIES=str(tree.parent.resolve()),
-    )
+# https://github.com/torvalds/linux/blob/v7.4/scripts/kconfig/confdata.c#L273-L302
+BUILD_OVERRIDES: Final = frozenset(
+    {
+        "MAKEFLAGS",
+        "GNUMAKEFLAGS",
+        "MAKEFILES",
+        "MAKEOVERRIDES",
+        "KBUILD_OUTPUT",
+        "KBUILD_EXTMOD",
+        "KBUILD_EXTMOD_OUTPUT",
+        "KBUILD_KCONFIG",
+        "KCONFIG_CONFIG",
+        "KCONFIG_DEFCONFIG_LIST",
+        "KCONFIG_AUTOCONFIG",
+        "KCONFIG_AUTOHEADER",
+        "KCONFIG_RUSTCCFG",
+        "CONFIG_",
+    }
+)
 
-    def make(*args: str) -> None:
-        subprocess.run(["make", "-C", tree, *args], env=env, check=True)
 
-    # Preserve upstream diagnostics, then check the resolved values here and again at signing.
-    # A removed option explicitly set to n may legitimately disappear from .config.
+# Share one native target and toolchain across configuration, the optional size comparison,
+# the final link and module staging. Each make invocation receives the same isolated environment.
+# https://docs.kernel.org/kbuild/llvm.html#the-llvm-argument
+# https://docs.python.org/3.11/library/subprocess.html#subprocess.run
+class KernelBuild:
+    def __init__(self, tree: Path, plan: SourceManifest, arch: Arch, fmt: PackageFormat) -> None:
+        self.tree = tree
+        self.plan = plan
+        self.arch = arch
+        self.fmt = fmt
+        self.abi = kernel_abi(plan, fmt)
+        self.image = tree / ARCH[arch][1]
+        self.fragment = tree.parent / "guest.config"
+        self.tools = llvm.build_tools(plan["llvm"])
+        self.env = self.environment()
+        # Limit parallel compilation to CPUs available to the current process, including on
+        # constrained runners.
+        # https://docs.python.org/3.11/library/os.html#os.sched_getaffinity
+        # https://www.gnu.org/software/make/manual/html_node/Parallel.html
+        self.jobs: str = f"-j{len(os.sched_getaffinity(0))}"
+
+    def environment(self) -> dict[str, str]:
+        inherited = {key: value for key, value in os.environ.items() if key not in BUILD_OVERRIDES}
+        # Use the trailing slash for a tool directory. Stamp every matrix target with the same release
+        # time and build identity instead of ephemeral runner details.
+        # https://docs.kernel.org/kbuild/llvm.html#the-llvm-argument
+        # https://docs.kernel.org/kbuild/reproducible-builds.html#timestamps
+        # https://docs.kernel.org/kbuild/reproducible-builds.html#user-host
+        # https://github.com/torvalds/linux/blob/v7.4/scripts/mkcompile_h#L8-L27
+        # The release serial already distinguishes rebuilds. Pin the UTS build counter to #1
+        # so intermediate links cannot change the banner. Use one LLVM installation throughout.
+        # https://github.com/torvalds/linux/blob/v7.4/init/Makefile#L24-L38
+        # Map __FILE__ and DWARF for C and preprocessed assembly. Keep DWARF until pahole has
+        # produced the kernel's BTF. The external driver adds its own source directory below.
+        # https://docs.kernel.org/kbuild/reproducible-builds.html#absolute-filenames
+        # https://clang.llvm.org/docs/ClangCommandLineReference.html#cmdoption-clang-ffile-prefix-map
+        # https://github.com/torvalds/linux/blob/v7.4/Makefile#L1226-L1227
+        # https://github.com/torvalds/linux/blob/v7.4/scripts/gen-btf.sh#L5-L15
+        prefix_map: str = f"-ffile-prefix-map={self.tree.resolve()}=."
+        return dict(
+            inherited,
+            ARCH=ARCH[self.arch][0],
+            LLVM=f"{self.tools}/",
+            PATH=f"{self.tools}:{inherited['PATH']}",
+            KCFLAGS=prefix_map,
+            KAFLAGS=prefix_map,
+            INSTALL_MOD_STRIP=MODULE_STRIP,
+            KBUILD_BUILD_USER=build_user(),
+            KBUILD_BUILD_HOST=PROJECT_NAME,
+            KBUILD_BUILD_VERSION="1",
+            KBUILD_BUILD_TIMESTAMP=formatdate(self.plan["serial"], usegmt=True),
+            SOURCE_DATE_EPOCH=str(self.plan["serial"]),
+            KCONFIG_ALLCONFIG=str(self.fragment.resolve()),
+            LOCALVERSION=self.abi[len(self.plan["version"]) :],
+            GIT_CEILING_DIRECTORIES=str(self.tree.parent.resolve()),
+        )
+
+    # Keep the workspace argument separate from target names and variable assignments.
+    # https://www.gnu.org/software/make/manual/html_node/Options-Summary.html
+    def make(self, *args: str) -> None:
+        subprocess.run(["make", "-C", self.tree, *args], env=self.env, check=True)
+
+    # Pass a single miniconfig to alldefconfig and check the resolved architecture.
     # https://docs.kernel.org/kbuild/kconfig.html#environment-variables
-    make("KCONFIG_WARN_UNKNOWN_SYMBOLS=1", "KCONFIG_WARN_CHANGED_INPUT=1", "alldefconfig")
-    config: Path = tree / ".config"
-    toolchain: Toolchain = check_config(
-        config.read_text(),
-        arch,
-        fmt,
-        plan["bbr"],
-        plan["llvm"],
-        sources=network_sources(tree, arch, fmt, plan["bbr"]),
-    )
-    print("Kernel toolchain:", toolchain, flush=True)
-    # Limit parallel compilation to CPUs available to the current process, including on
-    # constrained runners.
-    # https://docs.python.org/3.11/library/os.html#os.sched_getaffinity
-    # https://www.gnu.org/software/make/manual/html_node/Parallel.html
-    jobs: str = f"-j{len(os.sched_getaffinity(0))}"
-    flags: dict[str, str] = toolchain["network_cflags"]
-    baseline: dict[str, int] | None = None
-    comparison: NetworkSizes | None = None
-    # Measure stock and tuned objects in one tree. Changing a saved command invalidates its
-    # object. ThinLTO intermediates contain IR and cannot supply native section sizes.
-    # https://clang.llvm.org/docs/ThinLTO.html#clang-llvm
-    # https://docs.kernel.org/kbuild/makefiles.html#command-change-detection
-    if flags and fmt == "apk":
-        # Alpine uses native ELF objects. ThinLTO builds have bitcode at this stage.
-        make(jobs, *(str(Path(src).with_suffix(".o")) for src in flags))
-        check_network_commands(tree, arch, dict.fromkeys(flags, "-Os"))
-        baseline = network_text_sizes(tree, tools, flags)
-    tune_network(tree, flags, toolchain["optimization"])
-    make(jobs, Path(filename).name, "modules")
-    check_network_commands(tree, arch, flags)
-    if baseline is not None:
-        optimized: dict[str, int] = network_text_sizes(tree, tools, flags)
-        comparison = {
+    # https://docs.kernel.org/kbuild/kbuild.html#arch
+    def configure(self) -> Toolchain:
+        tree, plan, arch, fmt = self.tree, self.plan, self.arch, self.fmt
+        # Validate the complete request before Kconfig can collapse an override. Keep
+        # the appended TCP choices on separate lines even after a fragment lost its LF.
+        # https://github.com/torvalds/linux/blob/v7.4/scripts/kconfig/confdata.c#L538-L547
+        requested = config_inputs(arch, fmt).rstrip("\n") + "\n" + configure_bbr(tree, plan["bbr"])
+        config_values(requested)
+        self.fragment.write_text(requested)
+        # Preserve upstream diagnostics, then check the resolved values here and again at signing.
+        # A removed option explicitly set to n may legitimately disappear from .config.
+        # https://docs.kernel.org/kbuild/kconfig.html#environment-variables
+        self.make("KCONFIG_WARN_UNKNOWN_SYMBOLS=1", "KCONFIG_WARN_CHANGED_INPUT=1", "alldefconfig")
+        toolchain: Toolchain = check_config(
+            (self.tree / ".config").read_text(),
+            arch,
+            fmt,
+            plan["bbr"],
+            plan["llvm"],
+            sources=network_sources(tree, arch, fmt, plan["bbr"]),
+        )
+        print("Kernel toolchain:", toolchain, flush=True)
+        return toolchain
+
+    def compile(self, toolchain: Toolchain) -> NetworkSizes | None:
+        tree, arch = self.tree, self.arch
+        flags: dict[str, str] = toolchain["network_cflags"]
+        baseline: dict[str, int] | None = None
+        # Measure stock and tuned objects in one tree. Changing a saved command invalidates its
+        # object. ThinLTO intermediates contain IR and cannot supply native section sizes.
+        # https://clang.llvm.org/docs/ThinLTO.html#clang-llvm
+        # https://docs.kernel.org/kbuild/makefiles.html#command-change-detection
+        if flags and self.fmt == "apk":
+            # Alpine uses native ELF objects. ThinLTO builds have bitcode at this stage.
+            self.make(self.jobs, *(str(Path(src).with_suffix(".o")) for src in flags))
+            check_network_commands(tree, arch, dict.fromkeys(flags, "-Os"))
+            baseline = network_text_sizes(tree, self.tools, flags)
+        tune_network(tree, flags, toolchain["optimization"])
+        self.make(self.jobs, self.image.name, "modules")
+        check_network_commands(tree, arch, flags)
+        if baseline is None:
+            return None
+        optimized = network_text_sizes(tree, self.tools, flags)
+        comparison: NetworkSizes = {
             "-Os": baseline,
             "-O2": optimized,
             "delta": network_text_delta(baseline, optimized, flags),
         }
         print("Network object text bytes:", comparison, flush=True)
-    # Verify the release before staging. Kbuild strips debug symbols before signing. Defer
-    # indexing to the format-specific kmod above.
-    # https://github.com/torvalds/linux/blob/v7.4/Makefile#L1450-L1457
-    # https://github.com/torvalds/linux/blob/v7.4/scripts/Makefile.modinst#L74-L125
-    if (tree / "include/config/kernel.release").read_text().strip() != abi:
-        raise ValueError("Unexpected kernel ABI")
-    # Kbuild normally runs the host depmod. Index once with a compatible kmod.
-    make(
-        "modules_install",
-        "DEPMOD=true",
-        f"INSTALL_MOD_PATH={root.resolve()}",
-    )
-    # Remove build-tree links only. Reject unexpected links before packaging and preserve Kbuild's
-    # own ordering and built-in inventories.
-    # https://github.com/torvalds/linux/blob/v7.4/scripts/Makefile.modinst#L14-L52
-    # https://docs.kernel.org/kbuild/kbuild.html#modules-order
-    mods: Path = root / "lib/modules" / abi
-    for name in ("source", "build"):
-        (mods / name).unlink(missing_ok=True)
-    if any(path.is_symlink() for path in root.rglob("*")):
-        raise ValueError("Unexpected symlink in the module tree")
-    check_staged_modules(mods, tools, tree, fmt)
-    index_modules(root, tree / "System.map", abi, fmt)
-    # Alpine derives its boot names from a stable flavour. Other formats keep a separate image and
-    # map per ABI for parallel installs.
-    # https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L15-L32
-    # https://docs.kernel.org/kbuild/modules.html#module-installation
-    boot: Path = root / "boot"
-    boot.mkdir()
-    suffix: str = "kvmnet" if fmt == "apk" else abi
-    image: Path = boot / f"vmlinuz-{suffix}"
-    shutil.copyfile(tree / filename, image)
-    shutil.copyfile(config, boot / f"config-{suffix}")
+        return comparison
+
+    def stage(self, root: Path) -> Path:
+        tree, abi, fmt = self.tree, self.abi, self.fmt
+        # Verify the release before staging. Kbuild strips debug symbols before signing. Defer
+        # indexing to the format-specific kmod above.
+        # https://github.com/torvalds/linux/blob/v7.4/Makefile#L1450-L1457
+        # https://github.com/torvalds/linux/blob/v7.4/scripts/Makefile.modinst#L74-L125
+        if (tree / "include/config/kernel.release").read_text().strip() != abi:
+            raise ValueError("Unexpected kernel ABI")
+        # Kbuild normally runs the host depmod. Index once with a compatible kmod.
+        self.make(
+            "modules_install",
+            "DEPMOD=true",
+            f"INSTALL_MOD_PATH={root.resolve()}",
+        )
+        # Remove build-tree links only. Reject unexpected links before packaging and preserve Kbuild's
+        # own ordering and built-in inventories.
+        # https://github.com/torvalds/linux/blob/v7.4/scripts/Makefile.modinst#L14-L52
+        # https://docs.kernel.org/kbuild/kbuild.html#modules-order
+        mods: Path = root / "lib/modules" / abi
+        for name in ("source", "build"):
+            (mods / name).unlink(missing_ok=True)
+        if any(path.is_symlink() for path in root.rglob("*")):
+            raise ValueError("Unexpected symlink in the module tree")
+        check_staged_modules(mods, self.tools, tree, fmt)
+        index_modules(root, tree / "System.map", abi, fmt)
+        # Alpine derives its boot names from a stable flavour. Other formats keep a separate image and
+        # map per ABI for parallel installs.
+        # https://github.com/alpinelinux/aports/blob/ad30fb7df9d10685fc323bc2fa05df8b0bce18df/main/mkinitfs/mkinitfs.trigger#L15-L32
+        # https://docs.kernel.org/kbuild/modules.html#module-installation
+        boot: Path = root / "boot"
+        boot.mkdir()
+        suffix: str = "kvmnet" if fmt == "apk" else abi
+        image: Path = boot / f"vmlinuz-{suffix}"
+        shutil.copyfile(self.image, image)
+        shutil.copyfile(tree / ".config", boot / f"config-{suffix}")
+        if fmt != "apk":
+            shutil.copyfile(tree / "System.map", boot / f"System.map-{suffix}")
+        return image
+
+
+# Build external modules only after staging the exact kernel and checking its release.
+# https://docs.kernel.org/kbuild/modules.html#module-versioning
+def build(
+    src: Path, tree: Path, root: Path, plan: SourceManifest, arch: Arch, fmt: PackageFormat
+) -> tuple[Path, Toolchain, NetworkSizes | None, NvidiaModules | None]:
+    kernel = KernelBuild(tree, plan, arch, fmt)
+    toolchain = kernel.configure()
+    comparison = kernel.compile(toolchain)
+    image = kernel.stage(root)
     driver: NvidiaModules | None = None
     if fmt != "apk":
-        shutil.copyfile(tree / "System.map", boot / f"System.map-{suffix}")
-        driver = nvidia.build(src, tree, root, abi, env)
-        check_staged_modules(root.parent / "nvidia", tools, tree, fmt)
+        driver = nvidia.build(src, tree, root, kernel.abi, kernel.env, jobs=kernel.jobs)
+        check_staged_modules(root.parent / "nvidia", kernel.tools, tree, fmt)
     return image, toolchain, comparison, driver
 
 

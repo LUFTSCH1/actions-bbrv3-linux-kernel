@@ -1,6 +1,8 @@
 # 内核配置与验证
 
-每个架构分别构建 DEB、RPM 和 APK。[Kconfig](https://docs.kernel.org/kbuild/kconfig.html#environment-variables) 通过 `KCONFIG_ALLCONFIG` 和 `make alldefconfig` 合成配置。构建和签名前都核对目标架构、最终 `.config` 与全部显式配置。选项缺失、值变化或模块变成内置都会中止流程。按 [Linux 合并脚本](https://github.com/torvalds/linux/blob/v7.4/scripts/kconfig/merge_config.sh#L317-L360)的规则，显式关闭的选项允许写成 `# CONFIG_… is not set` 或省略。
+每个架构分别构建 DEB、RPM 和 APK。[构建程序](../ci/build.py)在独立源码树中运行 `make alldefconfig`，通过 [`KCONFIG_ALLCONFIG`](https://docs.kernel.org/kbuild/kconfig.html#environment-variables) 传入合并后的配置。构建时忽略外层 Make 传入的选项、[外部输出目录](https://docs.kernel.org/kbuild/kbuild.html#kbuild-output)和自定义配置路径。
+
+合并后的配置和最终的 `.config` 各自只允许每个选项出现一次。构建和签名前都核对架构和显式配置，内置与模块严格区分。按 [Linux 合并脚本](https://github.com/torvalds/linux/blob/v7.4/scripts/kconfig/merge_config.sh#L317-L360)的规则，显式关闭的选项在最终配置中可写成 `# CONFIG_… is not set` 或省略。
 
 安装前请先看[内核模块与驱动取舍](drivers.md)，对照系统盘、网卡和应用依赖。下文说明各项配置的选择依据和验证方法。
 
@@ -113,7 +115,7 @@ ss -tin
 ## 验证层次
 
 1. 构建程序检查源码中的 BBR v3 版本、注册名称、Kbuild 目标、默认算法与实际内核版本。关键功能缺失即失败。
-2. [启动测试](../tests/boot.sh) 在 QEMU TCG 中以 512 MiB 或 192 MiB 引导生成的镜像和小型 initramfs，检查 VirtIO 设备、BTF、TUN、双栈 TCP 和 [kTLS AES-128-GCM 收发](../tests/tcp.c)以及 nftables 转发规则。采集内存数据后加载可选模块，检查[模块签名异常标记](https://docs.kernel.org/admin-guide/tainted-kernels.html)。结果保存在 Actions 构建制品的 `boot.log` 中。amd64 还要用单 vCPU 的 `qemu64` 模型重跑整套检查，`boot-qemu64.log` 须显示未暴露 AES、AVX 和 AVX2。
+2. [启动测试](../tests/boot.sh) 在 QEMU TCG 中引导内核和小型 initramfs。DEB 和 RPM 分配 512 MiB，APK 分配 192 MiB。各次启动记录的 [`MemTotal`](https://man7.org/linux/man-pages/man5/proc_meminfo.5.html#DESCRIPTION) 须在对应上限内。客户机验证 VirtIO 设备、BTF、TUN、双栈 TCP、[kTLS AES-128-GCM 收发](../tests/tcp.c)和 nftables 转发规则。采集内存数据后加载可选模块，检查[模块签名异常标记](https://docs.kernel.org/admin-guide/tainted-kernels.html)。结果保存在 Actions 构建制品的 `boot.log` 中。amd64 还要用单 vCPU 的 `qemu64` 模型重跑整套检查，`boot-qemu64.log` 须显示未暴露 AES、AVX 和 AVX2。
 3. [来宾程序](../tests/init.sh)验证用户命名空间和子 cgroup 的 I/O 权重读写，使用 `runc` 启动[最小 OCI 容器](../tests/oci.json)，检查 OverlayFS 写时复制、PID 隔离和 seccomp，再通过 veth 和网桥测试跨网络命名空间通信。
 4. DEB 和 RPM 各自再用 `max` 模型启动，强制模块验签，加载 AMDGPU 及其依赖，检查 `/dev/kfd` 和拓扑目录。结果写入 `boot-amdgpu.log`。这次启动不参与普通内存采样，也无法验证物理显卡或 ROCm 运算。
 5. [仓库测试](../tests/repositories.sh) 在五个发行版的容器内读取签名索引并检查各架构的包。它不会修改容器引导项。
