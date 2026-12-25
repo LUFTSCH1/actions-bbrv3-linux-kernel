@@ -46,5 +46,10 @@ llvm_apt update --error-on=any
 llvm_apt install -y --no-install-recommends \
     "clang-$major=$package" "lld-$major=$package" "llvm-$major=$package"
 for tool in clang lld llvm; do
-    test "$(dpkg-query -W -f='${Version}' "$tool-$major")" = "$package"
+    # A half-configured package also reports its version. Require a
+    # successful database read and a fully installed package.
+    # https://manpages.debian.org/trixie/dpkg/dpkg-query.1.en.html#db:Status-Status
+    # https://manpages.debian.org/trixie/dpkg/dpkg.1.en.html#Package_states
+    installed=$(dpkg-query -W -f='${db:Status-Status} ${Version}' "$tool-$major")
+    test "$installed" = "installed $package"
 done

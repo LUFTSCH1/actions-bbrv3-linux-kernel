@@ -38,7 +38,7 @@ sh "$VERIFY" "$ARCHIVE_PIN" "$PQ_PIN" install.sh
 
 ## 使用 Release 安装器
 
-需要自动检查启动环境时，从[同一版 Release](https://github.com/LUFTSCH1/linux-kernel-bbrv3-server/releases/latest) 下载 `install.sh` 和 `verification.tar`，按[验证下载](#验证下载)核对安装器。脚本安装软件源中的最新版，重新运行会重新选择项目内核。
+需要自动检查启动环境时，从[同一版 Release](https://github.com/LUFTSCH1/linux-kernel-bbrv3-server/releases/latest) 下载 `install.sh` 和 `verification.tar`，按[验证下载](#验证下载)核对安装器。脚本安装软件源中的项目内核，重新运行会重新选择项目内核。首次安装中断时先检查包管理器的记录，修复报错后重跑安装器。已有的回退选择会保留至显式选择成功。
 
 在目标机安装 `ca-certificates` 和 `curl`，Fedora 和 Rocky Linux 还需 `grubby` 和 `dracut`。进入已验证的 `install.sh` 所在目录，以 root 执行。提示输入 `PIN` 时，粘贴[对应公钥的文件 SHA-256](#首次信任)。
 
@@ -60,10 +60,15 @@ kvmnet status
 在 GitHub Actions 中确认运行所属仓库、提交和工作流，从该次运行下载 `trial-report`。它只含部分附件。进入解压目录，用上文的 `VERIFY` 路径执行以下命令。
 
 ```sh
-ARCHIVE_PIN=$(sha256sum archive.asc | cut -d' ' -f1)
-PQ_PIN=$(sha256sum kvmnet.mldsa.pub | cut -d' ' -f1)
+(
+set -eu
+archive=$(sha256sum archive.asc)
+pq=$(sha256sum kvmnet.mldsa.pub)
+ARCHIVE_PIN=${archive%% *}
+PQ_PIN=${pq%% *}
 sh "$VERIFY" "$ARCHIVE_PIN" "$PQ_PIN" install.sh manifest.json manifest.json.asc \
     kvmnet.ec.pub project-source.tar.gz *-kernel.config *-modules.txt
+)
 ```
 
 此处信任来自已核对的 Actions 运行。将验证过的 `install.sh` 复制到测试机，配合同次运行的 `trial-repository` 使用。临时公钥只用于本次隔离测试。正式发布的公钥见[验证下载](#验证下载)。
@@ -84,27 +89,33 @@ sh "$VERIFY" "$ARCHIVE_PIN" "$PQ_PIN" install.sh manifest.json manifest.json.asc
 
 [同一把 OpenPGP 密钥续期](release.md#续期与换钥)后，指纹保持不变。新的自签名写入了新的到期时间，`archive.asc` 的 SHA-256 随之改变。已安装的公钥副本仍记录旧期限。请在旧期限结束前完成更新。Alpine 的 APK 公钥不受这次续期影响。
 
-确认维护者已[发布续期后签署的新索引](release.md#续期与换钥)，再从[软件源首页](https://luftsch1.github.io/linux-kernel-bbrv3-server/#signing-keys)下载新的 `archive.asc`。在文件所在目录核对新文件的 SHA-256、此前保存的完整指纹和新的到期时间。任何一项不符都应停止。
+确认维护者已[发布续期后签署的新索引](release.md#续期与换钥)，再从[软件源首页](https://luftsch1.github.io/linux-kernel-bbrv3-server/#signing-keys)下载新的 `archive.asc`。在文件所在目录核对新文件的 SHA-256、此前保存的完整指纹和新的到期时间。任何一项不符都应停止。确认后在同一终端、同一目录中执行对应发行版的命令。
 
 ```sh
 PIN=REPLACE_WITH_NEW_ARCHIVE_ASC_SHA256
-printf '%s  archive.asc\n' "$PIN" | sha256sum -c -
-gpg --show-keys --fingerprint archive.asc
+check_archive() {
+    test "${#PIN}" -eq 64 || return 1
+    case "$PIN" in *[!0-9A-Fa-f]*) return 1 ;; esac
+    printf '%s  archive.asc\n' "$PIN" | sha256sum -c -
+}
+check_archive && gpg --show-keys --fingerprint archive.asc
 ```
 
 **Debian 与 Ubuntu** 只替换该源的 [`Signed-By` 公钥](https://manpages.debian.org/trixie/apt/apt-secure.8.en.html#USER_CONFIGURATION)，保留原软件源定义和启动选择。
 
 ```sh
-sudo install -m 0644 archive.asc /etc/apt/keyrings/kvmnet.asc
-sudo apt-get update --error-on=any
+check_archive &&
+sudo install -m 0644 archive.asc /etc/apt/keyrings/kvmnet.asc &&
+sudo apt-get update --error-on=any &&
 apt-cache policy luft-linux-bbrv3-server
 ```
 
 **Fedora 与 Rocky Linux** 的 [DNF 4](https://dnf.readthedocs.io/en/latest/conf_ref.html#repo-gpgcheck-label) 和 [DNF5](https://dnf5.readthedocs.io/en/latest/dnf5.conf.5.html#repo-gpgcheck-options-label) 分开保存元数据密钥和 RPM 包签名密钥。备份旧公钥，暂停其他包管理事务。刷新时[禁止跳过不可用的项目源](https://dnf5.readthedocs.io/en/latest/dnf5.conf.5.html#skip-if-unavailable-options-label)。出现导入提示时比对完整指纹。
 
 ```sh
-sudo install -m 0644 archive.asc /etc/pki/rpm-gpg/KVMNET
-sudo rpmkeys --import /etc/pki/rpm-gpg/KVMNET
+check_archive &&
+sudo install -m 0644 archive.asc /etc/pki/rpm-gpg/KVMNET &&
+sudo rpmkeys --import /etc/pki/rpm-gpg/KVMNET &&
 sudo dnf --repo=kvmnet --setopt=kvmnet.skip_if_unavailable=false --refresh makecache
 ```
 

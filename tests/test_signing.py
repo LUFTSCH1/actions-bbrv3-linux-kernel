@@ -252,10 +252,17 @@ class SigningIntegration(unittest.TestCase):
     def test_offline_renewal_preserves_signers(self) -> None:
         make: list[str] = ["sh", str(Path("ci/new-keys.sh").resolve())]
         with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
-            subprocess.run([*make, "old"], check=True)
+            # An exported search path must never redirect the generator or the
+            # renewal input into a pre-existing directory of the same name.
+            # https://manpages.debian.org/trixie/dash/dash.1.en.html#Builtins
+            other = Path(tmp) / "elsewhere"
+            (other / "old").mkdir(parents=True)
+            env = {**os.environ, "CDPATH": str(other)}
+            subprocess.run([*make, "old"], check=True, env=env)
+            self.assertFalse(any((other / "old").iterdir()))
             previous: bytes = Path("old/archive.secret").read_bytes()
             time.sleep(2)
-            subprocess.run([*make, "--renew", "old", "next"], check=True)
+            subprocess.run([*make, "--renew", "old", "next"], check=True, env=env)
             self.assertEqual(Path("old/archive.secret").read_bytes(), previous)
             self.assertNotEqual(Path("next/archive.secret").read_bytes(), previous)
             self.assertNotEqual(

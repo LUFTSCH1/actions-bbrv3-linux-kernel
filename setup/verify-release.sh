@@ -25,6 +25,11 @@
 # https://manpages.debian.org/trixie/coreutils/sha256sum.1.en.html#DESCRIPTION
 set -eu
 export LC_ALL=C
+# A relative TMPDIR must resolve below the caller even when the login
+# shell exports a directory search path. Keep cd out of that search.
+# https://manpages.debian.org/trixie/dash/dash.1.en.html#Builtins
+# https://manpages.debian.org/trixie/coreutils/mktemp.1.en.html#DESCRIPTION
+unset CDPATH
 die() { echo "kvmnet: $*" >&2; exit 1; }
 [ "$#" -ge 2 ] || die 'Expected archive.asc SHA-256, kvmnet.mldsa.pub SHA-256 and optional filenames'
 check_pin() {

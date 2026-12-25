@@ -7,8 +7,8 @@
 本项目使用 [SHA-256 仓库](https://docs.github.com/en/repositories/creating-and-managing-repositories/about-repositories#about-sha-256-repositories)。已有本地副本时，在项目根目录运行 `git remote -v` 确认远端地址，跳过克隆步骤。
 
 ```sh
-git clone https://github.com/LUFTSCH1/linux-kernel-bbrv3-server.git
-cd linux-kernel-bbrv3-server
+git clone https://github.com/LUFTSCH1/linux-kernel-bbrv3-server.git &&
+cd ./linux-kernel-bbrv3-server &&
 git rev-parse --show-object-format
 ```
 
@@ -62,30 +62,41 @@ QEMU 直接加载内核和测试用 initramfs，在来宾里运行最小 OCI 容
 
 ```sh
 KEYGEN=/path/to/linux-kernel-bbrv3-server/ci/new-keys.sh
-cd "$HOME"
-sh "$KEYGEN" kvmnet-signing
-cd kvmnet-signing
+cd "$HOME" &&
+sh "$KEYGEN" kvmnet-signing &&
+cd ./kvmnet-signing
 ```
 
 脚本生成 Ed25519、ECDSA P-384 和 ML-DSA-65 三套独立密钥。OpenPGP 用户 ID 固定为 `luft-linux-bbrv3-server archive`，有效期两年。CI 需要无口令私钥。将脚本输出的完整指纹和三份公钥摘要随密钥目录一起离线加密备份，供首次发布核对。限制本地访问，不要提交或打印私钥。将[续期](#续期与换钥)加入维护日历，首次提醒设在到期前 90 天。保留初次生成的 `gnupg/openpgp-revocs.d/` 吊销证书。
 
 ### 配置签名环境
 
-在可信工作站进入密钥目录。用已登录的 GitHub CLI 和 GNU coreutils 执行以下 Bash 命令。[三个 Secret](https://cli.github.com/manual/gh_secret_set) 存储私钥的 Base64 编码，[三个 Variable](https://cli.github.com/manual/gh_variable_set) 固定签名身份。六项均属于 `signing` 环境。
+在可信工作站进入密钥目录。用已登录的 GitHub CLI 和 GNU coreutils 执行以下 Bash 命令。[三个 Secret](https://cli.github.com/manual/gh_secret_set) 存储私钥的 Base64 编码，[三个 Variable](https://cli.github.com/manual/gh_variable_set) 固定签名身份。六项均属于 `signing` 环境。先核对公钥，再完整编码每份私钥，成功后才通过标准输入交给 `gh`。在子 shell 内[关闭命令跟踪](https://www.gnu.org/software/bash/manual/html_node/The-Set-Builtin.html)，避免打印私钥。
 
 ```bash
+(
+set +x
 set -euo pipefail
 REPO=LUFTSCH1/linux-kernel-bbrv3-server
 gh auth status
-base64 -w0 archive.secret | gh secret set RELEASE_GPG_B64 --env signing --repo "$REPO"
-base64 -w0 kvmnet.ec | gh secret set RELEASE_APK_B64 --env signing --repo "$REPO"
-base64 -w0 kvmnet.mldsa | gh secret set RELEASE_MLDSA_B64 --env signing --repo "$REPO"
-FPR=$(gpg --homedir "$PWD/gnupg" --with-colons --fingerprint | awk -F: '$1=="fpr" {print $10; exit}')
+FPR=$(gpg --homedir "$PWD/gnupg" --batch --with-colons --show-keys archive.asc |
+    awk -F: '$1=="fpr" {n++; f=$10} END {if (n!=1 || !f) exit 1; print f}')
 APK_PIN=$(sha256sum kvmnet.ec.pub | cut -d' ' -f1)
 PQ_PIN=$(sha256sum kvmnet.mldsa.pub | cut -d' ' -f1)
+for file in archive.secret kvmnet.ec kvmnet.mldsa; do test -s "$file"; done
+upload_secret() {
+    local encoded
+    encoded=$(base64 -w0 < "$2")
+    test -n "$encoded"
+    printf '%s' "$encoded" | gh secret set "$1" --env signing --repo "$REPO"
+}
+upload_secret RELEASE_GPG_B64 archive.secret
+upload_secret RELEASE_APK_B64 kvmnet.ec
+upload_secret RELEASE_MLDSA_B64 kvmnet.mldsa
 gh variable set GPG_FINGERPRINT --env signing --repo "$REPO" --body "$FPR"
 gh variable set APK_PUBLIC_SHA256 --env signing --repo "$REPO" --body "$APK_PIN"
 gh variable set MLDSA_PUBLIC_SHA256 --env signing --repo "$REPO" --body "$PQ_PIN"
+)
 ```
 
 每次正式发布时，[签名任务](../.github/workflows/release.yml)读取 `signing` 环境的三个变量，与实际签名密钥逐一核对。任一不符即停止。工作流从本次导出的 `archive.asc` 计算 SHA-256，从 OpenPGP 主密钥读取到期时间，无需另设变量。
@@ -141,7 +152,7 @@ Pages 只保留当前版本。客户端若看到旧索引中包路径返回 404�
 
    ```sh
    KEYGEN=/path/to/linux-kernel-bbrv3-server/ci/new-keys.sh
-   cd "$HOME"
+   cd "$HOME" &&
    sh "$KEYGEN" --renew kvmnet-signing kvmnet-renewed
    ```
 
@@ -149,10 +160,14 @@ Pages 只保留当前版本。客户端若看到旧索引中包路径返回 404�
 3. 保留旧公钥、摘要和客户端配置。仅更新 `signing` 环境的 `RELEASE_GPG_B64`。
 
    ```bash
+   (
+   set +x
    set -euo pipefail
    REPO=LUFTSCH1/linux-kernel-bbrv3-server
-   base64 -w0 "$HOME/kvmnet-renewed/archive.secret" |
-       gh secret set RELEASE_GPG_B64 --env signing --repo "$REPO"
+   encoded=$(base64 -w0 < "$HOME/kvmnet-renewed/archive.secret")
+   test -n "$encoded"
+   printf '%s' "$encoded" | gh secret set RELEASE_GPG_B64 --env signing --repo "$REPO"
+   )
    ```
 
 4. **在旧期限内先发布新索引，再更新客户端。** 手动以 `publish=true`、`force=true` 发布。密钥不参与构建去重，强制构建会生成新修订。核对 Pages 的 `keys/archive.asc` 和 Release 的 `verification.tar` 中的 `archive.asc`、指纹与新到期时间。分别用新旧公钥验证已上线的索引。
@@ -241,10 +256,13 @@ Google 可能从 Linux 网络开发分支的普通提交开始维护补丁。准
 在项目根目录运行与 [Checks](../.github/workflows/check.yml) 相同的检查。开发工具由 pipx 隔离安装。
 
 ```sh
+(
+set -eu
 pipx run --spec 'mypy~=2.1.0' mypy
 pipx run --spec 'ruff~=0.15.14' ruff check ci tests
 pipx run --spec 'ruff~=0.15.14' ruff format --check ci tests
 sh tests/check.sh
+)
 ```
 
 ## 本地复现与冲突处理
@@ -252,12 +270,16 @@ sh tests/check.sh
 在与 `ubuntu-latest` 对应的干净 Ubuntu 原生 x86_64 或 aarch64 构建机上准备 Git、curl、GnuPG、Python 3.11+、sudo 和 Docker。每次编译使用独立的干净检出目录，避免复用生成树。[构建依赖脚本](../ci/install-build-tools.sh)从 Ubuntu 安装通用依赖，再按计划安装 LLVM。
 
 ```sh
+(
+set -eu
 python3 -m ci.plan
-sh ci/install-build-tools.sh "$(uname -m)" --manifest work/plan.json
-sh tests/boot.sh --preflight "$(uname -m)"
+arch=$(uname -m)
+sh ci/install-build-tools.sh "$arch" --manifest work/plan.json
+sh tests/boot.sh --preflight "$arch"
 sh tests/check.sh
 python3 -m ci.source
 python3 -m ci.build deb
+)
 ```
 
 [测试用 initramfs](../tests/initramfs.Dockerfile) 在原生架构的 Debian 13 容器内组装。BusyBox、网络工具、动态库和 TCP 测试程序都来自同一构建环境。Ubuntu 构建机可能已安装 [`amd64v3` 软件包](https://ubuntu.com/project/docs/how-ubuntu-is-made/concepts/supported-architectures/)，直接复制到来宾会让缺少 AVX 的 `qemu64` 在执行 `/init` 时触发非法指令。

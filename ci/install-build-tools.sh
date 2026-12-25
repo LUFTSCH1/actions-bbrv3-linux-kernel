@@ -5,7 +5,10 @@
 # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idruns-on
 set -eu
 arch=$1
-test "$(uname -m)" = "$arch"
+# Validate the exit status before using stdout as the runner identity.
+# https://manpages.debian.org/trixie/dash/dash.1.en.html#Simple_Commands
+machine=$(uname -m)
+test "$machine" = "$arch"
 shift
 
 # Install the Linux build prerequisites plus native packaging and test tools. Bound acquire

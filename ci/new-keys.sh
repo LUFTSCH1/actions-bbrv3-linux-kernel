@@ -6,6 +6,10 @@ set -eu
 # https://manpages.debian.org/trixie/gpg/gpg.1.en.html#GNUPGHOME
 # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idenvironment
 umask 077
+# Resolve relative paths beside the caller. CDPATH can redirect cd to
+# another key directory and add an extra line to the captured path.
+# https://manpages.debian.org/trixie/dash/dash.1.en.html#Builtins
+unset CDPATH
 # Renewal checks this exact production UID. Bind it to the package name so a repository move
 # cannot change the expected signer name.
 # https://www.gnupg.org/documentation/manuals/gnupg/OpenPGP-Key-Management.html#index-quick_002dgenerate_002dkey
@@ -29,7 +33,11 @@ command -v git >/dev/null
 # Check that the active OpenSSL provider can generate the requested key before creating any
 # private state.
 # https://docs.openssl.org/3.5/man7/EVP_PKEY-ML-DSA/#description
-openssl list -signature-algorithms | grep -qw ML-DSA-65 || {
+# Check the provider query before filtering a possibly partial listing.
+# https://docs.openssl.org/3.5/man1/openssl-list/#options
+# https://manpages.debian.org/trixie/dash/dash.1.en.html#Pipelines
+algorithms=$(openssl list -signature-algorithms)
+printf '%s\n' "$algorithms" | grep -qw ML-DSA-65 || {
     echo 'OpenSSL 3.5+ with ML-DSA-65 is required' >&2
     exit 1
 }
@@ -71,8 +79,11 @@ else
             if (keys!=1 || users!=1 || !valid || !match_uid || !fingerprint) exit 1
             print fingerprint
         }' "$GNUPGHOME/listing") || { echo 'Expected a production signing key' >&2; exit 1; }
-    gpg --batch --no-emit-version --armor --export-options export-minimal --export "$fpr" |
-        cmp - "$previous/archive.asc"
+    # Compare the completed export, never the output of a failed gpg.
+    # https://manpages.debian.org/trixie/gpg/gpg.1.en.html#export-minimal
+    # https://manpages.debian.org/trixie/dash/dash.1.en.html#Pipelines
+    gpg --batch --no-emit-version --armor --export-options export-minimal --export "$fpr" > archive.asc
+    cmp archive.asc "$previous/archive.asc"
     gpg --batch --pinentry-mode loopback --passphrase '' --quick-set-expire "$fpr" "$expiry"
 fi
 # Export the current self-signature in the same form as the signing job. Preserve the private
@@ -80,6 +91,7 @@ fi
 # https://manpages.debian.org/trixie/apt/apt-secure.8.en.html#USER_CONFIGURATION
 gpg --batch --export-secret-keys > archive.secret
 gpg --batch --no-emit-version --armor --export-options export-minimal --export > archive.asc
+test -s archive.secret && test -s archive.asc || exit 1
 # Use independent key pairs for APK signing and the second detached release signature. The project
 # selects P-384 and ML-DSA-65.
 # https://docs.openssl.org/3.5/man1/openssl-genpkey/#ec-key-generation-options

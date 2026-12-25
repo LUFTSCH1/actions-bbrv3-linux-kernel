@@ -13,7 +13,11 @@ sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
 # Probe the actual signature provider, then record the RPM version.
 # https://docs.openssl.org/3.5/man7/EVP_PKEY-ML-DSA/#description
 # https://rpm.org/docs/6.1.x/man/rpmsign.1#DESCRIPTION
-openssl list -signature-algorithms | grep -w ML-DSA-65
+# Check the provider query before filtering a possibly partial listing.
+# https://docs.openssl.org/3.5/man1/openssl-list/#options
+# https://manpages.debian.org/trixie/dash/dash.1.en.html#Pipelines
+algorithms=$(openssl list -signature-algorithms)
+printf '%s\n' "$algorithms" | grep -w ML-DSA-65
 rpm --version
 # Preload the exact image used by ci.repository before any signing secrets are available.
 # A client branch change must never select a different signer.
