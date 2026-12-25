@@ -97,52 +97,53 @@ def package_version(plan: Plan, fmt: PackageFormat) -> str:
     return f"{version}-{serial}"
 
 
-# Share each role's public filename with the offline download table. APK packages for the
-# two architectures have identical native filenames, but GitHub assets must have unique names.
+# Keep the native name for each binary role in one place. Debian and RPM install
+# multiple ABIs in parallel. Alpine upgrades a single package for the fixed flavour.
+# The RPM spec and the native client tests independently exercise these names.
+# https://www.debian.org/doc/debian-policy/ch-controlfields.html#package
+# https://rpm.org/docs/6.1.x/manual/spec.html#subpackages
+# https://github.com/alpinelinux/apk-tools/blob/84f46aecf4100b943c55eeab327da9ba28aff1d1/doc/apk-mkpkg.8.scd#L11-L29
+def package_names(abi: str, fmt: PackageFormat) -> dict[str, str]:
+    if fmt == "apk":
+        return {"image": PACKAGE}
+    if fmt not in ("deb", "rpm"):
+        raise ValueError(f"Unsupported package format: {fmt}")
+    prefix = "linux" if fmt == "deb" else "kvmnet"
+    return {
+        "image": f"{prefix}-image-{abi}",
+        "drm": f"{prefix}-drm-{abi}",
+        "meta": PACKAGE,
+        "nvidia": f"{prefix}-nvidia-{abi}",
+        "nvidia-meta": NVIDIA_PACKAGE,
+        "amdgpu": f"{prefix}-amdgpu-{abi}",
+        "amdgpu-meta": AMDGPU_PACKAGE,
+    }
+
+
+# Only Debian translates the runner architecture to a dpkg architecture.
+# https://manpages.debian.org/trixie/dpkg-dev/dpkg-architecture.1.en.html#TERMS
+def package_arch(fmt: PackageFormat, arch: Arch) -> str:
+    return ARCHES[arch] if fmt == "deb" else arch
+
+
+# Both APK architectures use the same native filename. GitHub assets must be unique.
 # https://docs.github.com/en/rest/releases/assets#upload-a-release-asset
-# https://www.debian.org/doc/debian-policy/ch-controlfields.html#architecture
 def download_name(plan: Plan, fmt: PackageFormat, arch: Arch, role: str) -> str:
-    machine: str = ARCHES[arch] if fmt == "deb" else arch
-    return f"linux-{role}-{machine}-{plan['abi']}.{fmt}"
+    return f"linux-{role}-{package_arch(fmt, arch)}-{plan['abi']}.{fmt}"
 
 
-# Use an explicit filename set for artifact checks. Versioned images coexist on DEB and RPM while
-# Alpine upgrades one fixed package in place.
-# https://manpages.debian.org/trixie/dpkg/dpkg-deb.1.en.html#OPTIONS
-# https://rpm.org/docs/latest/manual/spec.html#files-section
+# Predict the output of the native packaging tools independently of their staging directories.
+# https://manpages.debian.org/trixie/dpkg/dpkg-deb.1.en.html#COMMANDS
+# https://rpm.org/docs/6.1.x/manual/spec.html#subpackages
 def package_files(plan: Plan, fmt: PackageFormat, arch: Arch) -> dict[str, str]:
     """Map native filenames to unambiguous, signed Release attachment names."""
-    abi: str = plan["abi"]
-    version: str = package_version(plan, fmt)
-    deb_arch: str = ARCHES[arch]
+    version = package_version(plan, fmt)
+    machine = package_arch(fmt, arch)
+    names = package_names(plan["abi"], fmt)
     if fmt == "deb":
-        return {
-            f"linux-image-{abi}_{version}_{deb_arch}.deb": download_name(plan, fmt, arch, "image"),
-            f"linux-drm-{abi}_{version}_{deb_arch}.deb": download_name(plan, fmt, arch, "drm"),
-            f"{PACKAGE}_{version}_{deb_arch}.deb": download_name(plan, fmt, arch, "meta"),
-            f"linux-nvidia-{abi}_{version}_{deb_arch}.deb": download_name(
-                plan, fmt, arch, "nvidia"
-            ),
-            f"{NVIDIA_PACKAGE}_{version}_{deb_arch}.deb": download_name(
-                plan, fmt, arch, "nvidia-meta"
-            ),
-            f"linux-amdgpu-{abi}_{version}_{deb_arch}.deb": download_name(
-                plan, fmt, arch, "amdgpu"
-            ),
-            f"{AMDGPU_PACKAGE}_{version}_{deb_arch}.deb": download_name(
-                plan, fmt, arch, "amdgpu-meta"
-            ),
-        }
-    if fmt == "rpm":
-        return {
-            f"kvmnet-image-{abi}-{version}.{arch}.rpm": download_name(plan, fmt, arch, "image"),
-            f"kvmnet-drm-{abi}-{version}.{arch}.rpm": download_name(plan, fmt, arch, "drm"),
-            f"{PACKAGE}-{version}.{arch}.rpm": download_name(plan, fmt, arch, "meta"),
-            f"kvmnet-nvidia-{abi}-{version}.{arch}.rpm": download_name(plan, fmt, arch, "nvidia"),
-            f"{NVIDIA_PACKAGE}-{version}.{arch}.rpm": download_name(plan, fmt, arch, "nvidia-meta"),
-            f"kvmnet-amdgpu-{abi}-{version}.{arch}.rpm": download_name(plan, fmt, arch, "amdgpu"),
-            f"{AMDGPU_PACKAGE}-{version}.{arch}.rpm": download_name(plan, fmt, arch, "amdgpu-meta"),
-        }
-    if fmt == "apk":
-        return {f"{PACKAGE}-{version}.apk": download_name(plan, fmt, arch, "image")}
-    raise ValueError(f"Unsupported package format: {fmt}")
+        suffix = f"_{version}_{machine}.deb"
+    elif fmt == "rpm":
+        suffix = f"-{version}.{machine}.rpm"
+    else:
+        suffix = f"-{version}.apk"
+    return {name + suffix: download_name(plan, fmt, arch, role) for role, name in names.items()}

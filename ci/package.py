@@ -21,6 +21,7 @@ from ci.naming import (
     PROJECT_NAME,
     homepage,
     kernel_abi,
+    package_names,
     package_version,
 )
 
@@ -147,9 +148,8 @@ def gpu_payload(
     marker: Path = tracking / "usr/share/kvmnet"
     marker.mkdir(parents=True)
     if name == "nvidia":
-        prefix: str = "linux" if fmt == "deb" else "kvmnet"
         notice: Path = driver / "COPYING"
-        licenses.install(driver, fmt, f"{prefix}-nvidia-{abi}", notice.read_bytes())
+        licenses.install(driver, fmt, package_names(abi, fmt)["nvidia"], notice.read_bytes())
         notice.unlink()
         licenses.install(tracking, fmt, NVIDIA_PACKAGE)
         (marker / "nvidia-version").write_text(NVIDIA_VERSION + "\n")
@@ -170,6 +170,48 @@ def drm_payload(amd: Path, abi: str) -> Path:
     return shared
 
 
+# Only images participate in all four kernel hooks. Driver changes merely rebuild the
+# matching module index.
+# https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#summary-of-ways-maintainer-scripts-are-called
+# https://kernel-team.pages.debian.net/kernel-handbook/ch-update-hooks.html#s-kernel-hooks
+# Keep maintainer script dispatch separate from archive creation, following Martin
+# Fowler's advice to extract the intent of a self-contained block.
+# https://martinfowler.com/bliki/FunctionLength.html
+def debian_hooks(scripts: Path, role: str, abi: str, guard: str) -> None:
+    if role == "image":
+        for stage in ("preinst", "postinst", "prerm", "postrm"):
+            template("packaging/deb/hook", scripts / stage, ABI=abi, STAGE=stage)
+    elif role in ("drm", "nvidia", "amdgpu"):
+        for stage in ("postinst", "postrm"):
+            template("packaging/deb/gpu", scripts / stage, ABI=abi)
+    # Let dpkg protect local changes to the postinst hook. Re-select through a deferred
+    # trigger to avoid reading a half-configured distribution kernel.
+    # https://manpages.debian.org/trixie/dpkg-dev/deb-conffiles.5.en.html#DESCRIPTION
+    # https://manpages.debian.org/trixie/dpkg-dev/deb-triggers.5.en.html#interest-noawait
+    elif role == "meta":
+        (scripts / "conffiles").write_text("/etc/kernel/postinst.d/kvmnet\n")
+        (scripts / "triggers").write_text("interest-noawait kvmnet-select\n")
+        # Only preinst can check the previous ordinary hook against the old file index.
+        # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-unpackphase
+        install("packaging/deb/preinst", scripts / "preinst", 0o755)
+        install("packaging/deb/select", scripts / "postinst", 0o755)
+        # dpkg calls postrm after removing the helpers and again on purge. Keep those
+        # paths independent of the files and dependencies of the removed tracker.
+        # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-removedetails
+        install("packaging/deb/postrm", scripts / "postrm", 0o755)
+    # dpkg continues to unpack other archives after one preinst fails. Depends only
+    # orders configuration, so guard every member of a first install, including optional
+    # modules. Keep the image hook and tracker migration after the shared check.
+    # https://manpages.debian.org/trixie/dpkg/dpkg.1.en.html#abort
+    # https://www.debian.org/doc/debian-policy/ch-relationships.html#binary-dependencies-depends-recommends-suggests-enhances-pre-depends
+    preinst: Path = scripts / "preinst"
+    body: str = ""
+    if preinst.exists():
+        body = "\n" + preinst.read_text().removeprefix("#!/bin/sh\n")
+    preinst.write_text(guard + body, newline="\n")
+    preinst.chmod(0o755)
+
+
 # Use exact binary version relations for image, DRM and compute modules. This prevents an upgrade
 # from pairing drivers with a different ABI.
 # https://www.debian.org/doc/debian-policy/ch-controlfields.html#version
@@ -177,13 +219,15 @@ def drm_payload(amd: Path, abi: str) -> Path:
 def debian(root: Path, meta: Path, dest: Path, plan: Plan, arch: str) -> None:
     abi: str = plan["abi"]
     version: str = package_version(plan, "deb")
-    image: str = f"linux-image-{abi}"
-    modules: str = f"linux-nvidia-{abi}"
-    amd_modules: str = f"linux-amdgpu-{abi}"
+    dest.mkdir(exist_ok=True)
+    names = package_names(abi, "deb")
+    # All internal dependency edges use the same exact version, including the two
+    # optional trackers. Let dpkg-gencontrol serialize the resulting control fields.
+    # https://www.debian.org/doc/debian-policy/ch-relationships.html#syntax-of-relationship-fields
+    exact = {role: f"{name} (= {version})" for role, name in names.items()}
     driver, tracking = gpu_payload(root, "deb", abi, "nvidia")
     amd, amd_tracking = gpu_payload(root, "deb", abi, "amdgpu")
-    drm: str = f"linux-drm-{abi}"
-    gpu_deps: str = f"{image} (= {version}), {drm} (= {version}), kmod"
+    gpu_deps = f"{exact['image']}, {exact['drm']}, kmod"
     # Keep the build-time dependency check, then drop its machine-generated
     # indexes before computing Installed-Size and the dpkg file checksums.
     # https://manpages.debian.org/trixie/dpkg-dev/deb-md5sums.5.en.html#DESCRIPTION
@@ -193,81 +237,49 @@ def debian(root: Path, meta: Path, dest: Path, plan: Plan, arch: str) -> None:
     # Preinst must be self-contained: the new tracker and its helpers are not available yet.
     # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#summary-of-ways-maintainer-scripts-are-called
     guard: str = Path("packaging/preflight").read_text()
-    for path, name, depends, description in (
+    for path, role, depends, description in (
         # linux-base supplies linux-update-symlinks for configuration and removal.
         # https://manpages.debian.org/trixie/linux-base/linux-update-symlinks.1.en.html#DESCRIPTION
         (
             root,
-            image,
+            "image",
             "kmod, initramfs-tools, debianutils, linux-base",
             "Linux with Google TCP BBR v3",
         ),
-        (meta, PACKAGE, f"{image} (= {version}), grub-common", "Server kernel and boot policy"),
+        (meta, "meta", f"{exact['image']}, grub-common", "Server kernel and boot policy"),
         (
             drm_payload(amd, abi),
-            drm,
-            f"{image} (= {version}), kmod",
+            "drm",
+            f"{exact['image']}, kmod",
             "Shared DRM core for the server kernel",
         ),
         (
             driver,
-            modules,
+            "nvidia",
             gpu_deps,
             f"NVIDIA {NVIDIA_VERSION} compute modules for the server kernel",
         ),
         (
             tracking,
-            NVIDIA_PACKAGE,
-            f"{PACKAGE} (= {version}), {modules} (= {version})",
+            "nvidia-meta",
+            f"{exact['meta']}, {exact['nvidia']}",
             f"Track server kernels with NVIDIA {NVIDIA_VERSION}",
         ),
-        (amd, amd_modules, gpu_deps, "AMD GPU compute modules for the server kernel"),
+        (amd, "amdgpu", gpu_deps, "AMD GPU compute modules for the server kernel"),
         (
             amd_tracking,
-            AMDGPU_PACKAGE,
-            f"{PACKAGE} (= {version}), {amd_modules} (= {version})",
+            "amdgpu-meta",
+            f"{exact['meta']}, {exact['amdgpu']}",
             "Track server kernels with AMD GPU compute support",
         ),
     ):
-        # Only images participate in all four kernel hooks. Driver changes merely rebuild the
-        # matching module index.
-        # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#summary-of-ways-maintainer-scripts-are-called
-        # https://kernel-team.pages.debian.net/kernel-handbook/ch-update-hooks.html#s-kernel-hooks
-        scripts: Path = binary_control(path, plan, arch, name, depends, description)
-        if name == image:
-            for stage in ("preinst", "postinst", "prerm", "postrm"):
-                template("packaging/deb/hook", scripts / stage, ABI=abi, STAGE=stage)
-        elif name in (drm, modules, amd_modules):
-            for stage in ("postinst", "postrm"):
-                template("packaging/deb/gpu", scripts / stage, ABI=abi)
-        # Let dpkg protect local changes to the postinst hook. Re-select through a deferred
-        # trigger to avoid reading a half-configured distribution kernel.
-        # https://manpages.debian.org/trixie/dpkg-dev/deb-conffiles.5.en.html#DESCRIPTION
-        # https://manpages.debian.org/trixie/dpkg-dev/deb-triggers.5.en.html#interest-noawait
-        elif name == PACKAGE:
-            (scripts / "conffiles").write_text("/etc/kernel/postinst.d/kvmnet\n")
-            (scripts / "triggers").write_text("interest-noawait kvmnet-select\n")
-            # Only preinst can check the previous ordinary hook against the old file index.
-            # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-unpackphase
-            install("packaging/deb/preinst", scripts / "preinst", 0o755)
-            install("packaging/deb/select", scripts / "postinst", 0o755)
-            # dpkg calls postrm after removing the helpers and again on purge. Keep those
-            # paths independent of the files and dependencies of the removed tracker.
-            # https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html#s-removedetails
-            install("packaging/deb/postrm", scripts / "postrm", 0o755)
-        # dpkg continues to unpack other archives after one preinst fails. Depends only
-        # orders configuration, so guard every member of a first install, including optional
-        # modules. Keep the image hook and tracker migration after the shared check.
-        # https://manpages.debian.org/trixie/dpkg/dpkg.1.en.html#abort
-        # https://www.debian.org/doc/debian-policy/ch-relationships.html#binary-dependencies-depends-recommends-suggests-enhances-pre-depends
-        preinst: Path = scripts / "preinst"
-        body: str = ""
-        if preinst.exists():
-            body = "\n" + preinst.read_text().removeprefix("#!/bin/sh\n")
-        preinst.write_text(guard + body, newline="\n")
-        preinst.chmod(0o755)
+        name = names[role]
+        scripts = binary_control(path, plan, arch, name, depends, description)
+        debian_hooks(scripts, role, abi, guard)
         # Set archive ownership without root and choose xz level 6 for supported dpkg readers. All
-        # payload files here are root-owned. Scope the timestamp to each package tool.
+        # payload files here are root-owned. Give dpkg-deb an existing directory so the
+        # filename comes from the control fields and can be checked against the plan.
+        # https://manpages.debian.org/trixie/dpkg/dpkg-deb.1.en.html#COMMANDS
         # https://manpages.debian.org/trixie/dpkg/dpkg-deb.1.en.html#OPTIONS
         # https://manpages.debian.org/trixie/dpkg/dpkg-deb.1.en.html#ENVIRONMENT
         # https://docs.python.org/3.11/library/subprocess.html#subprocess.run
@@ -279,7 +291,7 @@ def debian(root: Path, meta: Path, dest: Path, plan: Plan, arch: str) -> None:
                 "-z6",
                 "--build",
                 path,
-                dest / f"{name}_{version}_{arch}.deb",
+                dest,
             ],
             env=dict(os.environ, SOURCE_DATE_EPOCH=str(plan["serial"])),
             check=True,

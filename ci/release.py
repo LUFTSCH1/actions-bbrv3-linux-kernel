@@ -21,7 +21,15 @@ from ci.downloads import (
 )
 from ci.metadata import read_json
 from ci.models import BuildPlan, Checkout, ReleaseManifest
-from ci.naming import ARCHES, FORMATS, download_name, homepage, package_files
+from ci.naming import (
+    ARCHES,
+    FORMATS,
+    download_name,
+    homepage,
+    package_arch,
+    package_files,
+    package_names,
+)
 from ci.plan import PreviousRelease, checkout, last_release, version_key
 from ci.source import digest
 
@@ -87,14 +95,15 @@ def package_table(plan: ReleaseManifest, base: str) -> str:
     )
     rows: list[str] = []
     for fmt in FORMATS:
+        names = package_names(plan["abi"], fmt)
         for arch in ARCHES:
-            machine: str = ARCHES[arch] if fmt == "deb" else arch
+            machine = package_arch(fmt, arch)
             cells: list[str] = [fmt.upper(), machine]
             for group in groups:
                 links: list[str] = [
                     f"[{label}]({base}/{download_name(plan, fmt, arch, role)})"
                     for role, label in group.items()
-                    if fmt != "apk" or role == "image"
+                    if role in names
                 ]
                 cells.append(" · ".join(links) or "—")
             rows.append("| " + " | ".join(cells) + " |")

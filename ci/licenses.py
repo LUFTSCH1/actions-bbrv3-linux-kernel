@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Final
 
 from ci.models import PackageFormat
-from ci.naming import PACKAGE, homepage
+from ci.naming import homepage, package_names
 from ci.source import NVIDIA_COMMIT
 
 # Scope MIT to project work. Keep Linux's own licence text and syscall exception together with
@@ -140,11 +140,10 @@ def nvidia_notice(driver: Path) -> bytes:
 def kernel_notices(tree: Path, root: Path, fmt: PackageFormat, abi: str) -> None:
     linux: bytes = b"Linux: https://www.kernel.org/\n\n" + (tree / "COPYING").read_bytes()
     bbr: bytes = b"Google TCP BBR: https://github.com/google/bbr\n\n"
+    names = package_names(abi, fmt)
+    install(root, fmt, names["image"], bbr + linux, linux=tree)
     if fmt == "apk":
-        install(root, fmt, PACKAGE, bbr + linux, linux=tree)
         return
-    prefix: str = "linux" if fmt == "deb" else "kvmnet"
-    install(root, fmt, f"{prefix}-image-{abi}", bbr + linux, linux=tree)
     # Split common DRM headers and core notices from the AMD-specific helpers. Both packages must
     # remain independently attributable.
     # https://github.com/torvalds/linux/blob/v7.4/drivers/gpu/drm/amd/amdgpu/Kconfig#L3-L37
@@ -160,7 +159,7 @@ def kernel_notices(tree: Path, root: Path, fmt: PackageFormat, abi: str) -> None
         install(
             root.parent / name,
             fmt,
-            f"{prefix}-{name}-{abi}",
+            names[name],
             linux + b"\n" + notices,
             linux=tree,
         )
