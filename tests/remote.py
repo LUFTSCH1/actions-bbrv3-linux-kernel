@@ -10,18 +10,21 @@ from pathlib import Path
 from typing import Final
 
 ROOT: Final[Path] = Path(__file__).resolve().parents[1]
-# Export committed host checks and their inputs only. Package and source tests also read LICENSE
-# and the tracked portability patch.
-# https://git-scm.com/docs/git-archive.html#_description
-# https://www.gnu.org/licenses/old-licenses/gpl-2.0.en.html#SEC3
+# git archive limits the tree to these paths. Test discovery runs the guide examples and link
+# checks too, so include their inputs and link targets without exporting the whole checkout.
+# https://git-scm.com/docs/git-archive.html#_options
+# https://docs.python.org/3.11/library/unittest.html#test-discovery
 PATHS: Final[tuple[str, ...]] = (
     "ci",
     "config",
+    "docs",
     "packaging",
     "setup",
     "tests",
     ".github/workflows",
+    "CONTRIBUTING.md",
     "LICENSE",
+    "README.md",
     "patches",
 )
 # No server-specific state, git history or untracked files are transferred.

@@ -45,13 +45,27 @@ class RemoteTests(unittest.TestCase):
             repo: Path = Path(tmp)
             subprocess.run(["git", "init", "-q", "--object-format=sha256"], cwd=repo, check=True)
             for path in PATHS:
-                if path == "LICENSE":
-                    (repo / path).write_bytes(b"license\n")
+                if path == "LICENSE" or path.endswith(".md"):
+                    (repo / path).write_bytes(b"text\n")
                 else:
                     (repo / path).mkdir(parents=True, exist_ok=True)
                     (repo / path / "sample").write_bytes(b"data\n")
             script: Path = repo / "tests/host.sh"
             script.write_bytes(b"echo tracked\n")
+            # Keep discovery inputs independent of the export list. A missing directory must
+            # fail this test even when the synthetic tree still contains the guides.
+            # https://git-scm.com/docs/git-archive.html#_options
+            guides: list[str] = [
+                "README.md",
+                "CONTRIBUTING.md",
+                "docs/apt.md",
+                "docs/dnf.md",
+                "docs/apk.md",
+                "docs/recovery.md",
+            ]
+            (repo / "docs").mkdir(exist_ok=True)
+            for guide in guides:
+                (repo / guide).write_bytes(b"guide\n")
             (repo / "outside").write_bytes(b"private\n")
             subprocess.run(["git", "add", "."], cwd=repo, check=True)
             tree: str = subprocess.check_output(["git", "write-tree"], cwd=repo, text=True).strip()
@@ -63,6 +77,7 @@ class RemoteTests(unittest.TestCase):
                 self.assertEqual(script_file.read(), b"echo tracked\n")
                 self.assertTrue(tar.getmember("LICENSE").isfile())
                 self.assertTrue(tar.getmember("patches/sample").isfile())
+                self.assertLessEqual(set(guides), set(tar.getnames()))
                 self.assertNotIn("tests/local-only", tar.getnames())
                 self.assertNotIn("outside", tar.getnames())
                 self.assertNotIn(".git", tar.getnames())
