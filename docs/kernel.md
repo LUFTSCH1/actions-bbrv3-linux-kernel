@@ -4,7 +4,7 @@
 
 安装前请先看[内核模块与驱动取舍](drivers.md)，对照系统盘、网卡和应用依赖。下文说明各项配置的选择依据和验证方法。
 
-[通用配置](../config/guest.config) · [网络](../config/network.config) · [防火墙与负载均衡](../config/netfilter.config) · [x86_64](../config/x86_64.config) · [aarch64](../config/aarch64.config) · [常规配置](../config/host.config) · [小内存配置](../config/apk.config) · [构建检查](../ci/validation.py)
+[通用配置](../config/guest.config) · [网络](../config/network.config) · [防火墙与负载均衡](../config/netfilter.config) · [x86_64](../config/x86_64.config) · [aarch64](../config/aarch64.config) · [常规配置](../config/host.config) · [小内存配置](../config/apk.config) · [配置检查](../ci/kconfig.py) · [构建与启动检查](../ci/validation.py)
 
 ## 裁剪依据
 

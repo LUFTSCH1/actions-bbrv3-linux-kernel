@@ -18,6 +18,7 @@ from fixtures import (
 )
 
 from ci import build, package
+from ci.kconfig import config_inputs, config_values
 from ci.models import BBR as BBRInfo
 from ci.models import Toolchain
 from ci.naming import (
@@ -25,11 +26,22 @@ from ci.naming import (
     PROJECT_NAME,
     build_user,
 )
-from ci.validation import check_boot, check_config, config_inputs, network_cflags
+from ci.validation import check_boot, check_config, network_cflags
 
 # Keep the upstream split-source identity distinct from the installed name.
 # https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/tcp_bbr3.c#L2204-L2210
 SPLIT: Final[BBRInfo] = {"name": "bbr3", "file": "tcp_bbr3.c"}
+
+
+# Change one resolved value, including a previously absent option. Appending a
+# duplicate would exercise the parser instead of the driver or boot requirement.
+# https://github.com/torvalds/linux/blob/v7.4/scripts/kconfig/confdata.c#L538-L547
+def set_symbol(text: str, key: str, value: str) -> str:
+    line = f"CONFIG_{key}={value}"
+    changed, count = re.subn(
+        rf"^(?:CONFIG_{key}=.*|# CONFIG_{key} is not set)$", line, text, flags=re.M
+    )
+    return changed if count else text + line + "\n"
 
 
 # Require disjoint fragments and the intended architecture and package overlays before evaluating
@@ -37,6 +49,18 @@ SPLIT: Final[BBRInfo] = {"name": "bbr3", "file": "tcp_bbr3.c"}
 # https://docs.kernel.org/kbuild/kconfig.html#environment-variables
 # https://docs.kernel.org/kbuild/kconfig-language.html#menu-attributes
 class ConfigTests(unittest.TestCase):
+    # Kconfig warns on a second assignment. Check both forms of a disabled symbol,
+    # including the case where the final value would pass all other constraints.
+    # https://github.com/torvalds/linux/blob/v7.4/scripts/kconfig/confdata.c#L538-L547
+    def test_reject_conflicting_and_repeated_symbols(self) -> None:
+        base = generated_config("x86_64", "deb")
+        for earlier in ("CONFIG_HZ=1000", "CONFIG_HZ=250", "# CONFIG_IPV6 is not set"):
+            with self.subTest(earlier=earlier), self.assertRaisesRegex(ValueError, "Duplicate"):
+                check_config(earlier + "\n" + base, "x86_64", "deb", BBR3, LLVM_PIN)
+        with self.assertRaisesRegex(ValueError, "Malformed"):
+            config_values("CONFIG_IPV6 y\n")
+        self.assertEqual(config_values('CONFIG_CMDLINE="test=1"'), {"CMDLINE": '"test=1"'})
+
     def test_config_layers_are_disjoint(self) -> None:
         for arch in build.ARCH:
             for fmt in FORMATS:
@@ -77,7 +101,7 @@ class ConfigTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "TCP_CONG_BBR3"):
                         check_config(base + "CONFIG_TCP_CONG_BBR3=m\n", arch, fmt, BBR3, LLVM_PIN)
                     with self.assertRaisesRegex(ValueError, "DRM"):
-                        check_config(base + "CONFIG_DRM=y\n", arch, fmt, BBR3, LLVM_PIN)
+                        check_config(set_symbol(base, "DRM", "y"), arch, fmt, BBR3, LLVM_PIN)
 
     # Kconfig can silently revise a fragment when dependencies change. Cover choices
     # outside the minimum boot set and the two valid representations of a disabled symbol.
@@ -118,9 +142,7 @@ class ConfigTests(unittest.TestCase):
                     with self.subTest(arch=arch, fmt=fmt, key=key):
                         wrong: str = "y" if fmt == "apk" else "n"
                         with self.assertRaisesRegex(ValueError, key):
-                            check_config(
-                                base + f"CONFIG_{key}={wrong}\n", arch, fmt, BBR3, LLVM_PIN
-                            )
+                            check_config(set_symbol(base, key, wrong), arch, fmt, BBR3, LLVM_PIN)
 
     # Exercise accelerated x86 configurations alongside the guest baseline so optional
     # instructions do not become an unconditional requirement.
@@ -211,7 +233,7 @@ class ConfigTests(unittest.TestCase):
                         self.subTest(arch=arch, fmt=fmt, key=key),
                         self.assertRaisesRegex(ValueError, key),
                     ):
-                        check_config(config + f"CONFIG_{key}=y\n", arch, fmt, BBR3, LLVM_PIN)
+                        check_config(set_symbol(config, key, "y"), arch, fmt, BBR3, LLVM_PIN)
                 if fmt != "apk":
                     for key in ("DEVICE_PRIVATE", "DMA_SHARED_BUFFER", "HMM_MIRROR"):
                         with self.assertRaisesRegex(ValueError, key):
@@ -231,14 +253,14 @@ class ConfigTests(unittest.TestCase):
                     self.subTest(arch=arch, fmt=fmt),
                     self.assertRaisesRegex(ValueError, "unwanted KEXEC$"),
                 ):
-                    check_config(config + "CONFIG_KEXEC=y\n", arch, fmt, BBR3, LLVM_PIN)
+                    check_config(set_symbol(config, "KEXEC", "y"), arch, fmt, BBR3, LLVM_PIN)
                 if fmt == "apk":
                     for key in ("KEXEC_FILE", "CRASH_DUMP"):
                         with (
                             self.subTest(arch=arch, key=key),
                             self.assertRaisesRegex(ValueError, f"unwanted {key}"),
                         ):
-                            check_config(config + f"CONFIG_{key}=y\n", arch, fmt, BBR3, LLVM_PIN)
+                            check_config(set_symbol(config, key, "y"), arch, fmt, BBR3, LLVM_PIN)
                     continue
                 image: str = (
                     "KEXEC_BZIMAGE_VERIFY_SIG" if arch == "x86_64" else "KEXEC_IMAGE_VERIFY_SIG"

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Final
 
 from ci import amdgpu, llvm, nvidia
+from ci.kconfig import config_inputs, config_values
 from ci.licenses import kernel_notices
 from ci.models import (
     BBR,
@@ -33,7 +34,6 @@ from ci.validation import (
     boot_samples,
     check_config,
     check_kernel_sizes,
-    config_inputs,
     network_cflags,
     network_text_delta,
 )
@@ -281,7 +281,12 @@ def build(
 ) -> tuple[Path, Toolchain, NetworkSizes | None, NvidiaModules | None]:
     karch, filename = ARCH[arch]
     fragment: Path = tree.parent / "guest.config"
-    fragment.write_text(config_inputs(arch, fmt) + configure_bbr(tree, plan["bbr"]))
+    # Validate the complete request before Kconfig can collapse an override. Keep
+    # the appended TCP choices on separate lines even after a fragment lost its LF.
+    # https://github.com/torvalds/linux/blob/v7.4/scripts/kconfig/confdata.c#L538-L547
+    requested = config_inputs(arch, fmt).rstrip("\n") + "\n" + configure_bbr(tree, plan["bbr"])
+    config_values(requested)
+    fragment.write_text(requested)
     abi: str = kernel_abi(plan, fmt)
     # Use the trailing slash for a tool directory. Stamp every matrix target with the same release
     # time and build identity instead of ephemeral runner details.

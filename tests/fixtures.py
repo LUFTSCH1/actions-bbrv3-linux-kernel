@@ -5,11 +5,12 @@ from pathlib import Path
 from typing import Final
 
 from ci import licenses
+from ci.kconfig import config_inputs
 from ci.models import BBR, LLVM, Arch, BuildPlan, BuildResult, PackageFormat, SourceManifest
 from ci.naming import NVIDIA_VERSION, PROJECT_NAME, build_user, kernel_abi
 from ci.plan import plan
 from ci.source import NVIDIA_COMMIT, SIGNERS
-from ci.validation import check_config, config_inputs
+from ci.validation import check_config
 
 # Keep a synthetic release plan and source evidence with the expected normalized Linux
 # registration. No fixture should query a live release endpoint.
