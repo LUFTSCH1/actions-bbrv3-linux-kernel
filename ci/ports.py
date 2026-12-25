@@ -20,10 +20,25 @@ CONFLICT: Final[re.Pattern[bytes]] = re.compile(
 # https://github.com/google/bbr/blob/674859761ded9f32690c7bdaf22ef585531452ed/net/ipv4/tcp_bbr3.c#L2267-L2271
 def bbr_source(source: bytes) -> bytes:
     """Keep the upstream implementation intact except for its public TCP name."""
-    data, count = re.subn(rb'^([ \t]*\.name[ \t]*=[ \t]*)"bbr3?"', rb'\1"bbr"', source, flags=re.M)
+    # Google uses a comma-terminated initializer. Adjacent C strings concatenate, so
+    # matching the first literal alone can silently accept a different TCP name.
+    # https://gcc.gnu.org/onlinedocs/cpp/Initial-processing.html
+    data, count = re.subn(
+        rb'^([ \t]*\.name[ \t]*=[ \t]*)"bbr3?"(?=[ \t]*,)', rb'\1"bbr"', source, flags=re.M
+    )
     if count > 1:
         raise ValueError("Ambiguous BBR registration")
-    if not count or not re.search(rb"^[ \t]*#\s*define\s+BBR_VERSION\s+3\b", data, re.M):
+    # Match the complete replacement list of the upstream one-line macro. A leading
+    # 3 can be part of an expression. Leave conditional redefinitions for review.
+    # https://gcc.gnu.org/onlinedocs/cpp/Object-like-Macros.html
+    # https://gcc.gnu.org/onlinedocs/cpp/Undefining-and-Redefining-Macros.html
+    versions = re.findall(rb"^[ \t]*#[ \t]*(define|undef)[ \t]+BBR_VERSION\b(.*)$", data, re.M)
+    if (
+        not count
+        or len(versions) != 1
+        or versions[0][0] != b"define"
+        or code(versions[0][1]).partition(b"//")[0] != b"3"
+    ):
         raise ValueError("Expected Google's BBR v3 version and registered TCP name")
     return data
 

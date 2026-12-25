@@ -353,10 +353,23 @@ class Transplant(unittest.TestCase):
         self.file.write_text('#define BBR_VERSION 3\n.name = "bbr",\n')
         self.assertEqual(algorithm(self.root), {"name": "bbr", "file": "tcp_bbr.c"})
 
-    def test_v1_cannot_pass(self) -> None:
-        self.file.write_text(V3.replace("VERSION 3", "VERSION 1"))
-        with self.assertRaises(ValueError):
-            algorithm(self.root)
+    # A leading 3 or a matching string prefix is insufficient. Keep ordinary comments
+    # and formatting compatible with the native and split upstream layouts.
+    # https://gcc.gnu.org/onlinedocs/cpp/Object-like-Macros.html
+    # https://gcc.gnu.org/onlinedocs/cpp/Initial-processing.html
+    def test_require_literal_v3_and_complete_tcp_name(self) -> None:
+        for source in (
+            V3.replace("VERSION 3", "VERSION 1"),
+            V3.replace("VERSION 3", "VERSION 3 + 1"),
+            V3 + "#undef BBR_VERSION\n#define BBR_VERSION 1\n",
+            V3.replace('"bbr"', '"bbr" "x"'),
+        ):
+            with self.subTest(source=source), self.assertRaises(ValueError):
+                self.file.write_text(source)
+                algorithm(self.root)
+        for comment in (" /* upstream */", " // upstream"):
+            self.file.write_text(V3.replace("VERSION 3", "VERSION\t3" + comment))
+            self.assertEqual(algorithm(self.root)["name"], "bbr")
 
     # Require an exact match for split-source wiring and test that native layouts only need a
     # registration edit.
